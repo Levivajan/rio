@@ -1,11 +1,14 @@
 // Copyright 2026 The Rio Authors. All rights reserved.
 
+#include <algorithm>
 #include <memory>
 #include <set>
 #include <string>
 #include <vector>
 
 #include "base/base_paths.h"
+#include "base/files/file_path.h"
+#include "base/files/file_util.h"
 #include "base/memory/raw_ptr.h"
 #include "base/path_service.h"
 #include "base/run_loop.h"
@@ -19,10 +22,14 @@
 #include "chrome/browser/sessions/tab_restore_service_factory.h"
 #include "chrome/browser/ui/browser_commands.h"
 #include "chrome/browser/ui/browser_live_tab_context.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
+#include "chrome/common/chrome_paths.h"
 #include "chrome/test/base/in_process_browser_test.h"
 #include "clu/browser/model/clu_model_service.h"
 #include "clu/browser/model/clu_row_stamp.h"
+#include "clu/browser/model/clu_store.h"
 #include "clu/browser/ui/views/frame/clu_shell.h"
 #include "clu/browser/ui/webui/clu_tab_id.h"
 #include "clu/browser/ui/webui/clu_window_state.h"
@@ -36,12 +43,13 @@
 #include "content/public/browser/web_contents.h"
 #include "content/public/test/browser_test.h"
 #include "content/public/test/browser_test_utils.h"
+#include "content/public/test/test_launcher.h"
 #include "content/public/test/test_utils.h"
 #include "net/base/filename_util.h"
 #include "ui/base/window_open_disposition.h"
 #include "url/gurl.h"
 
-// Restored tabs go back to their rows (docs/chromium/fixes.md): a page Chromium brings back through
+// Restored tabs go back to their rows: a page Chromium brings back through
 // History > Recently Closed, session restore after a crash, or "Continue where you left off" carries its row id in its
 // history (clu_row_stamp.h) and is that row's page again, never a second Today row. The relaunch tests are PRE_ pairs
 // that share a profile directory.
@@ -115,6 +123,24 @@ class CluRestoreBrowserTest : public InProcessBrowserTest {
       }
     }
     return ids;
+  }
+
+  // Each window's pages, for a failure message: its URL, and its row id when it has one.
+  static std::string EveryWindowsPages() {
+    std::string pages;
+    for (BrowserWindowInterface* each : GetAllBrowserWindowInterfaces()) {
+      pages += "[";
+      TabStripModel* each_strip = each->GetTabStripModel();
+      for (int i = 0; i < each_strip->count(); ++i) {
+        content::WebContents* contents = each_strip->GetWebContentsAt(i);
+        pages += " " + contents->GetVisibleURL().spec();
+        if (CluTabId::Has(contents)) {
+          pages += "=" + CluTabId::Get(contents);
+        }
+      }
+      pages += " ]";
+    }
+    return pages;
   }
 
   // Every page shows a row of the tree, and no row shows twice.
@@ -324,7 +350,8 @@ IN_PROC_BROWSER_TEST_F(CluRestoreBrowserTest,
   ExpectEveryPageIsOneRow();
 }
 
-// "Continue where you left off": Chromium restores every page at launch, and each is its row's page again.
+// "Continue where you left off" (Rio's default): Chromium restores every page at launch, and each is its row's page
+// again. Only the page the window shows stays; the others go and their rows stay, unloaded until clicked.
 IN_PROC_BROWSER_TEST_F(CluRestoreBrowserTest,
                        PRE_CluRestoreContinueWhereYouLeftOffKeepsEveryRowInPlace) {
   SessionStartupPref::SetStartupPref(
@@ -334,8 +361,65 @@ IN_PROC_BROWSER_TEST_F(CluRestoreBrowserTest,
 
 IN_PROC_BROWSER_TEST_F(CluRestoreBrowserTest,
                        CluRestoreContinueWhereYouLeftOffKeepsEveryRowInPlace) {
-  ASSERT_TRUE(base::test::RunUntil([&] { return PageRows().size() == 3u; }));
+  ASSERT_TRUE(browser()->CreatedBySessionRestore());
   ExpectThreeRowsInPlace();
+  const std::string today = tree().Today(space())[0];
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return PageRows() == std::vector<std::string>{today} &&
+           window().ActiveRowId() == today;
+  }));
+  ExpectEveryPageIsOneRow();
+  // The unloaded pinned row loads on a click, in its folder, as the same row.
+  const TabNode* folder = tree().Get(tree().Pinned(space())[0]);
+  const std::string pinned = tree().Children(folder->id)[0];
+  const size_t rows = tree().size();
+  ASSERT_TRUE(window().ActivateRow(pinned));
+  ASSERT_TRUE(Contents(pinned));
+  ASSERT_TRUE(content::WaitForLoadStop(Contents(pinned)));
+  EXPECT_EQ(Contents(pinned)->GetLastCommittedURL(), Url("b.html"));
+  EXPECT_EQ(tree().size(), rows);
+  ExpectThreeRowsInPlace();
+  ExpectEveryPageIsOneRow();
+}
+
+// clu.db is damaged and has no backup: Chromium's session still has the tabs, and each is a Today row again. The same
+// launch over a store that read closes such a page, since its row is in the archive.
+class CluRestoreLostStoreBrowserTest : public CluRestoreBrowserTest {
+ protected:
+  bool SetUpUserDataDirectory() override {
+    if (content::IsPreTest()) {
+      return true;
+    }
+    const base::FilePath db = base::PathService::CheckedGet(chrome::DIR_USER_DATA)
+                                  .AppendASCII("Default")
+                                  .AppendASCII(kCluStoreDirName)
+                                  .AppendASCII(kCluStoreFileName);
+    for (const char* end : {".bak", ".bak.2", ".bak.3", ".bak.quit"}) {
+      if (!base::DeleteFile(base::FilePath(db.value() + end))) {
+        return false;
+      }
+    }
+    return base::WriteFile(db, std::string(8192, '\x01'));
+  }
+};
+
+IN_PROC_BROWSER_TEST_F(CluRestoreLostStoreBrowserTest,
+                       PRE_CluRestoreKeepsTheTabsALostStoreForgot) {
+  SessionStartupPref::SetStartupPref(
+      profile_, SessionStartupPref(SessionStartupPref::LAST));
+  ASSERT_FALSE(Open("a.html").empty());
+  ASSERT_FALSE(Open("b.html").empty());
+}
+
+IN_PROC_BROWSER_TEST_F(CluRestoreLostStoreBrowserTest,
+                       CluRestoreKeepsTheTabsALostStoreForgot) {
+  EXPECT_EQ(model().recovered(), "fresh");
+  auto has = [&](const std::string& page) {
+    return std::ranges::any_of(tree().All(), [&](const TabNode* node) {
+      return node->section == Section::kToday && node->url == Url(page).spec();
+    });
+  };
+  EXPECT_TRUE(base::test::RunUntil([&] { return has("a.html") && has("b.html"); }));
   ExpectEveryPageIsOneRow();
 }
 
@@ -360,7 +444,9 @@ IN_PROC_BROWSER_TEST_F(CluRestoreBrowserTest,
   ASSERT_TRUE(base::test::RunUntil([&] { return PageRows().size() == 1u; }));
 
   SessionRestore::RestoreSessionAfterCrash(browser());
-  ASSERT_TRUE(base::test::RunUntil([&] { return PageRows().size() == 3u; }));
+  ASSERT_TRUE(base::test::RunUntil([&] { return PageRows().size() == 3u; }))
+      << "restoring: " << SessionRestore::IsRestoring(profile_)
+      << ", windows: " << EveryWindowsPages();
   ExpectThreeRowsInPlace();
   ExpectEveryPageIsOneRow();
 }

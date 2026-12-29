@@ -1,8 +1,8 @@
-// Extensions page (docs/plan/08-extensions.md F4): list, on and off, options, remove behind a confirm.
+// Extensions page: list, on and off, options, remove behind a confirm.
 import { useCallback, useState } from 'react'
 import type { ExtensionInfo } from '../../../shared/ipc/extensions'
 import { Dialog } from '../../common/Dialog'
-import { useAppearance } from '../../common/useReducedMotion'
+import { useAppearance, useReducedMotion } from '../../common/useReducedMotion'
 import { useExtensionsPage } from './useExtensionsPage'
 import '../internal.css'
 import './extensions.css'
@@ -12,6 +12,7 @@ const STORE_URL = 'https://chromewebstore.google.com/'
 
 export function ExtensionsPage() {
   useAppearance()
+  useReducedMotion()
   const page = useExtensionsPage()
   const [confirming, setConfirming] = useState<ExtensionInfo | null>(null)
   const close = useCallback(() => setConfirming(null), [])

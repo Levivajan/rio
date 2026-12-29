@@ -9,26 +9,35 @@ import './harness.css'
 
 // `?history=10000` gives the command bar a large history index (the keystroke budget spec); `?downloads=1` seeds the
 // profile's downloads (the sidebar's downloads button); `?onboarding=1` starts as a fresh install with first-run
-// onboarding showing; `?extensions=1` seeds the action row and the blocker's fields (the M7 spec); `?update=ready` (or
-// idle, checking, ...) starts the fake updater in that status (the update spec).
+// onboarding showing; `?extensions=1` seeds the action row and the blocker's fields (the extensions spec); `?reading=1` puts a
+// French article on the window's page (the reading spec); `?update=ready` (or
+// idle, checking, ...) starts the fake updater in that status (the update spec); `?crashed=1` starts as the run after
+// an unexpected quit that left a crash report, `?crashed=no-report` as one that left none (the crash card spec).
 const query = new URLSearchParams(window.location.search)
 const historyRows = Math.min(Math.max(Number(query.get('history')) || 0, 0), 20_000)
 const UPDATE_STATUSES: readonly UpdateStatus[] = ['unavailable', 'idle', 'checking', 'downloading', 'ready', 'up-to-date', 'error']
 const update = UPDATE_STATUSES.find((s) => s === query.get('update'))
+const crashed = query.get('crashed') === '1' ? 'report' : query.get('crashed') === 'no-report' ? 'no-report' : null
 const host = createFakeHost(undefined, {
   historyRows,
   downloads: query.get('downloads') === '1',
   onboarding: query.get('onboarding') === '1',
   extensions: query.get('extensions') === '1',
+  groups: query.get('groups') === '1',
+  reading: query.get('reading') === '1',
   ...(update ? { update } : {}),
   noArc: query.get('arc') === '0',
+  browsers: query.get('browsers') === '1',
   keychainDenied: query.get('keychain') === 'deny',
+  ...(crashed ? { crashed } : {}),
 })
 window.cluFakeHost = host
 
 const frame = document.getElementById('frame') as HTMLIFrameElement
 const overlay = document.getElementById('overlay') as HTMLIFrameElement
 const underPeek = document.getElementById('under-peek') as HTMLIFrameElement
+// The views load only now that the host exists: one that booted first would make a host of its own (boot-fake.ts).
+for (const view of [frame, underPeek, overlay]) view.src = view.dataset.src ?? ''
 
 const resize = () => host.setContentSize({ width: window.innerWidth, height: window.innerHeight })
 window.addEventListener('resize', resize)

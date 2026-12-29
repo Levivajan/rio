@@ -52,3 +52,28 @@ const targetOf = () => current?.targetSpaceId ?? null
 export function useSwipeTarget(): string | null {
   return useSyncExternalStore(subscribeSwipeBlend, targetOf, targetOf)
 }
+
+// The swipe's page cover, as the frame asked the browser for it: from the drag's `begin` until `settled` (or the
+// window hiding at a hand-off). The page card shows the blended window color under the hidden page meanwhile.
+let covered = false
+const coverListeners = new Set<() => void>()
+
+export function setSwipeCover(next: boolean): void {
+  if (covered === next) return
+  covered = next
+  for (const fn of coverListeners) fn()
+}
+
+function subscribeSwipeCover(fn: () => void): () => void {
+  coverListeners.add(fn)
+  return () => {
+    coverListeners.delete(fn)
+  }
+}
+
+export const getSwipeCover = () => covered
+
+/** Whether a swipe covers the page area; renders at the cover's start and end only. */
+export function useSwipeCover(): boolean {
+  return useSyncExternalStore(subscribeSwipeCover, getSwipeCover, getSwipeCover)
+}

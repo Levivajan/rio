@@ -1,0 +1,33 @@
+diff --git a/chrome/browser/extensions/api/tabs/windows_api.cc b/chrome/browser/extensions/api/tabs/windows_api.cc
+index bbee7c1206cd5b9efdd9261fe6d43943bb031d8c..9f5c2a1aceb5eccfa95ae9dfb5991c7399c886c7 100644
+--- a/chrome/browser/extensions/api/tabs/windows_api.cc
++++ b/chrome/browser/extensions/api/tabs/windows_api.cc
+@@ -36,6 +36,7 @@
+ #include "chrome/browser/ui/navigator/browser_navigator.h"
+ #include "chrome/browser/ui/navigator/browser_navigator_params.h"
+ #include "chrome/browser/web_applications/web_app_helpers.h"
++#include "clu/browser/ui/webui/clu_tab_hooks.h"  // nogncheck
+ #include "components/sessions/core/session_id.h"
+ #include "content/public/browser/navigation_handle.h"
+ #include "content/public/browser/web_contents.h"
+@@ -830,6 +831,10 @@ ExtensionFunction::ResponseValue WindowsCreateFunction::OnBrowserWindowCreated(
+       NavigateParams navigate_params = create_nav_params(url, is_first_nav);
+       is_first_nav = false;
+       Navigate(&navigate_params);
++      // Clu: the tabs an extension's window opens are its tabs, never the
++      // window's hidden placeholder, marked before Show() can spin a loop.
++      clu::OnExtensionCreatesTab(
++          navigate_params.navigated_or_inserted_contents.get());
+     }
+   }
+ 
+@@ -888,7 +893,8 @@ ExtensionFunction::ResponseValue WindowsCreateFunction::OnBrowserWindowCreated(
+       new_window->GetType() == BrowserWindowInterface::TYPE_NORMAL) {
+     // TODO(crbug.com/452431839) Make a new NewTabTypes value for
+     // when new tabs are made because of an empty window.
+-    chrome::NewTab(new_window, NewTabTypes::kNoUserAction);
++    clu::OnExtensionCreatesTab(
++        &chrome::NewTab(new_window, NewTabTypes::kNoUserAction));
+   }
+ #endif
+ 

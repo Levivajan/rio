@@ -1,5 +1,5 @@
 // Main-window look: shoots each sidebar state
-// into shots/parity/look-frame/ and pins its sizes and colors, so a change that
+// and pins its sizes and colors, so a change that
 // brings a difference back fails here.
 import { mkdirSync } from 'node:fs'
 import { join, resolve } from 'node:path'
@@ -87,8 +87,8 @@ test('rest: no section labels, a divider before Today, the pill shows the host a
   // A long title ends in an ellipsis, not a fade.
   await expect(nav.locator('.clu-tab-row .clu-row-title').first()).toHaveCSS('text-overflow', 'ellipsis')
   await expect(nav.locator('.clu-tab-row .clu-row-title').first()).toHaveCSS('mask-image', 'none')
-  expect((await nav.locator('.clu-media-card').boundingBox())?.height).toBe(33)
-  await expect(nav.locator('.clu-media-card')).not.toContainText('Now playing')
+  expect((await nav.locator('.clu-media-card[aria-label="Now playing"]').boundingBox())?.height).toBe(33)
+  await expect(nav.locator('.clu-media-card[aria-label="Now playing"]')).not.toContainText('Now playing')
 
   const png = await shot(ui, '01-rest-light')
   // The window background is the default pastel gradient: low saturation at the top left, warmer at the top right.
@@ -115,6 +115,20 @@ test('sidebar hover: copy link and site controls show in the pill, Clear shows o
   // With Today empty the divider goes too: New Tab follows the pinned rows.
   await expect(nav.locator('.clu-today-divider')).toHaveCSS('height', '0px')
   await expect(clear).toHaveCount(0)
+})
+
+test('a tooltip goes with the pointer when its button turns disabled under it', async ({ ui }) => {
+  const id = (await state(ui)).windows[WINDOW]?.activeTabId ?? ''
+  await host(ui, ['tabs', id, 'canGoBack'], true)
+  const back = ui.frame.getByRole('button', { name: 'Go back', exact: true })
+  await expect(back).toBeEnabled()
+  await back.hover()
+  const tip = ui.frame.locator('.clu-tooltip-anchor:has(> [aria-label="Go back"]) > .clu-tooltip')
+  await expect(tip).toBeVisible()
+  await host(ui, ['tabs', id, 'canGoBack'], false)
+  await expect(back).toBeDisabled()
+  await onPage(ui)
+  await expect(tip).toHaveCount(0)
 })
 
 test('sliders button: 28.25 from copy link, its tooltip stays in the sidebar, pressed while open', async ({ ui }) => {
@@ -169,7 +183,7 @@ test('while the command bar opens a new tab, New Tab is the selected row', async
 
 test('the row that opened a Peek shows the peeked page\'s favicon at its right end', async ({ ui }) => {
   const rect = { x: 400, y: 120, width: 600, height: 400 }
-  await host(ui, ['windows', WINDOW, 'peek'], { seq: 1, url: 'https://peek.example.com/', host: 'peek.example.com', title: 'Peek', favicon: 'data:image/gif;base64,R0lGODlhAQABAAAAACw=', canGoBack: false, originRect: rect, cardRect: rect })
+  await host(ui, ['windows', WINDOW, 'peek'], { seq: 1, url: 'https://peek.example.com/', host: 'peek.example.com', title: 'Peek', favicon: 'data:image/gif;base64,R0lGODlhAQABAAAAACw=', canGoBack: false, canGoForward: false, loading: false, originRect: rect, cardRect: rect })
   const icon = ui.frame.locator('nav.clu-sidebar .clu-tab-row[data-active="true"] [data-peek-icon]')
   await expect(icon).toHaveCount(1)
   // 16 pt at x 180 to 196 at the 214 width.

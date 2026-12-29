@@ -2,11 +2,12 @@
 // .tsx in this folder.
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { createElement } from 'react'
-import { describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it } from 'vitest'
 import { defaultState, defaultTabState, type CluState } from '../../../shared/state'
 import type { SiteTweakRow } from '../../../shared/tweaks'
 import { stubClu } from '../../../test-utils/stubClu'
-import { profileOptions, SiteTweaksSection } from './SiteTweaks'
+import { profileOptions, resetProfileChoice } from '../data/parts/profile'
+import { SiteTweaksSection } from './SiteTweaks'
 import { tweakSignature } from './useSiteTweaks'
 
 const P = '11111111-1111-4111-8111-111111111111'
@@ -28,6 +29,8 @@ function mount(lists: Record<string, SiteTweakRow[]>, overrides: Record<string, 
   act(() => stub.push({ kind: 'snapshot', rev: 1, state: snapshot(1) }))
   return stub
 }
+
+beforeEach(() => resetProfileChoice())
 
 describe('Site tweaks settings section', () => {
   it('shows the empty state', async () => {
@@ -88,10 +91,11 @@ describe('Site tweaks settings section', () => {
     expect(stub.calls.filter((c) => c.name === 'tweaks.list').length).toBeGreaterThan(1)
   })
 
-  it('lists saved profiles default first and signs only the profile’s tab tweaks', () => {
+  it('lists saved profiles by name and signs only the profile’s tab tweaks', () => {
     const s = { ...snapshot(1, { enabled: true, hasCss: true, hasJs: false, hasControls: false, zapCount: 2 }) }
     s.profiles['33333333-3333-4333-8333-333333333333'] = profile('33333333-3333-4333-8333-333333333333', 'Private', false, true)
-    expect(profileOptions(s).map((p) => p.name)).toEqual(['Personal', 'Work'])
+    expect(profileOptions(s).options.map((p) => p.name)).toEqual(['Personal', 'Work'])
+    expect(profileOptions(s).defaultId).toBe(P)
     expect(tweakSignature(s, P)).toBe(`${TAB}:11002`)
     expect(tweakSignature(s, P2)).toBe('')
   })

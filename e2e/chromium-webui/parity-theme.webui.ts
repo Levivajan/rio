@@ -4,7 +4,7 @@
 import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import type { Locator } from '@playwright/test'
-import { expect, harnessTest, shotsDir, state, type Harness } from './fixture'
+import { atRest, expect, harnessTest, shotsDir, state, type Harness } from './fixture'
 
 const LABEL = 'parity/theme'
 const test = harnessTest(LABEL)
@@ -65,12 +65,13 @@ for (const mode of ['light', 'dark'] as const) {
     await expect(ui.overlay.locator('.clu-overlay-root')).not.toHaveAttribute('data-scrim', 'modal')
     expect(await ui.overlay.locator('.clu-overlay-root').evaluate((el) => getComputedStyle(el).backgroundColor)).toBe('rgba(0, 0, 0, 0)')
     // It scales up from its left middle out of 0.1 with a fade, a 440 ms
-    // spring on transform and a 180 ms fade, compositor properties only, and rests at full size.
+    // spring on transform and a 180 ms fade, compositor properties only, and rests at full size. Opened by a call
+    // (a Library button, a command) it has no menu to wait for, so it starts at once.
     const motion = await picker.evaluate((el) => {
       const cs = getComputedStyle(el)
-      return { property: cs.transitionProperty, duration: cs.transitionDuration, origin: cs.transformOrigin, transform: cs.transform, opacity: cs.opacity }
+      return { property: cs.transitionProperty, duration: cs.transitionDuration, delay: cs.transitionDelay, origin: cs.transformOrigin, transform: cs.transform, opacity: cs.opacity }
     })
-    expect(motion).toEqual({ property: 'transform, opacity', duration: '0.44s, 0.18s', origin: '0px 254px', transform: 'none', opacity: '1' })
+    expect(motion).toEqual({ property: 'transform, opacity', duration: '0.44s, 0.18s', delay: '0s, 0s', origin: '0px 254px', transform: 'none', opacity: '1' })
     // Neutral gray glass whatever the space's colors, #5f5f5f in dark and #f3eae8 in light.
     expect(await picker.evaluate((el) => getComputedStyle(el).backgroundColor)).toBe(mode === 'dark' ? 'rgb(95, 95, 95)' : 'rgb(243, 234, 232)')
     expect(await picker.locator('.clu-tp-glyph').first().evaluate((el) => getComputedStyle(el).color)).toMatch(mode === 'dark' ? /^rgba\(255, 255, 255,/ : /^rgba\(0, 0, 0,/)
@@ -109,9 +110,9 @@ for (const mode of ['light', 'dark'] as const) {
       el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
       await flagged
       const cs = getComputedStyle(el)
-      return { closing: el.hasAttribute('data-closing'), property: cs.transitionProperty, duration: cs.transitionDuration }
+      return { closing: el.hasAttribute('data-closing'), property: cs.transitionProperty, duration: cs.transitionDuration, delay: cs.transitionDelay }
     })
-    expect(closing).toEqual({ closing: true, property: 'transform, opacity', duration: '0.15s, 0.15s' })
+    expect(closing).toEqual({ closing: true, property: 'transform, opacity', duration: '0.15s, 0.15s', delay: '0s, 0s' })
     await expect(picker).toBeHidden()
   })
 
@@ -159,8 +160,8 @@ for (const mode of ['light', 'dark'] as const) {
     await expect.poll(async () => (await state(ui)).spaces[HOME]?.theme?.intensity).toBe(0)
     await shot(ui, `intensity-0-${mode}`)
 
-    // The dial: clockwise from 3 o'clock, continuously, to near the end of its scale (345 degrees), then on across the
-    // top, where it wraps back to the least grain.
+    // The dial: clockwise from 3 o'clock, continuously, to near the end of its scale (345 degrees), then on past it
+    // toward the top, where it wraps back to the least grain (12 o'clock).
     const dial = await center(picker.getByRole('slider', { name: 'Grain' }))
     const at = (deg: number) => ({ x: dial.x + 30 * Math.sin((deg * Math.PI) / 180), y: dial.y - 30 * Math.cos((deg * Math.PI) / 180) })
     await ui.page.mouse.move(at(90).x, at(90).y)
@@ -169,9 +170,23 @@ for (const mode of ['light', 'dark'] as const) {
     await expect.poll(async () => (await state(ui)).spaces[HOME]?.theme?.grain ?? 0).toBeGreaterThan(0.97)
     expect(await picker.locator('.clu-tp-dot-on').count()).toBeGreaterThanOrEqual(19)
     await shot(ui, `grain-max-${mode}`)
-    await ui.page.mouse.move(at(372).x, at(372).y, { steps: 2 })
+    await ui.page.mouse.move(at(356).x, at(356).y, { steps: 2 })
     await expect.poll(async () => (await state(ui)).spaces[HOME]?.theme?.grain).toBe(0)
     await ui.page.mouse.up()
+
+    // The center button cycles the space's noise texture and the frame's grain layer takes the new tile.
+    const grainTile = () => ui.frameDoc().locator('.clu-theme-grain').first().evaluate((el) => getComputedStyle(el).backgroundImage)
+    const tileBefore = await grainTile()
+    // The button is the dial's sibling (VoiceOver skips a slider's children), centered on the dial and on top of it.
+    const knob = picker.getByRole('button', { name: 'Cycle noise texture' })
+    await expect(picker.getByRole('slider', { name: 'Grain' }).getByRole('button')).toHaveCount(0)
+    const knobAt = await center(knob)
+    expect(Math.abs(knobAt.x - dial.x)).toBeLessThan(0.5)
+    expect(Math.abs(knobAt.y - dial.y)).toBeLessThan(0.5)
+    await knob.click()
+    await expect.poll(async () => (await state(ui)).spaces[HOME]?.theme?.noise).toBe(1)
+    await expect.poll(grainTile).not.toBe(tileBefore)
+    await shot(ui, `noise-1-${mode}`)
   })
 
   test(`theme editor: plus to three colors, minus, sliding preset pages, a swatch back to one color (${mode})`, async ({ ui }) => {
@@ -193,9 +208,14 @@ for (const mode of ['light', 'dark'] as const) {
     await shot(ui, `page-5-${mode}`, picker)
     await picker.getByRole('button', { name: 'Previous presets' }).click()
     // A swatch replaces the theme with its one color.
-    await picker.locator('.clu-tp-swatch[aria-hidden="false"]').nth(2).click()
+    const swatches = picker.locator('.clu-tp-swatch[aria-hidden="false"]')
+    await swatches.nth(2).click()
     await expect.poll(async () => (await state(ui)).spaces[HOME]?.theme?.colors.length).toBe(1)
     await expect(remove).toBeDisabled()
+    // The picked swatch wears no ring; only aria-pressed marks it.
+    await expect(swatches.nth(2)).toHaveAttribute('aria-pressed', 'true')
+    const shadow = (i: number) => swatches.nth(i).evaluate((el) => getComputedStyle(el).boxShadow)
+    expect(await shadow(2)).toBe(await shadow(3))
   })
 
   // A tap on the bare canvas moves the main handle there (the others stay put), and the handles, the swatch
@@ -228,6 +248,20 @@ for (const mode of ['light', 'dark'] as const) {
 }
 
 // The frame's chrome follows the tint, not only the mode.
+// From the space menu the editor waits 290 ms for the menu to fade; Esc still closes at once.
+test('theme editor: Edit Theme Color… in the space menu opens it after the menu fades', async ({ ui }) => {
+  await overlayReady(ui)
+  const icon = ui.frame.locator(`nav.clu-sidebar footer .clu-space-icon[data-space-id="${HOME}"]`)
+  await icon.click({ button: 'right' })
+  await ui.overlay.locator('[data-surface="menu"]').getByRole('menuitem', { name: 'Edit Theme Color…' }).click()
+  const picker = ui.overlay.getByRole('dialog', { name: /^Theme for / })
+  await expect(picker).toHaveAttribute('data-after-menu', '')
+  expect(await picker.evaluate((el) => getComputedStyle(el).transitionDelay)).toBe('0.29s, 0.29s')
+  await atRest(picker)
+  await ui.page.keyboard.press('Escape')
+  await expect(picker).toBeHidden()
+})
+
 test('a full-saturation mint space accents in soft mint, not neon, and its light command bar is frosted', async ({ ui }) => {
   await overlayReady(ui)
   await ui.frameDoc().evaluate((spaceId) => window.clu.theme.setSpaceTheme({ spaceId, theme: { colors: [{ h: 139.3, s: 1 }], intensity: 0.5, grain: 0 } }), HOME)

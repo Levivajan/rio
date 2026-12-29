@@ -3,6 +3,7 @@
 module clu.mojom;
 
 import "clu/common/mojom/bridge.mojom";
+import "clu/common/mojom/types.mojom";
 
 struct ArchiveListInput {
   string profile_id;  // UUID v4
@@ -27,9 +28,14 @@ struct ArchiveClearTodayInput {
   string? space_id;  // UUID v4
 };
 
+struct ArchiveShareRioInput {
+  Rect? anchor;
+};
+
 enum SwitcherRespondInputAction {
   kCommit = 0,  // "commit"
   kCancel = 1,  // "cancel"
+  kPoint = 2,  // "point"
 };
 
 struct SwitcherRespondInput {
@@ -64,6 +70,9 @@ interface ArchiveHandler {
 
   // archive.reopenClosed; allow: ui, overlay.
   ReopenClosed() => (CallResult result);
+
+  // archive.shareRio; allow: ui, overlay.
+  ShareRio(ArchiveShareRioInput input) => (CallResult result);
 };
 
 interface SwitcherHandler {

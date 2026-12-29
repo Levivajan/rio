@@ -70,6 +70,8 @@ test('the Library lists the Downloads folder with Rio downloads, and Media lists
 
   // Hovering a tile shows its whole name. A right-click opens Rio's menu for the file.
   const tile = media.getByRole('button', { name: 'Screenshot 2026-11-09 at 18.58.12.png' })
+  // The click above put the tip away for as long as the pointer stays on the tile.
+  await ui.page.mouse.move(700, 5)
   await tile.hover()
   await expect(ui.frame.getByRole('tooltip')).toHaveText('Screenshot 2026-11-09 at 18.58.12.png')
   await ui.shot('library-media-hover-name')
@@ -157,6 +159,7 @@ for (const width of [500, 700, 900]) {
     await ui.page.goto('/?extensions=1')
     await expect(ui.frame.locator('nav.clu-sidebar')).toBeVisible()
     await host(ui, ['windows', WINDOW, 'mini'], MINI)
+    await host(ui, ['windows', WINDOW, 'miniPage'], { site: 'stripe.com', blockedCount: 0, blockingEnabled: true, devMode: false, blockedPopups: [{ id: 1, url: 'https://pay.example.com/' }] })
     await ui.page.evaluate(() => {
       const f = document.getElementById('frame') as HTMLIFrameElement
       f.src = './frame/index.html?mode=mini'
@@ -165,13 +168,15 @@ for (const width of [500, 700, 900]) {
     await expect(bar).toBeVisible()
     // No extensions row: extensions live in the Site controls panel.
     await expect(bar.locator('[data-extensions-menu-button], [data-action], .clu-action-row')).toHaveCount(0)
+    // The page's blocked pop-up has its sign, and the bar still fits.
+    await expect(bar.getByRole('button', { name: 'Pop-up blocked' })).toBeVisible()
 
     const boxes = await bar.evaluate((el) => {
       const pick = (sel: string) => {
         const r = el.querySelector(sel)?.getBoundingClientRect()
         return r ? { sel, left: r.left, right: r.right } : null
       }
-      return ['.clu-traffic-spacer', '[aria-label="Back"]', '[data-mini-site]', '[data-slot="site-controls"]', '[data-mini-open-group]', '[aria-label="Close"]'].map(pick)
+      return ['.clu-traffic-spacer', '[aria-label="Back"]', '[data-mini-site]', '[data-shell="blocked-popups"]', '[data-site-controls-button]', '[data-mini-open-group]', '[aria-label="Close"]'].map(pick)
     })
     let edge = 0
     for (const b of boxes) {

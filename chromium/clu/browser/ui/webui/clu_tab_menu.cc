@@ -3,6 +3,7 @@
 #include "clu/browser/ui/webui/clu_tab_menu.h"
 
 #include <algorithm>
+#include <string>
 #include <tuple>
 #include <utility>
 
@@ -12,22 +13,31 @@
 #include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/task/sequenced_task_runner.h"
+#include "base/time/time.h"
 #include "base/values.h"
+#include "cc/paint/paint_flags.h"
 #include "chrome/browser/search_engines/template_url_service_factory.h"
 #include "chrome/browser/ui/browser_commands.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "clu/browser/commands/clu_command_routes.h"
 #include "clu/browser/commands/command_table.h"
+#include "clu/browser/model/clu_containers.h"
 #include "clu/browser/model/clu_model_service.h"
 #include "clu/browser/model/clu_page_state.h"
 #include "clu/browser/model/clu_tab_rules.h"
+#include "clu/browser/settings/clu_app_settings.h"
+#include "clu/browser/settings/clu_settings_registry.h"
 #include "clu/browser/spaces/clu_spaces_service.h"
 #include "clu/browser/ui/views/frame/clu_shell.h"
 #include "build/build_config.h"
 #include "clu/browser/ui/webui/clu_overlay_rects.h"
 #include "clu/browser/ui/webui/clu_space_actions.h"
+#include "clu/browser/ui/webui/clu_tab_id.h"
 #include "clu/browser/ui/webui/clu_space_menu.h"
 #include "clu/browser/ui/webui/clu_url_policy.h"
 #include "clu/browser/ui/webui/clu_window_multitask.h"
+#include "clu/browser/ui/webui/clu_window_sidebar_peek.h"
 #include "clu/browser/ui/webui/clu_window_state.h"
 #include "components/search_engines/template_url.h"
 #include "components/search_engines/template_url_service.h"
@@ -36,14 +46,19 @@
 #include "ui/base/clipboard/clipboard.h"
 #include "ui/base/accelerators/accelerator.h"
 #include "ui/base/clipboard/scoped_clipboard_writer.h"
+#include "ui/base/models/image_model.h"
 #include "ui/base/models/menu_separator_types.h"
 #include "ui/events/keycodes/keyboard_codes.h"
 #include "ui/base/mojom/menu_source_type.mojom.h"
 #include "ui/views/controls/menu/menu_runner.h"
 #include "ui/views/controls/menu/menu_types.h"
+#include "ui/gfx/canvas.h"
 #include "ui/gfx/geometry/rect.h"
+#include "ui/gfx/geometry/rect_f.h"
+#include "ui/gfx/image/canvas_image_source.h"
 #include "ui/views/controls/webview/webview.h"
 #include "ui/views/view.h"
+#include "third_party/skia/include/core/SkColor.h"
 #include "url/gurl.h"
 
 #if BUILDFLAG(IS_MAC)
@@ -60,9 +75,72 @@ constexpr int kMaxSpaceListIndex = 1 << 20;
 
 constexpr size_t kMaxPaste = 32 * 1024;
 constexpr size_t kMaxSearch = 2048;
+constexpr base::TimeDelta kPasteToast = base::Milliseconds(1500);
 
 bool IsHostChar(char c) {
   return base::IsAsciiAlphaNumeric(c) || c == '-' || c == '.' || c == ':';
+}
+
+// The split menu's glyph: a 16 pt window outline split in two, with a + in the half on the item's side, in the
+// menu's label color. A raster image, which the Mac menu shows under either icon scheme.
+class SplitGlyph : public gfx::CanvasImageSource {
+ public:
+  SplitGlyph(std::string side, SkColor color)
+      : gfx::CanvasImageSource(gfx::Size(16, 16)),
+        side_(std::move(side)),
+        color_(color) {}
+
+  void Draw(gfx::Canvas* canvas) override {
+    cc::PaintFlags flags;
+    flags.setAntiAlias(true);
+    flags.setStyle(cc::PaintFlags::kStroke_Style);
+    flags.setStrokeWidth(1.2f);
+    flags.setStrokeCap(cc::PaintFlags::kRound_Cap);
+    flags.setColor(color_);
+    const gfx::RectF frame(1.5f, 2.5f, 13, 11);
+    canvas->DrawRoundRect(frame, 2.5f, flags);
+    const bool across = side_ == kMenuIconSplitTop || side_ == kMenuIconSplitBottom;
+    const gfx::PointF mid = frame.CenterPoint();
+    if (across) {
+      canvas->DrawLine(gfx::PointF(frame.x(), mid.y()),
+                       gfx::PointF(frame.right(), mid.y()), flags);
+    } else {
+      canvas->DrawLine(gfx::PointF(mid.x(), frame.y()),
+                       gfx::PointF(mid.x(), frame.bottom()), flags);
+    }
+    // The + sits in the middle of the added half.
+    gfx::PointF plus = mid;
+    if (side_ == kMenuIconSplitRight) {
+      plus.set_x(mid.x() + frame.width() / 4);
+    } else if (side_ == kMenuIconSplitLeft) {
+      plus.set_x(mid.x() - frame.width() / 4);
+    } else if (side_ == kMenuIconSplitTop) {
+      plus.set_y(mid.y() - frame.height() / 4);
+    } else {
+      plus.set_y(mid.y() + frame.height() / 4);
+    }
+    constexpr float kArm = 1.6f;
+    canvas->DrawLine(gfx::PointF(plus.x() - kArm, plus.y()),
+                     gfx::PointF(plus.x() + kArm, plus.y()), flags);
+    canvas->DrawLine(gfx::PointF(plus.x(), plus.y() - kArm),
+                     gfx::PointF(plus.x(), plus.y() + kArm), flags);
+  }
+
+ private:
+  const std::string side_;
+  const SkColor color_;
+};
+
+// A Blank Window's tabs, in the strip's order.
+std::vector<std::string> OwnTabIds(CluWindowState& window) {
+  std::vector<std::string> ids;
+  TabStripModel* strip = window.browser()->GetTabStripModel();
+  for (int i = 0; i < strip->count(); ++i) {
+    if (!CluPlaceholder::Is(strip->GetWebContentsAt(i))) {
+      ids.push_back(CluTabId::Get(strip->GetWebContentsAt(i)));
+    }
+  }
+  return ids;
 }
 
 }  // namespace
@@ -103,6 +181,35 @@ GURL CluTabMenu::PasteTarget(const std::string& text, const GURL& search_url) {
   return search_url;
 }
 
+bool CluTabMenu::PasteAndGo(const std::string& text) {
+  GURL search;
+  if (TemplateURLService* service =
+          TemplateURLServiceFactory::GetForProfile(window_->profile())) {
+    if (const TemplateURL* engine = service->GetDefaultSearchProvider()) {
+      search = GURL(engine->url_ref().ReplaceSearchTerms(
+          TemplateURLRef::SearchTermsArgs(
+              base::UTF8ToUTF16(text.substr(0, kMaxSearch))),
+          service->search_terms_data()));
+    }
+  }
+  const GURL url = PasteTarget(text, search);
+  return url.is_valid() &&
+         window_->CreateRow(url, std::nullopt, /*activate=*/true).has_value();
+}
+
+void CluTabMenu::PasteAndGoFromClipboard() {
+  ui::Clipboard::GetForCurrentThread()->ReadText(
+      ui::ClipboardBuffer::kCopyPaste, std::nullopt,
+      base::BindOnce(
+          [](base::WeakPtr<CluTabMenu> self, std::u16string text) {
+            if (self && !self->PasteAndGo(base::UTF16ToUTF8(text))) {
+              self->window_->ShowToast("The clipboard has no text to open",
+                                       std::nullopt, kPasteToast);
+            }
+          },
+          weak_ptr_factory_.GetWeakPtr()));
+}
+
 std::vector<MoveToSpace> CluTabMenu::Destinations() {
   std::vector<MoveToSpace> spaces;
   CluModelService* m = window_->model();
@@ -113,7 +220,7 @@ std::vector<MoveToSpace> CluTabMenu::Destinations() {
     MoveToSpace space;
     space.id = id;
     space.name = name;
-    // Folders of this profile's spaces; a space of another profile offers its Pinned and Today (M4).
+    // Folders of this profile's spaces; a space of another profile offers its Pinned and Today.
     if (m->FindSpace(id)) {
       for (const std::string& node_id : m->tree().Pinned(id)) {
         const TabNode* node = m->tree().Get(node_id);
@@ -142,11 +249,32 @@ std::vector<MenuItem> CluTabMenu::Build(const Request& request,
                                         bool can_paste) {
   // The narrow top row's "...": every window with a sidebar has it, a private one too.
   if (request.menu == "more") {
-    return MoreMenuItems();
+    tabs::TabInterface* shown = window_->ActiveTab();
+    return MoreMenuItems(shown && shown->GetContents()->IsLoading());
+  }
+  // The reload button's and the address's right-click menus: every window with a page has them.
+  if (request.menu == "reload") {
+    return ReloadMenuItems(window_->CanRunCommand(kMenuClearCache),
+                           window_->ReloadsWithoutCache());
+  }
+  if (request.menu == "address") {
+    tabs::TabInterface* shown = window_->ActiveTab();
+    CluAppSettings* settings = CluAppSettings::Get();
+    return AddressMenuItems(
+        shown && IsWebUrl(shown->GetContents()->GetLastCommittedURL()),
+        window_->shell().chrome_state().toolbar,
+        settings && settings->GetBool(kToolbarFullUrlKey),
+        window_->CanRunCommand(kMenuWatchPage), window_->WatchesPage());
   }
   if (request.menu == "space") {
     return request.node_id ? window_->space_menu().BuildSpaceMenu(*request.node_id)
                            : std::vector<MenuItem>();
+  }
+  if (request.menu == "split") {
+    const SplitRow* shown = window_->multitask().ShownSplit();
+    return SplitMenuItems(shown && shown->dir == SplitDir::kRow,
+                          shown && shown->dir == SplitDir::kCol,
+                          window_->multitask().AddSplit(/*run=*/false));
   }
   CluModelService* m = window_->model();
   if (!m) {
@@ -159,8 +287,17 @@ std::vector<MenuItem> CluTabMenu::Build(const Request& request,
   if (request.menu == "new") {
     return NewMenuItems();
   }
+  if (request.menu == "group") {
+    const TabGroup* group =
+        request.node_id ? tree.GetGroup(*request.node_id) : nullptr;
+    return group ? GroupMenuItems(*group) : std::vector<MenuItem>();
+  }
   if (request.menu != "row") {
     return {};
+  }
+  MenuChoices containers;
+  for (const Container& container : m->containers().list()) {
+    containers.emplace_back(container.id, container.name);
   }
   if (request.tab_ids.size() >= 2) {
     size_t live = 0;
@@ -184,7 +321,7 @@ std::vector<MenuItem> CluTabMenu::Build(const Request& request,
     return MultiMenuItems(
         live, Destinations(),
         tree.Favorites().size() + incoming > static_cast<size_t>(kMaxFavorites),
-        /*can_split=*/same_space);
+        /*can_split=*/same_space, /*can_group=*/incoming > 0, containers);
   }
   const TabNode* node = request.node_id ? tree.Get(*request.node_id) : nullptr;
   if (!node) {
@@ -209,6 +346,23 @@ std::vector<MenuItem> CluTabMenu::Build(const Request& request,
   input.share_services = ShareServiceNames(GURL(input.node.url));
 #endif
   input.spaces = Destinations();
+  for (const TabGroup* group : tree.Groups()) {
+    if (group->space_id == node->space_id) {
+      input.groups.emplace_back(group->id, group->name);
+    }
+  }
+  input.containers = std::move(containers);
+  const GURL page_url(input.node.url);
+  if (page_url.SchemeIsHTTPOrHTTPS()) {
+    // Unticking a rule needs the rule's own site: one for example.com covers mail.example.com too.
+    const ContainerSite* rule = m->containers().RuleFor(page_url);
+    const Container* container =
+        m->containers().Find(rule ? rule->container_id : node->container_id);
+    input.site =
+        rule ? rule->host : NormalizeContainerHost(input.node.url);
+    input.site_container = container ? container->name : std::string();
+    input.site_ruled = rule != nullptr;
+  }
   input.favorites_full =
       tree.Favorites().size() >= static_cast<size_t>(kMaxFavorites);
   // Today rows next to the row: its own list for a Today row, the window's space for an anchored one.
@@ -226,7 +380,7 @@ std::vector<MenuItem> CluTabMenu::Build(const Request& request,
 
 std::vector<MenuItem> CluTabMenu::BuildPrivate(const Request& request) {
   // One page's menu only: a Mini window has no sidebar, and private multi-select keeps Chromium's own commands.
-  if (!window_->is_private() || request.menu != "row" || !request.node_id ||
+  if (!window_->has_own_tabs() || request.menu != "row" || !request.node_id ||
       request.tab_ids.size() >= 2) {
     return {};
   }
@@ -235,8 +389,19 @@ std::vector<MenuItem> CluTabMenu::BuildPrivate(const Request& request) {
     return {};
   }
   content::WebContents* contents = tab->GetContents();
+  std::vector<MoveToSpace> spaces;
+  if (CluSpacesService* service = CluSpacesService::Get();
+      service && window_->is_blank()) {
+    for (const SpaceEntry& entry : service->list().spaces()) {
+      MoveToSpace space;
+      space.id = entry.id;
+      space.name = entry.name;
+      spaces.push_back(std::move(space));
+    }
+  }
   return PrivateRowMenuItems(contents->GetLastCommittedURL().spec(),
-                             contents->IsAudioMuted());
+                             contents->IsAudioMuted(), spaces,
+                             OwnTabIds(*window_).size());
 }
 
 std::optional<std::string> CluTabMenu::RunPrivate(const Request& request,
@@ -251,6 +416,14 @@ std::optional<std::string> CluTabMenu::RunPrivate(const Request& request,
   }
   if (picked == kMenuRename) {
     return tab_id;
+  }
+  if (const auto one = ParseMoveTo(picked, kMenuMoveTo)) {
+    space_actions::MoveBlankTabs(&*window_, {tab_id}, one->space_id);
+    return std::nullopt;
+  }
+  if (const auto all = ParseMoveTo(picked, kMenuBulkMoveTo)) {
+    space_actions::MoveBlankTabs(&*window_, OwnTabIds(*window_), all->space_id);
+    return std::nullopt;
   }
   if (picked == kMenuCopyLink) {
     // Marked off the record, as every private copy is.
@@ -308,8 +481,37 @@ std::optional<std::string> CluTabMenu::Run(const Request& request,
                ? window_->space_menu().RunSpaceItem(*request.node_id, picked)
                : std::nullopt;
   }
-  // "..." (Reload, Toggle Sidebar) and the + menu's New Space and New Split run the key table's commands.
-  if (request.menu == "more" || picked == kMenuNewSpace ||
+  // The Developer Mode strip's split menu: the split-add bar for the picked side, refused where Add Split View is.
+  if (request.menu == "split") {
+    if (!std::ranges::contains(EnabledLeaves(Build(request, false)), picked)) {
+      return std::nullopt;
+    }
+    // The same check as Add Split View: a full split shows its toast instead of the bar.
+    window_->multitask().AddSplit(
+        /*run=*/true, picked == kMenuSplitRight  ? SplitEdge::kRight
+                      : picked == kMenuSplitLeft ? SplitEdge::kLeft
+                      : picked == kMenuSplitTop  ? SplitEdge::kTop
+                                                 : SplitEdge::kBottom);
+    return std::nullopt;
+  }
+  // Advanced's Show full URL when Toolbar is enabled, from the toolbar's own field.
+  if (request.menu == "address" && picked == kMenuFullUrl) {
+    if (CluAppSettings* settings = CluAppSettings::Get()) {
+      settings->SetGlobal(
+          kToolbarFullUrlKey,
+          base::Value(!settings->GetBool(kToolbarFullUrlKey)));
+    }
+    return std::nullopt;
+  }
+  // "..." can say Stop for a load that ended while it was open: stopping then does nothing.
+  if (request.menu == "more" && picked == kMenuStop) {
+    window_->RunCommand(kMenuStop);
+    return std::nullopt;
+  }
+  // "..." (Reload, Toggle Sidebar), the reload and address menus and the + menu's New Space and New Split run the key
+  // table's commands.
+  if (request.menu == "more" || request.menu == "reload" ||
+      request.menu == "address" || picked == kMenuNewSpace ||
       picked == kMenuNewSplit) {
     if (std::ranges::contains(EnabledLeaves(Build(request, false)), picked)) {
       window_->RunCommand(picked);
@@ -334,20 +536,7 @@ std::optional<std::string> CluTabMenu::Run(const Request& request,
     return std::nullopt;
   }
   if (picked == kMenuPasteAndGo) {
-    GURL search;
-    if (TemplateURLService* service =
-            TemplateURLServiceFactory::GetForProfile(window_->profile())) {
-      if (const TemplateURL* engine = service->GetDefaultSearchProvider()) {
-        search = GURL(engine->url_ref().ReplaceSearchTerms(
-            TemplateURLRef::SearchTermsArgs(base::UTF8ToUTF16(
-                clipboard_text.substr(0, kMaxSearch))),
-            service->search_terms_data()));
-      }
-    }
-    const GURL url = PasteTarget(clipboard_text, search);
-    if (url.is_valid()) {
-      std::ignore = window_->CreateRow(url, std::nullopt, /*activate=*/true);
-    }
+    PasteAndGo(clipboard_text);
     return std::nullopt;
   }
   if (picked == kMenuNewFolder) {
@@ -370,6 +559,10 @@ std::optional<std::string> CluTabMenu::Run(const Request& request,
       }
     }
     return RunBulkItem(ids, picked);
+  }
+  if (request.menu == "group") {
+    return request.node_id ? RunGroupItem(*request.node_id, picked)
+                           : std::nullopt;
   }
   const TabNode* node = request.node_id ? tree.Get(*request.node_id) : nullptr;
   if (!node) {
@@ -402,9 +595,7 @@ std::optional<std::string> CluTabMenu::Run(const Request& request,
       return std::nullopt;
     }
     if (picked == kMenuDeleteFolder) {
-      if (tree.DeleteFolder(node_id, m->NowMs()).has_value()) {
-        m->Commit();
-      }
+      std::ignore = m->DeleteFolder(node_id, &window_.get());
       return std::nullopt;
     }
     if (picked == kMenuFolderShare) {
@@ -453,6 +644,9 @@ std::optional<std::string> CluTabMenu::RunTabItem(const std::string& tab_id,
   if (!node) {
     return std::nullopt;
   }
+  if (RunGroupPick({tab_id}, picked) || RunContainerPick({tab_id}, picked)) {
+    return std::nullopt;
+  }
   content::WebContents* contents = m->FindContents(tab_id);
   const std::string url = contents ? PageUrl(contents) : node->url;
   if (picked == kMenuCopyLink) {
@@ -478,7 +672,7 @@ std::optional<std::string> CluTabMenu::RunTabItem(const std::string& tab_id,
     } else {
       // Remove Pin closes the pinned tab into the archive; Cmd+D
       // and Move to still move it to Today.
-      m->ArchiveRows({tab_id}, ArchiveReason::kClose);
+      m->ArchiveRows({tab_id}, ArchiveReason::kClose, &window_.get());
     }
   } else if (picked == kMenuFavorite) {
     if (node->section == Section::kFavorite) {
@@ -494,7 +688,7 @@ std::optional<std::string> CluTabMenu::RunTabItem(const std::string& tab_id,
       m->Commit();
     }
   } else if (picked == kMenuPinnedUrlEnter) {
-    // F2: a typed pinned URL goes through the prompt, which calls tabs.setPinnedUrl (the policy runs there again).
+    // A typed pinned URL goes through the prompt, which calls tabs.setPinnedUrl (the policy runs there again).
     window_->OpenPrompt("tabs.pinnedUrl",
                         base::DictValue()
                             .Set("tabId", tab_id)
@@ -502,7 +696,7 @@ std::optional<std::string> CluTabMenu::RunTabItem(const std::string& tab_id,
   } else if (picked == kMenuToNewWindow) {
     window_->MoveRowToNewWindow(tab_id);
   } else if (picked == kMenuArchive) {
-    m->ArchiveRows({tab_id}, ArchiveReason::kClose);
+    m->ArchiveRows({tab_id}, ArchiveReason::kClose, &window_.get());
   } else if (picked == kMenuArchiveOthers || picked == kMenuArchiveAbove ||
              picked == kMenuArchiveBelow) {
     const std::vector<std::string> today = m->tree().Today(
@@ -551,7 +745,108 @@ std::optional<std::string> CluTabMenu::RunTabItem(const std::string& tab_id,
 std::optional<std::string> CluTabMenu::RunBulkItem(
     const std::vector<std::string>& ids,
     const std::string& picked) {
-  RunBulk(ids, picked);
+  if (picked == kMenuBulkGroup) {
+    // The new group's name is ready to type over.
+    return window_->CreateGroup(ids, std::string(), std::string())
+        .transform([](std::string id) { return std::optional(std::move(id)); })
+        .value_or(std::nullopt);
+  }
+  if (!RunContainerPick(ids, picked)) {
+    RunBulk(ids, picked);
+  }
+  return std::nullopt;
+}
+
+bool CluTabMenu::RunGroupPick(const std::vector<std::string>& ids,
+                              const std::string& picked) {
+  CluModelService* m = window_->model();
+  CluTabTree& tree = m->mutable_tree();
+  if (picked == kMenuGroupNew) {
+    std::ignore = window_->CreateGroup(ids, std::string(), std::string());
+    return true;
+  }
+  if (picked == kMenuGroupLeave) {
+    tree.RemoveFromGroups(ids, m->NowMs());
+    m->Commit();
+    return true;
+  }
+  if (picked.starts_with(kMenuGroupPick)) {
+    // The checked group is the row's own: it stays where it is.
+    if (tree.AddToGroup(picked.substr(sizeof(kMenuGroupPick) - 1), ids,
+                        m->NowMs())
+            .has_value()) {
+      m->Commit();
+    }
+    return true;
+  }
+  return false;
+}
+
+bool CluTabMenu::RunContainerPick(const std::vector<std::string>& ids,
+                                  const std::string& picked) {
+  CluModelService* m = window_->model();
+  if (picked == kMenuContainerNone) {
+    m->SetRowContainers(ids, std::string_view());
+    return true;
+  }
+  if (picked == kMenuContainerNew) {
+    const std::string id = m->CreateContainer(
+        base::StrCat({"Container ", base::NumberToString(
+                                        m->containers().list().size() + 1)}),
+        std::string_view());
+    if (id.empty()) {
+      window_->ShowToast("There are too many containers", std::nullopt,
+                         base::Milliseconds(1500));
+    } else {
+      m->SetRowContainers(ids, id);
+    }
+    return true;
+  }
+  if (picked == kMenuContainerSite) {
+    const TabNode* node = ids.empty() ? nullptr : m->tree().Get(ids.front());
+    if (!node) {
+      return true;
+    }
+    content::WebContents* contents = m->FindContents(node->id);
+    const GURL url(contents ? PageUrl(contents) : node->url);
+    if (const ContainerSite* rule = m->containers().RuleFor(url)) {
+      // Copied: the rule goes while its host is read.
+      const std::string host = rule->host;
+      m->SetContainerSite(host, std::string_view());
+    } else {
+      m->SetContainerSite(url.spec(), node->container_id);
+    }
+    return true;
+  }
+  if (picked.starts_with(kMenuContainerPick)) {
+    m->SetRowContainers(ids, picked.substr(sizeof(kMenuContainerPick) - 1));
+    return true;
+  }
+  return false;
+}
+
+std::optional<std::string> CluTabMenu::RunGroupItem(
+    const std::string& group_id,
+    const std::string& picked) {
+  CluModelService* m = window_->model();
+  CluTabTree& tree = m->mutable_tree();
+  if (picked == kMenuGroupRename) {
+    return group_id;
+  }
+  if (picked == kMenuGroupNewTab) {
+    window_->OpenCommandBarForGroup(group_id);
+  } else if (picked == kMenuGroupUngroup) {
+    if (tree.Ungroup(group_id)) {
+      m->Commit();
+    }
+  } else if (picked == kMenuGroupClose) {
+    m->CloseGroup(group_id);
+  } else if (picked.starts_with(kMenuGroupColorPick)) {
+    if (TabGroup* group = tree.MutableGroup(group_id)) {
+      group->color = picked.substr(sizeof(kMenuGroupColorPick) - 1);
+      m->Commit();
+    }
+  }
   return std::nullopt;
 }
 
@@ -563,9 +858,9 @@ void CluTabMenu::RunBulk(const std::vector<std::string>& ids,
   }
   if (picked == kMenuBulkArchive) {
     // One batch: one closed-stack entry brings them all back.
-    m->ArchiveRows(ids, ArchiveReason::kClose);
+    m->ArchiveRows(ids, ArchiveReason::kClose, &window_.get());
   } else if (picked == kMenuBulkClose) {
-    // F9 per row: Today rows archive in one batch, anchored rows reset to their pinned URL.
+    // Per row, Today rows archive in one batch, anchored rows reset to their pinned URL.
     std::vector<std::string> today;
     std::vector<std::string> anchored;
     for (const std::string& id : ids) {
@@ -656,40 +951,6 @@ void CluTabMenu::ShareFolder(const std::string& folder_id) {
                      base::Milliseconds(1500));
 }
 
-// Copies `ids` (tabs and folders, recursively) into `parent` of `space_id`'s pinned tree; rows the tree refuses (a
-// folder too deep, a URL the policy blocks) are left out.
-void CluTabMenu::CopyPinned(const std::vector<std::string>& ids,
-                            const std::string& space_id,
-                            const std::string& parent) {
-  CluModelService* m = window_->model();
-  CluTabTree& tree = m->mutable_tree();
-  const int64_t now = m->NowMs();
-  for (const std::string& id : ids) {
-    const TabNode* node = tree.Get(id);
-    if (!node) {
-      continue;
-    }
-    if (node->is_folder()) {
-      const std::vector<std::string> children = tree.Children(id);
-      base::expected<std::string, TreeError> sub = tree.CreateFolder(
-          space_id, parent, node->title_override.value_or(std::string()),
-          std::nullopt, now);
-      if (sub.has_value()) {
-        CopyPinned(children, space_id, sub.value());
-      }
-      continue;
-    }
-    NewTab tab;
-    tab.url = node->pinned_url.value_or(node->url);
-    tab.title = node->title_override.value_or(node->title);
-    std::ignore = tree.InsertTab(
-        tab,
-        DropTarget::Pinned(space_id, parent,
-                           static_cast<int>(tree.Children(parent).size())),
-        now);
-  }
-}
-
 void CluTabMenu::DuplicateFolder(const std::string& folder_id) {
   CluModelService* m = window_->model();
   const TabNode* folder = m ? m->tree().Get(folder_id) : nullptr;
@@ -715,7 +976,7 @@ void CluTabMenu::DuplicateFolder(const std::string& folder_id) {
                        base::Milliseconds(1500));
     return;
   }
-  CopyPinned(children, space_id, copy.value());
+  tree.CopyPinned(children, space_id, copy.value(), m->NowMs());
   m->Commit();
 }
 
@@ -757,7 +1018,7 @@ void CluTabMenu::MoveAnywhere(const std::vector<std::string>& ids,
   if (!m || !known) {
     return;
   }
-  // A space of another profile asks first (F11); a refused move shows its toast.
+  // A space of another profile asks first; a refused move shows its toast.
   space_actions::MoveRows(
       &window_.get(), ids, TargetOf(pick), /*confirmed=*/false, /*ask=*/true,
       base::BindOnce(
@@ -803,6 +1064,15 @@ ui::SimpleMenuModel* CluTabMenu::AddModel(const std::vector<MenuItem>& items) {
       // macOS context menus hide shortcuts unless asked; these show theirs, such as Copy Link's ⇧⌘C.
       if (!item.keys.empty()) {
         model->SetForceShowAcceleratorForItemAt(*index, true);
+      }
+      // The label's color: black or white at 85%, by the menu's appearance (a light menu unless told otherwise).
+      if (!item.icon.empty()) {
+        const SkColor ink = window_->menu_light().value_or(true)
+                                ? SkColorSetA(SK_ColorBLACK, 0xD9)
+                                : SkColorSetA(SK_ColorWHITE, 0xD9);
+        model->SetIcon(*index, ui::ImageModel::FromImageSkia(
+                                   gfx::CanvasImageSource::MakeImageSkia<
+                                       SplitGlyph>(item.icon, ink)));
       }
     }
   }
@@ -970,9 +1240,18 @@ void CluTabMenu::OnMenuClosed() {
                                             self->open_clipboard_);
                        }
                        // Focus goes back to the page, not by tab traversal to the frame's first button, whose
-                       // focus ring and tooltip would stay up.
-                       if (self && !rename) {
+                       // focus ring and tooltip would stay up. A pick that opened the command bar (the split
+                       // menu's) or a dialog leaves the keys there.
+                       if (self &&
+                           FocusPageAfterMenu(
+                               rename.has_value(),
+                               self->window_->command_session().has_value() ||
+                                   self->window_->HasPrompt())) {
                          self->window_->FocusActivePage();
+                       } else if (self && rename &&
+                                  !self->window_->sidebar_peek().is_open()) {
+                         // The + menu closed to the page, and the new folder's rename field needs the keyboard.
+                         self->window_->FocusFrame();
                        }
                        if (self && self->done_) {
                          std::move(self->done_).Run(rename);

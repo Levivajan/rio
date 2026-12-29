@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <string>
+#include <string_view>
 
 #include "base/strings/strcat.h"
 #include "base/strings/string_number_conversions.h"
@@ -78,10 +79,42 @@ gfx::Rect MiniGrownBounds(const gfx::Rect& prompt, const gfx::Rect& work_area) {
   return gfx::Rect(x, y, width, height);
 }
 
-gfx::Rect MiniPageRect(const gfx::Size& size, bool confirming) {
-  const int top = kMiniToolbarHeight + (confirming ? kMiniConfirmHeight : 0);
+gfx::Rect MiniPageRect(const gfx::Size& size, bool confirming, bool dev_strip) {
+  const int top = kMiniToolbarHeight + (confirming ? kMiniConfirmHeight : 0) +
+                  (dev_strip ? kMiniDevStripHeight : 0);
   return gfx::Rect(kMiniInset, top, std::max(0, size.width() - kMiniInset * 2),
                    std::max(0, size.height() - top - kMiniInset));
+}
+
+MiniCommandOwner MiniCommandOwnerFor(std::string_view id) {
+  // Chromium's settings page is a tab, which a Mini window cannot hold.
+  // Paste and Go opens a tab, as New Tab.
+  if (id == "settings.browser" || id == "edit.pasteAndGo") {
+    return MiniCommandOwner::kMainWindow;
+  }
+  // Page commands, by area: everything in them acts on the page on screen.
+  static constexpr std::string_view kOwnAreas[] = {
+      "blocking.", "devMode.", "edit.",    "find.",   "media.",   "mini.",
+      "nav.",      "page.",    "popups.",  "reader.",   "settings.",
+      "translate.", "tweaks.", "window.", "zoom."};
+  static constexpr std::string_view kOwn[] = {
+      "permissions.openSite", "platform.copyDiagnostics", "platform.showLogs",
+      "tabs.close", "tabs.toggleMute"};
+  if (std::ranges::contains(kOwn, id) ||
+      std::ranges::any_of(kOwnAreas, [id](std::string_view area) {
+        return id.starts_with(area);
+      })) {
+    return MiniCommandOwner::kMiniWindow;
+  }
+  static constexpr std::string_view kNoneAreas[] = {
+      "archive.mru", "peek.", "shell.", "sidebar.", "split."};
+  if ((id.starts_with("tabs.") && !id.starts_with("tabs.goto")) ||
+      std::ranges::any_of(kNoneAreas, [id](std::string_view area) {
+        return id.starts_with(area);
+      })) {
+    return MiniCommandOwner::kNone;
+  }
+  return MiniCommandOwner::kMainWindow;
 }
 
 bool MiniIdleExpired(base::TimeTicks last_used, base::TimeTicks now) {

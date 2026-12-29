@@ -1,0 +1,89 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Media devices fixture</title>
+<style>
+  body { font: 14px -apple-system, system-ui, sans-serif; margin: 40px; }
+  pre { font: 12px ui-monospace, monospace; white-space: pre-wrap; }
+</style>
+<h1>Media devices</h1>
+<button id="run" type="button">Run again</button>
+<pre id="out">running</pre>
+<script>
+  // What a page like Meet gets from the media stack. Each
+  // step is recorded in window.results; window.done resolves with it. A step that never answers is cut off after
+  // 10 seconds and recorded as a hang, because Blink never rejects a pending enumerateDevices() on its own.
+  const LIMIT_MS = 10000
+
+  const withLimit = (promise) =>
+    Promise.race([promise, new Promise((resolve) => setTimeout(() => resolve({ hung: true }), LIMIT_MS))])
+
+  const permission = async (name) => {
+    try {
+      return (await navigator.permissions.query({ name })).state
+    } catch (err) {
+      return `error ${err.name}`
+    }
+  }
+
+  // Per kind: how many devices, and how many of them carry a label and an id (none without permission).
+  const enumerate = async () => {
+    const started = performance.now()
+    try {
+      const devices = await withLimit(navigator.mediaDevices.enumerateDevices())
+      if (devices.hung) return { hung: true }
+      const kinds = {}
+      for (const kind of ['audioinput', 'audiooutput', 'videoinput']) {
+        const of = devices.filter((d) => d.kind === kind)
+        kinds[kind] = {
+          count: of.length,
+          labeled: of.filter((d) => d.label).length,
+          withId: of.filter((d) => d.deviceId).length
+        }
+      }
+      return { ms: Math.round(performance.now() - started), kinds }
+    } catch (err) {
+      return { error: err.name, message: String(err.message) }
+    }
+  }
+
+  const capture = async (constraints) => {
+    const started = performance.now()
+    try {
+      const stream = await withLimit(navigator.mediaDevices.getUserMedia(constraints))
+      if (stream.hung) return { hung: true }
+      const tracks = stream.getTracks().map((t) => ({ kind: t.kind, label: t.label, state: t.readyState }))
+      stream.getTracks().forEach((t) => t.stop())
+      return { ok: true, ms: Math.round(performance.now() - started), tracks }
+    } catch (err) {
+      return { ok: false, name: err.name, message: String(err.message), constraint: err.constraint ?? null }
+    }
+  }
+
+  const run = async () => {
+    const out = document.getElementById('out')
+    out.textContent = 'running'
+    const results = { userAgent: navigator.userAgent, secure: window.isSecureContext, deviceChanges: 0 }
+    window.results = results
+    results.permissionsBefore = { camera: await permission('camera'), microphone: await permission('microphone') }
+    results.before = await enumerate()
+    results.both = await capture({ audio: true, video: true })
+    results.audioOnly = await capture({ audio: true })
+    results.videoOnly = await capture({ video: true })
+    results.after = await enumerate()
+    results.permissionsAfter = { camera: await permission('camera'), microphone: await permission('microphone') }
+    out.textContent = JSON.stringify(results, null, 2)
+    return results
+  }
+
+  let changes = 0
+  navigator.mediaDevices?.addEventListener('devicechange', () => {
+    changes += 1
+    if (window.results) window.results.deviceChanges = changes
+  })
+  document.getElementById('run').addEventListener('click', () => {
+    window.done = run()
+  })
+  window.done = navigator.mediaDevices
+    ? run()
+    : Promise.resolve((document.getElementById('out').textContent = 'no navigator.mediaDevices (not a secure context?)'))
+</script>

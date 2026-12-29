@@ -1,0 +1,15 @@
+diff --git a/chrome/browser/devtools/remote_debugging_server.cc b/chrome/browser/devtools/remote_debugging_server.cc
+--- a/chrome/browser/devtools/remote_debugging_server.cc
++++ b/chrome/browser/devtools/remote_debugging_server.cc
+@@ -166,7 +166,10 @@
+         RemoteDebuggingServer::NotStartedReason::kDisabledByPolicy);
+   }
+ #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
+-#if BUILDFLAG(GOOGLE_CHROME_BRANDING)
++  // Clu: Rio refuses --remote-debugging-port and --remote-debugging-pipe on
++  // its default data dir exactly as Google
++  // Chrome does.
++#if BUILDFLAG(GOOGLE_CHROME_BRANDING) || 1
+   constexpr bool default_user_data_dir_check_enabled = true;
+ #else
+   const bool default_user_data_dir_check_enabled =

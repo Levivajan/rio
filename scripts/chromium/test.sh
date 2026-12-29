@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
-# Runs Clu's Chromium test binaries (docs/chromium/PLAN.md 2.3 and 3.5): clu_unittests, clu_browsertests and, with
+# Runs Clu's Chromium test binaries: clu_unittests, clu_browsertests and, with
 # --interactive, clu_interactive_ui_tests, at most 4 launcher jobs, each browser test on a fresh temp profile, then
-# the orphan sweep (docs/PLAN.md 12.17): no Clu process started from the out dir outlives the run.
+# the orphan sweep: no Clu process started from the out dir outlives the run.
 #
 # Usage: test.sh [--static] [--build] [--interactive] [--require] [--filter PATTERN] [--out DIR] [--dry-run]
 #   --static       only the repo checks, no binary runs (`npm run verify`): every *_unittest and *_browsertest source
 #                  under chromium/clu is listed in its BUILD.gn, and every directory's test target reaches //clu's
 #   (default)      the static checks, then the binaries that exist in out/Dev; a missing one is reported and skipped
-#   --build        build the binaries first with build.sh dev (hours on a cold out dir; PLAN 3.4)
+#   --build        build the binaries first with build.sh dev (hours on a cold out dir)
 #   --require      a missing binary is an error (the merge gate)
 #   --interactive  also clu_interactive_ui_tests through interactive.sh (one at a time, the tests display, an idle Mac)
 #   --filter P     gtest filter for every binary (default: every Clu test)
@@ -54,7 +54,16 @@ static_checks() {
       dir=$(dirname "$dir")
       gn="$dir/BUILD.gn"
     done
-    local rel=${file#"$dir/"}
+    local rel=${file#"$dir/"} full="//clu/${file#"$CHROMIUM_DIR/clu/"}" owner
+    if ! grep -qF "\"$rel\"" "$gn"; then
+      # Another directory's test target may list it by its full path: then that target is the one to reach //clu's.
+      owner=$(grep -rlF --include=BUILD.gn "\"$full\"" "$CHROMIUM_DIR/clu" | head -1 || true)
+      if [[ -n "$owner" ]]; then
+        gn=$owner
+        dir=$(dirname "$gn")
+        rel=$full
+      fi
+    fi
     if ! grep -qF "\"$rel\"" "$gn"; then
       say "not in $gn: $rel"
       problems=$((problems + 1))
@@ -113,7 +122,7 @@ for bin in "${binaries[@]}"; do
   args=("--test-launcher-jobs=$JOBS")
   [[ -z "$filter" ]] || args+=("--gtest_filter=$filter")
   if [[ $bin != clu_unittests ]]; then
-    # A fresh profile per run, the window out of the way, the mock keychain (PLAN 3.2).
+    # A fresh profile per run, the window out of the way, the mock keychain.
     profile_dir=$(mktemp -d -t clu-tests)
     args+=("--user-data-dir=$profile_dir" --use-mock-keychain
       --window-position=1760,1160 --window-size=1280,800)
@@ -128,7 +137,7 @@ for bin in "${binaries[@]}"; do
 done
 
 # The interactive tests share one keyboard focus and one pointer: interactive.sh runs them one at a time, after its
-# own checks (the tests display, no input for 120 seconds; docs/chromium/interactive.md).
+# own checks (the tests display, no input for 120 seconds).
 if [[ $interactive -eq 1 ]]; then
   if [[ ! -x "$OUT_DIR/clu_interactive_ui_tests" ]]; then
     [[ $require -eq 0 ]] || die "no $OUT_DIR/clu_interactive_ui_tests; build it with test.sh --build --interactive"

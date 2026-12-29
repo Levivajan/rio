@@ -14,8 +14,8 @@
 
 class Profile;
 
-// The download and site permission commands of src/shared/ipc/capabilities.ts on Chromium (docs/chromium/m9.md,
-// docs/chromium/fixes.md). The guard has checked the surface and that the ids are UUID v4s. Downloads: these find the
+// The download and site permission commands of src/shared/ipc/capabilities.ts on Chromium. The guard has checked the
+// surface and that the ids are UUID v4s. Downloads: these find the
 // row among the window profile's downloads and act through Chromium's download item. Site permissions: list, set and
 // clear go to the profile's HostContentSettingsMap, where Chromium's prompts and chrome://settings/content keep them.
 // Permission prompts stay Chromium's own bubbles, so permission.respond and HibernationHandler keep answering

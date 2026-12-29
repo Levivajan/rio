@@ -1,4 +1,4 @@
-// The App icon picker's seven icons (docs/chromium/icons.md) are the same everywhere: the shared list, the settings
+// The App icon picker's seven icons are the same everywhere: the shared list, the settings
 // registry in C++, the Mac code's resource table, the .grd, GN's plug-in resources and the rendered PNGs.
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'

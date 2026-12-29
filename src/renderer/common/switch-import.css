@@ -93,3 +93,135 @@
   padding: 2px 10px;
   color: color-mix(in srgb, var(--ink) 60%, transparent);
 }
+/* A space as the sidebar will show it, small. */
+.clu-switch-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 12px;
+  width: 100%;
+}
+.clu-switch-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.clu-switch-card[data-off] .clu-switch-mini {
+  opacity: 0.4;
+}
+.clu-switch-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.clu-switch-mini {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 96px;
+  padding: 8px;
+  border-radius: 8px;
+  background: linear-gradient(135deg, var(--a), var(--b), var(--c));
+  color: var(--ink);
+  font-size: 11px;
+  line-height: 16px;
+}
+.clu-switch-mini ul {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.clu-switch-mini li {
+  overflow: hidden;
+  padding-left: calc(var(--depth, 0) * 10px);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.clu-switch-mini li[data-folder] {
+  font-weight: 600;
+}
+.clu-switch-mini .clu-switch-more {
+  opacity: 0.7;
+}
+.clu-switch-mini .clu-switch-favorites {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 4px;
+}
+.clu-switch-mini .clu-switch-favorites li {
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--ink) 10%, transparent);
+  text-align: center;
+}
+/* One tile for each thing the running import brings. */
+.clu-switch-tiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
+  gap: 8px;
+  width: 100%;
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.clu-switch-tiles li {
+  display: flex;
+  flex-direction: column;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--ink) 6%, transparent);
+  color: var(--ink);
+}
+.clu-switch-tiles li > span:last-child {
+  font-size: var(--fs-2);
+  color: var(--ink-2);
+}
+.clu-switch-tiles li[data-state='waiting'] {
+  opacity: 0.6;
+}
+.clu-switch-tiles li[data-state='working'] {
+  box-shadow: inset 0 0 0 1.5px var(--accent);
+}
+.clu-switch-tiles li[data-state='failed'] > span:last-child {
+  color: var(--danger);
+}
+/* The skipped list: a name, then why. */
+.clu-switch-skipped {
+  max-width: 100%;
+  font-size: var(--fs-2);
+  color: var(--ink-2);
+}
+.clu-switch-skipped ul {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 160px;
+  overflow: auto;
+  margin: 6px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.clu-switch-skipped li {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+}
+.clu-switch-skipped li > span:first-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ink);
+}
+.clu-switch-skipped li > span:last-child {
+  flex: none;
+}
+.clu-switch-spaces {
+  margin-top: 12px;
+}
+.clu-switch-count {
+  font-size: var(--fs-2);
+  color: var(--ink-2);
+}

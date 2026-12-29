@@ -185,6 +185,7 @@
    8.75, the media bar fill with no border; the favicon centered 22 in, the mute button 21.5 from the right end and
    play or pause midway. Glyphs: transport in the toolbar glyph, mute in #7c7c7d gray. */
 .clu-media-card {
+  position: relative;
   display: flex;
   flex: none;
   align-items: center;
@@ -195,6 +196,55 @@
   border-radius: 8.75px;
   background: var(--media-bar-bg);
   -webkit-app-region: no-drag;
+}
+/* Settings ▸ Advanced ▸ Sidebar, Player in the space's color. */
+.clu-media-card[data-space-color] {
+  background: color-mix(in srgb, var(--accent) 22%, var(--media-bar-bg));
+}
+/* More than one tab plays: the next bar's edge shows 4 above the front one, and a hover or keyboard focus opens them all
+   upward, 6 apart. */
+.clu-media-stack {
+  position: relative;
+  flex: none;
+}
+.clu-media-stack::before {
+  content: '';
+  position: absolute;
+  right: 10px;
+  bottom: calc(25px - var(--tool-box) / 2 + 0.5px + 33px);
+  left: 10px;
+  height: 4px;
+  border-radius: 6px 6px 0 0;
+  background: var(--media-bar-bg);
+  opacity: 0.6;
+  transition: opacity var(--t-fade) var(--ease-out);
+}
+.clu-media-behind {
+  display: grid;
+  grid-template-rows: 0fr;
+  visibility: hidden;
+  transition: grid-template-rows var(--t-fade) var(--ease-out), visibility var(--t-fade);
+}
+.clu-media-behind > div {
+  min-height: 0;
+  overflow: hidden;
+}
+.clu-media-behind .clu-media-card {
+  margin-bottom: 6px;
+}
+/* Inside the clipped list the ✕ sits on the bar, not over its corner. */
+.clu-media-behind .clu-media-close {
+  top: 1px;
+  left: 1px;
+}
+.clu-media-stack:hover .clu-media-behind,
+.clu-media-stack:focus-within:has(:focus-visible) .clu-media-behind {
+  grid-template-rows: 1fr;
+  visibility: visible;
+}
+.clu-media-stack:hover::before,
+.clu-media-stack:focus-within:has(:focus-visible)::before {
+  opacity: 0;
 }
 .clu-media-title {
   display: inline-flex;
@@ -226,4 +276,38 @@
 }
 .clu-media-card .clu-icon-button:focus-visible {
   outline-offset: -2px;
+}
+.clu-media-card .clu-icon-button:disabled {
+  opacity: 0.35;
+}
+.clu-media-card .clu-media-pip[data-on] {
+  color: var(--accent);
+}
+/* The ✕ on the bar's corner: it shows with the pointer over the bar or with keyboard focus inside, and moves nothing. */
+.clu-media-close {
+  position: absolute;
+  top: -6px;
+  left: -5px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: var(--popover-bg);
+  box-shadow: 0 0 0 0.5px color-mix(in srgb, var(--ink) 22%, transparent), 0 1px 3px rgb(0 0 0 / 22%);
+  color: var(--glyph);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--t-fade) var(--ease-out);
+}
+.clu-media-card:hover .clu-media-close,
+.clu-media-card:focus-within:has(:focus-visible) .clu-media-close {
+  opacity: 1;
+  pointer-events: auto;
+}
+.clu-media-close:hover {
+  color: var(--ink);
 }

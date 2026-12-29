@@ -21,6 +21,14 @@ export function useReducedMotion(): boolean {
   return reduced
 }
 
+/** Reduce Transparency from macOS; sets data-reduced-transparency on the root, where frosted panels turn opaque. */
+export function useReducedTransparency(): void {
+  const reduced = useCluState((s) => s.app.appearance.reduceTransparency)
+  useEffect(() => {
+    document.documentElement.dataset.reducedTransparency = String(reduced)
+  }, [reduced])
+}
+
 /** Applies the resolved light or dark set to the root, or `chrome` when the caller picks the set itself (the frame
  * follows its tint). */
 export function useAppearance(chrome?: 'light' | 'dark'): void {

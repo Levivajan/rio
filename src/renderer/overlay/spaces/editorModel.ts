@@ -1,4 +1,4 @@
-// Space editor logic (docs/plan/03-spaces.md "Create and edit sheet"): the draft, emoji input and the
+// Space editor logic: the draft, emoji input and the
 // save sequence over an injected bridge, so it is unit tested without a window. Main validates everything again.
 import { NEW_SPACE_COLOR, nextDefaultName, normalizeName, parseEmoji, type SpaceColor, type SpaceIcon } from '../../../shared/spaces'
 import type { IpcResult } from '../../../shared/ipc'

@@ -1,4 +1,4 @@
-// Archive pages (02-tabs F7): archive.list 100 rows at a time. A new profile or query starts over; a
+// Archive pages: archive.list 100 rows at a time. A new profile or query starts over; a
 // new archiveRevision refetches as many rows as were loaded, so a restore or delete keeps the scroll position.
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ArchiveRow } from '../../../shared/archive'

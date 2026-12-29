@@ -4,7 +4,7 @@ import { PANE_BAR } from '../../../shared/split'
 import { evenPanes, FAKE_SPLIT_FULL_TOAST, halfToward, paneRects, RESIZE_AREA } from './fake-multitask'
 import { FAKE } from './fake-seed'
 
-// The FakeBridge answers split, media and Peek commands as CluWindowMultitask does on Chromium (docs/chromium/m6.md):
+// The FakeBridge answers split, media and Peek commands as CluWindowMultitask does on Chromium:
 // two panes with Chromium's own pane chrome, three or four with the frame's bars, the drop preview, the media card.
 const a = FAKE.tab(20)
 const b = FAKE.tab(21)
@@ -102,6 +102,14 @@ describe('FakeBridge split view', () => {
     expect(w()?.activeTabId).toBe(b)
     await ui.commands.run({ id: 'split.next' })
     expect(w()?.activeTabId).toBe(a)
+    // Ctrl+Cmd+arrows: the pane on that side, with no wrap.
+    await ui.commands.run({ id: 'split.focusRight' })
+    expect(w()?.activeTabId).toBe(a)
+    await ui.commands.run({ id: 'split.focusUp' })
+    expect(w()?.activeTabId).toBe(a)
+    await ui.commands.run({ id: 'split.focusLeft' })
+    expect(w()?.activeTabId).toBe(b)
+    await ui.commands.run({ id: 'split.focusRight' })
     await ui.split.focusPane({ index: 1 })
     expect(w()?.activeTabId).toBe(b)
     await ui.commands.run({ id: 'split.separate' })
@@ -109,6 +117,18 @@ describe('FakeBridge split view', () => {
     expect(host.state().tabs[a]?.splitId).toBeNull()
     expect(w()?.activeTabId).toBe(a)
     expect(w()?.splitView).toBeNull()
+  })
+
+  it('Rotate Split stacks the panes, and Close this Split Pane closes the focused tab', async () => {
+    const { ui, host, w } = setup()
+    const made = await ui.split.create({ tabIds: [a, b], dir: 'row' })
+    const splitId = made.ok ? made.value.splitId : ''
+    await ui.commands.run({ id: 'split.rotate' })
+    expect(host.state().splits[splitId]?.root).toMatchObject({ dir: 'col', children: [{ tabId: a }, { tabId: b }] })
+    await ui.commands.run({ id: 'split.closePane' })
+    expect(host.state().splits[splitId]).toBeUndefined()
+    expect(host.state().tabs[a]).toBeUndefined()
+    expect(w()?.activeTabId).toBe(b)
   })
 
   it('the drag preview follows the hovered edge and goes with the drag', async () => {
@@ -145,11 +165,23 @@ describe('FakeBridge split view', () => {
 describe('FakeBridge Peek', () => {
   it('opening the command bar closes an open Peek', async () => {
     const { host, ui, w } = setup()
-    host.edit(['windows', FAKE.window, 'peek'], { seq: 1, url: 'https://peek.example.com/', host: 'peek.example.com', title: 'Peek', favicon: null, canGoBack: false, originRect: { x: 10, y: 10, width: 80, height: 16 }, cardRect: { x: 0, y: 0, width: 600, height: 500 }, summary: null })
+    host.edit(['windows', FAKE.window, 'peek'], { seq: 1, url: 'https://peek.example.com/', host: 'peek.example.com', title: 'Peek', favicon: null, canGoBack: false, canGoForward: false, loading: false, originRect: { x: 10, y: 10, width: 80, height: 16 }, cardRect: { x: 0, y: 0, width: 600, height: 500 }, summary: null })
     expect(w()?.peek).not.toBeNull()
     await ui.command.open({ mode: 'new-tab' })
     expect(w()?.command?.mode).toBe('new-tab')
     expect(w()?.peek).toBeNull()
+  })
+
+  it('edit-url over a Peek edits the Peek, not the tab under it', async () => {
+    const { host, ui, w } = setup()
+    const overlay = host.connect({ surface: 'overlay', windowId: FAKE.window })
+    const under = host.state().tabs[w()?.activeTabId ?? '']?.url
+    host.edit(['windows', FAKE.window, 'peek'], { seq: 1, url: 'https://peek.example.com/', host: 'peek.example.com', title: 'Peek', favicon: null, canGoBack: false, originRect: { x: 10, y: 10, width: 80, height: 16 }, cardRect: { x: 0, y: 0, width: 600, height: 500 }, summary: null })
+    await ui.command.open({ mode: 'edit-url' })
+    expect(w()?.command).toMatchObject({ mode: 'edit-url', targetTabId: null, initialText: 'https://peek.example.com/' })
+    await overlay.command.execute({ sessionId: w()?.command?.sessionId ?? '', result: { kind: 'navigate', url: 'https://www.next.example/' }, disposition: 'default', input: 'next.example' })
+    expect(w()?.peek).toMatchObject({ url: 'https://www.next.example/', host: 'next.example' })
+    expect(host.state().tabs[w()?.activeTabId ?? '']?.url).toBe(under)
   })
 })
 

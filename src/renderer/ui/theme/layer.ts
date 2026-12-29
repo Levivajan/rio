@@ -1,10 +1,11 @@
-// Frame theme layer (PLAN decision 20): the colors, alpha and grain the window background shows for the
+// Frame theme layer: the colors, alpha and grain the window background shows for the
 // active space, interpolated toward the swipe target by windows[id].swipe.fraction.
 import type { ResolvedMode } from '../../../shared/theme/appearance'
-import { defaultThemeFor, hexToRgb, hslToRgb, mixRgb, rgbToHex, rgbToHsl, themeStops, type Rgb } from '../../../shared/theme/space'
+import { defaultThemeFor, hexToRgb, hslToRgb, keepsDefaultColors, mixRgb, rgbToHex, rgbToHsl, themeStops, type Rgb } from '../../../shared/theme/space'
 import type { SpaceTheme } from '../../../shared/theme/types'
 import type { SpaceColor } from '../../../shared/types'
 import { LOOK } from '../../../shared/look/tokens'
+import { grainAlpha } from './grain'
 
 export interface LayerSpace { theme: SpaceTheme | null; color: SpaceColor }
 
@@ -21,21 +22,25 @@ export interface Layer { stops: [string, string, string]; alpha: number; grain: 
 
 interface Parts { stops: Rgb[]; alpha: number; grain: number }
 
-/** The layer is opaque (M11): the tint plus grain, never the desktop through the window. */
+/** The layer is opaque: the tint plus grain, never the desktop through the window. */
 export const LAYER_ALPHA = 1
 
 // Every state patch reruns the layer selectors in each WebUI document, but a theme object only changes when the theme
-// does (patches share untouched objects), so its parts are cached per theme and mode. A space with no theme row
-// caches by color.
-const themeParts = new WeakMap<SpaceTheme, Partial<Record<ResolvedMode, Parts>>>()
+// does (patches share untouched objects), so its parts are cached per theme, color and mode: a color-only patch keeps
+// the theme object but can change whether it paints the legacy tint. A space with no theme row caches by color.
+const themeParts = new WeakMap<SpaceTheme, Map<string, Parts>>()
 const legacyParts = new Map<string, Parts>()
 
 function partsOf(space: LayerSpace | undefined, input: LayerInput): Parts {
-  // A space with no theme row keeps the muted default look; a theme from the editor follows the color wheel.
+  // A space with no theme row keeps the muted default look, and so does a row that kept the default's colors (only
+  // its intensity or grain was edited); a theme from the editor follows the color wheel.
   if (space?.theme) {
-    let byMode = themeParts.get(space.theme)
-    if (!byMode) themeParts.set(space.theme, (byMode = {}))
-    return (byMode[input.resolved] ??= buildParts(space.theme, input.resolved, false))
+    let byKey = themeParts.get(space.theme)
+    if (!byKey) themeParts.set(space.theme, (byKey = new Map()))
+    const key = `${space.color}\u0000${input.resolved}`
+    let parts = byKey.get(key)
+    if (!parts) byKey.set(key, (parts = buildParts(space.theme, input.resolved, keepsDefaultColors(space.theme, space.color))))
+    return parts
   }
   const color = space ? space.color : 'blue'
   const key = `${color}\u0000${input.resolved}`
@@ -107,5 +112,17 @@ export function sidebarTint(stops: readonly string[], colors: number): string {
 export const sameLayer = (a: Layer, b: Layer) =>
   a.alpha === b.alpha && a.grain === b.grain && a.stops.every((s, i) => s === b.stops[i])
 
-/** Cross-fade of the background on a space switch (M11: a 120 ms tint fade); none while a swipe drives it or with reduced motion. */
+/** Cross-fade of the background on a space switch (a 120 ms tint fade); none while a swipe drives it or with reduced motion. */
 export const CROSS_FADE_MS = LOOK.motion.spaceTintMs
+
+export interface SpaceLook { stops: Layer['stops']; colors: number; grainOpacity: number }
+
+/**
+ * A space at rest exactly as the frame draws it (ThemeBackground): the layer's three stops, the color count that picks
+ * the corner layout for three colors, and the grain layer's opacity. Onboarding's look step paints its backdrop from
+ * this, so the color and the grain it shows are the space's own in light and dark.
+ */
+export function spaceLook(space: LayerSpace, resolved: ResolvedMode): SpaceLook {
+  const layer = frameLayer({ active: space, swipe: null, resolved, reduceTransparency: false, focused: true })
+  return { stops: layer.stops, colors: space.theme?.colors.length ?? 0, grainOpacity: grainAlpha(layer.grain) }
+}

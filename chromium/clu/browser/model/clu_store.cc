@@ -3,6 +3,7 @@
 #include "clu/browser/model/clu_store.h"
 
 #include <algorithm>
+#include <functional>
 #include <map>
 #include <set>
 #include <tuple>
@@ -10,8 +11,10 @@
 
 #include "base/files/file_util.h"
 #include "base/functional/bind.h"
+#include "base/functional/callback_helpers.h"
 #include "base/json/json_reader.h"
 #include "base/logging.h"
+#include "base/strings/cstring_view.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/strcat.h"
 #include "base/strings/string_util.h"
@@ -22,6 +25,7 @@
 #include "clu/browser/spaces/clu_space_rules.h"
 #include "clu/browser/ui/webui/bridge/validation.h"
 #include "sql/error_delegate_util.h"
+#include "sql/sqlite_result_code_values.h"
 #include "sql/statement.h"
 #include "sql/transaction.h"
 
@@ -34,6 +38,7 @@ constexpr char kArchiveAfterKey[] = "tabs.archiveAfterHours";
 constexpr int kArchivePageMax = 100;
 constexpr int kReopenScan = 50;
 constexpr size_t kMaxArchiveTitle = 1024;
+
 std::optional<std::string> Text(sql::Statement& s, int column) {
   if (s.GetColumnType(column) != sql::ColumnType::kText) {
     return std::nullopt;
@@ -76,8 +81,8 @@ bool InsertNode(sql::Database& db, const TabNode& n) {
       "INSERT OR REPLACE INTO tab_nodes (id, space_id, section, kind, "
       "parent_id, position, url, pinned_url, title, title_override, muted, "
       "collapsed, split_id, nav_state, last_active_at, created_at, "
-      "custom_icon) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, "
-      "?)"));
+      "custom_icon, group_id, container_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, "
+      "?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"));
   s.BindString(0, n.id);
   BindOrNull(s, 1, n.space_id);
   s.BindString(2, SectionName(n.section));
@@ -95,6 +100,21 @@ bool InsertNode(sql::Database& db, const TabNode& n) {
   s.BindInt64(14, n.last_active_at);
   s.BindInt64(15, n.created_at);
   BindOptional(s, 16, n.custom_icon);
+  BindOrNull(s, 17, n.group_id);
+  BindOrNull(s, 18, n.container_id);
+  return s.Run();
+}
+
+bool InsertGroup(sql::Database& db, const TabGroup& group) {
+  sql::Statement s(db.GetCachedStatement(
+      SQL_FROM_HERE,
+      "INSERT OR REPLACE INTO tab_groups (id, space_id, name, color, "
+      "collapsed) VALUES (?, ?, ?, ?, ?)"));
+  s.BindString(0, group.id);
+  s.BindString(1, group.space_id);
+  s.BindString(2, group.name);
+  s.BindString(3, group.color);
+  s.BindInt(4, group.collapsed ? 1 : 0);
   return s.Run();
 }
 
@@ -155,6 +175,13 @@ bool WriteSpaceState(sql::Database& db,
   BindOrNull(s, 1, state.active_tab_id);
   s.BindInt(2, state.pinned_collapsed ? 1 : 0);
   return s.Run();
+}
+
+SpaceRow NewHome() {
+  SpaceRow home;
+  home.id = base::Uuid::GenerateRandomV4().AsLowercaseString();
+  home.name = kDefaultSpaceName;
+  return home;
 }
 
 // "archivedAt:id", the newest-first paging key.
@@ -233,8 +260,15 @@ CluStore::~CluStore() = default;
 
 void CluStore::OnDatabaseError(int error, sql::Statement* statement) {
   LOG(ERROR) << "clu: sqlite error " << error;
-  // Corruption only gets worse: the poisoned handle fails every call quietly, and the next launch's quick check moves
-  // the file aside and brings the backup back (Open()). Inside Open() the check itself handles it.
+  // SQLITE_ERROR is a damaged schema or a statement this file cannot run (a table that is older, a feature Chromium's
+  // SQLite leaves out). The next write asks the quick check which: one statement must not cost every other write its
+  // handle.
+  if (open_ && (error & 0xff) == static_cast<int>(sql::SqliteResultCode::kError)) {
+    suspect_ = true;
+    return;
+  }
+  // Corruption only gets worse: the poisoned handle fails every call quietly until the next write opens the file again
+  // (WriteOrReopen()), and the quick check there moves it aside and brings the backup back (Open()). Inside Open() the check itself handles it.
   if (open_ && sql::IsErrorCatastrophic(error) && db_.is_open()) {
     db_.Poison();
   }
@@ -246,14 +280,27 @@ bool CluStore::OpenFile() {
     db_.Close();
     return false;
   }
-  // A file that is not SQLite, or one SQLite finds damaged, fails here. A damaged schema can fail the
-  // prepare, and stepping an invalid statement is fatal in debug builds.
-  sql::Statement check(db_.GetUniqueStatement("PRAGMA quick_check"));
-  if (check.is_valid() && check.Step() && check.ColumnString(0) == "ok") {
+  if (QuickCheck()) {
     return true;
   }
   db_.Close();
   return false;
+}
+
+bool CluStore::QuickCheck() {
+  // A file that is not SQLite, or one SQLite finds damaged, fails here. A damaged schema can fail the
+  // prepare, and stepping an invalid statement is fatal in debug builds.
+  sql::Statement check(db_.GetUniqueStatement("PRAGMA quick_check"));
+  return check.is_valid() && check.Step() && check.ColumnString(0) == "ok";
+}
+
+bool CluStore::OpenMemory() {
+  // A failed Open() can leave the handle open (or poisoned); OpenInMemory() refuses an open Database.
+  meta_.Reset();
+  db_.Close();
+  persistent_ = false;
+  read_only_ = false;
+  return db_.OpenInMemory() && SettleVersion(0);
 }
 
 bool CluStore::Open(int64_t now) {
@@ -261,29 +308,39 @@ bool CluStore::Open(int64_t now) {
     return true;
   }
   if (!path_.empty() && base::CreateDirectory(path_.DirName())) {
-    if (OpenFile()) {
+    // No file but a backup: a recovery that a crash cut short, or a file someone took away.
+    const bool taken =
+        !base::PathExists(path_) && !NewestBackups().empty();
+    if (!taken && OpenFile()) {
       persistent_ = true;
     } else if (base::DirectoryExists(path_)) {
       // Not a damaged database but something else in its place: leave it, and the rows stay in memory.
     } else {
-      // The damaged file and its journals move aside as clu.db.corrupt-<time>, then the backup comes
-      // back if it passes the check, else Clu starts fresh. dataHealth.recovered says which, and a toast says it
-      // once.
-      const std::string suffix =
-          base::StrCat({".corrupt-", base::NumberToString(now)});
+      // The damaged file and its journals move aside as clu.db.corrupt-<time>, then the newest backup that passes the
+      // check comes back, else Clu starts fresh. dataHealth.recovered says which, and a toast says it once.
+      const std::string stamp = base::NumberToString(now);
+      const std::string suffix = base::StrCat({".corrupt-", stamp});
       for (const char* ext : {"", "-journal", "-wal", "-shm"}) {
         const base::FilePath from(path_.value() + ext);
         if (base::PathExists(from)) {
           base::Move(from, base::FilePath(path_.value() + suffix + ext));
         }
       }
-      const base::FilePath backup = BackupPath();
-      if (base::PathExists(backup) && base::CopyFile(backup, path_) &&
-          OpenFile()) {
-        recovered_ = "backup";
-        persistent_ = true;
-      } else {
+      for (const base::FilePath& backup : NewestBackups()) {
+        if (base::CopyFile(backup, path_) && OpenFile()) {
+          recovered_ = "backup";
+          persistent_ = true;
+          break;
+        }
         base::DeleteFile(path_);
+      }
+      if (!persistent_) {
+        // A backup that would not come back now (a full disk) may still be good, so the fresh file's own backups never
+        // take its place.
+        for (const base::FilePath& backup : NewestBackups()) {
+          base::Move(backup, base::FilePath(
+                                 base::StrCat({backup.value(), "-", stamp})));
+        }
         if (OpenFile()) {
           recovered_ = "fresh";
           persistent_ = true;
@@ -294,28 +351,131 @@ bool CluStore::Open(int64_t now) {
     }
     if (!persistent_) {
       LOG(ERROR) << "clu: cannot open " << path_ << "; rows stay in memory";
-      // A failed Open() can leave the handle open (or poisoned); OpenInMemory() refuses an open Database.
-      db_.Close();
     }
   }
-  if (!persistent_ && !db_.OpenInMemory()) {
-    return false;
-  }
-  if (sql::MetaTable::RazeIfIncompatible(&db_, kCluStoreVersion,
-                                         kCluStoreVersion) ==
-      sql::RazeIfIncompatibleResult::kFailed) {
-    return false;
-  }
-  if (!meta_.Init(&db_, kCluStoreVersion, kCluStoreVersion) ||
-      !CreateSchema()) {
+  if (!(persistent_ && SettleVersion(now)) && !OpenMemory()) {
     return false;
   }
   open_ = true;
   return true;
 }
 
+bool CluStore::SettleVersion(int64_t now) {
+  // A file with tables and no meta table is a first version whose making was cut short.
+  const bool fresh = !sql::MetaTable::DoesTableExist(&db_) &&
+                     !db_.DoesTableExist("tab_nodes");
+  if (!meta_.Init(&db_, kCluStoreFirstVersion, kCluStoreFirstVersion)) {
+    return false;
+  }
+  const int version =
+      std::max(meta_.GetVersionNumber(), kCluStoreFirstVersion);
+  if (version > kCluStoreVersion) {
+    // A newer Rio made this file. It is never erased and never written: this Rio shows its rows while the newer one
+    // says it can read them, and otherwise starts from memory with the file left where it is.
+    const int needs = meta_.GetCompatibleVersionNumber();
+    LOG(WARNING) << "clu: " << path_ << " is version " << version
+                 << " from a newer Rio (needs " << needs << ", this one is "
+                 << kCluStoreVersion << "); it is left as it is";
+    KeepAsItIs("newer");
+    schema_current_ = true;
+    return needs <= kCluStoreVersion;
+  }
+  if (version == kCluStoreVersion) {
+    schema_current_ = true;
+    return CreateSchema();
+  }
+  if (persistent_ && !fresh && !CopyBeforeMigration(version, now)) {
+    KeepAsItIs("unsaved");
+    return true;
+  }
+  for (int to = version + 1; to <= kCluStoreVersion; ++to) {
+    bool ok = false;
+    {
+      // Out of scope without its Commit(), the step rolls back whole.
+      sql::Transaction transaction(&db_);
+      ok = transaction.Begin() &&
+           (to > kCluStoreFirstVersion + 1 || CreateSchema()) &&
+           MigrateStep(to) && !fail_migration_for_testing_ &&
+           meta_.SetVersionNumber(to) &&
+           meta_.SetCompatibleVersionNumber(kCluStoreCompatibleVersion) &&
+           transaction.Commit();
+    }
+    if (!ok) {
+      LOG(ERROR) << "clu: " << path_ << " could not go from version " << to - 1
+                 << " to " << to << "; it is left as it was";
+      if (!persistent_) {
+        return false;
+      }
+      KeepAsItIs("unsaved");
+      return true;
+    }
+  }
+  schema_current_ = true;
+  return true;
+}
+
+void CluStore::KeepAsItIs(const char* why) {
+  recovered_ = why;
+  persistent_ = false;
+  read_only_ = true;
+  schema_current_ = false;
+  // SQLite itself refuses a write from here on, one the checks in this class missed too.
+  if (!db_.Execute("PRAGMA query_only=1")) {
+    LOG(ERROR) << "clu: query_only not set";
+  }
+}
+
+bool CluStore::CopyBeforeMigration(int version, int64_t now) {
+  // No transaction is open on this sequence, so the copy is a consistent file. One an earlier migration left stays.
+  base::FilePath copy(base::StrCat(
+      {path_.value(), ".v", base::NumberToString(version)}));
+  if (base::PathExists(copy)) {
+    copy = base::FilePath(
+        base::StrCat({copy.value(), "-", base::NumberToString(now)}));
+  }
+  const base::FilePath tmp(copy.value() + ".tmp");
+  if (base::CopyFile(path_, tmp) && base::Move(tmp, copy)) {
+    return true;
+  }
+  base::DeleteFile(tmp);
+  LOG(ERROR) << "clu: no copy of " << path_ << ", so it is not migrated";
+  return false;
+}
+
+bool CluStore::AddColumn(base::cstring_view table,
+                         base::cstring_view name,
+                         base::cstring_view type) {
+  // One is there already only when the version row was lost.
+  return db_.DoesColumnExist(table, name) ||
+         db_.Execute(
+             base::StrCat({"ALTER TABLE ", table, " ADD COLUMN ", name, " ", type}));
+}
+
+bool CluStore::MigrateStep(int to) {
+  // Added columns are nullable, so a version 1 Rio still reads and writes the tables.
+  switch (to) {
+    case 2:
+      return AddColumn("archived_tabs", "section", "TEXT") &&
+             AddColumn("archived_tabs", "parent_id", "TEXT") &&
+             AddColumn("archived_tabs", "position", "INTEGER") &&
+             AddColumn("archived_tabs", "pinned_url", "TEXT") &&
+             AddColumn("archived_tabs", "title_override", "TEXT") &&
+             AddColumn("archived_tabs", "custom_icon", "TEXT");
+    case 3:
+      // tab_nodes.group_id names a tab_groups row.
+      return db_.Execute(
+                 "CREATE TABLE IF NOT EXISTS tab_groups (id TEXT PRIMARY KEY, "
+                 "space_id TEXT, name TEXT, color TEXT, collapsed INTEGER)") &&
+             AddColumn("tab_nodes", "group_id", "TEXT") &&
+             AddColumn("tab_nodes", "container_id", "TEXT") &&
+             AddColumn("archived_tabs", "container_id", "TEXT");
+    default:
+      return false;
+  }
+}
+
 bool CluStore::CreateSchema() {
-  // No CHECK constraints: a row with a junk section must still load, so the repair can fix it (docs/PLAN.md 3.11).
+  // No CHECK constraints: a row with a junk section must still load, so the repair can fix it.
   return db_.Execute(
              "CREATE TABLE IF NOT EXISTS spaces (id TEXT PRIMARY KEY, name "
              "TEXT, icon_kind TEXT, icon_value TEXT, color TEXT, position "
@@ -347,12 +507,12 @@ bool CluStore::CreateSchema() {
          db_.Execute(
              "CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, "
              "value_json TEXT, updated_at INTEGER)") &&
-         // M8: what an import made, so a re-import adds nothing.
+         // What an import made, so a re-import adds nothing.
          db_.Execute(
              "CREATE TABLE IF NOT EXISTS import_map (source TEXT NOT NULL, "
              "source_key TEXT NOT NULL, clu_id TEXT, PRIMARY KEY (source, "
              "source_key))") &&
-         // M6 (docs/plan/05-multitask.md "Persistence"); tab_nodes.split_id
+         // tab_nodes.split_id
          // names the row.
          db_.Execute(
              "CREATE TABLE IF NOT EXISTS tab_splits (id TEXT PRIMARY KEY, "
@@ -360,11 +520,14 @@ bool CluStore::CreateSchema() {
              "INTEGER, updated_at INTEGER)");
 }
 
-std::vector<SpaceRow> CluStore::ReadSpaces(int64_t now) {
+std::optional<std::vector<SpaceRow>> CluStore::ReadSpaces() {
   std::vector<SpaceRow> spaces;
   sql::Statement s(db_.GetUniqueStatement(
       "SELECT id, name, icon_kind, icon_value, color FROM spaces ORDER BY "
       "position, created_at, id"));
+  if (!s.is_valid()) {
+    return std::nullopt;
+  }
   while (s.Step()) {
     const std::optional<std::string> id = Text(s, 0);
     if (!id || !IsUuidV4(*id)) {
@@ -390,59 +553,135 @@ std::vector<SpaceRow> CluStore::ReadSpaces(int64_t now) {
     row.color = Text(s, 4).value_or("blue");
     spaces.push_back(std::move(row));
   }
-  if (!spaces.empty()) {
-    return spaces;
+  if (!s.Succeeded()) {
+    return std::nullopt;
   }
-  SpaceRow home;
-  home.id = base::Uuid::GenerateRandomV4().AsLowercaseString();
-  home.name = kDefaultSpaceName;
-  sql::Statement insert(db_.GetUniqueStatement(
-      "INSERT INTO spaces (id, name, icon_kind, icon_value, color, position, "
-      "created_at, updated_at) VALUES (?, ?, 'letter', NULL, ?, 0, ?, ?)"));
-  insert.BindString(0, home.id);
-  insert.BindString(1, home.name);
-  insert.BindString(2, home.color);
-  insert.BindInt64(3, now);
-  insert.BindInt64(4, now);
-  if (!insert.Run()) {
-    LOG(ERROR) << "clu: cannot store the default space";
-  }
-  spaces.push_back(std::move(home));
   return spaces;
 }
 
-base::FilePath CluStore::BackupPath() const {
-  return base::FilePath(path_.value() + ".bak");
+std::vector<base::FilePath> CluStore::BackupPaths() const {
+  return {base::FilePath(path_.value() + ".bak"),
+          base::FilePath(path_.value() + ".bak.2"),
+          base::FilePath(path_.value() + ".bak.3")};
 }
 
-void CluStore::MaybeBackUp(int64_t now) {
-  // At most once a day, from a file that passed the check this launch. No transaction is open on this
-  // sequence, so the copy is a consistent file.
-  if (!persistent_ || path_.empty()) {
-    return;
+base::FilePath CluStore::QuitBackupPath() const {
+  return base::FilePath(path_.value() + ".bak.quit");
+}
+
+std::vector<base::FilePath> CluStore::NewestBackups() const {
+  std::vector<base::FilePath> paths = BackupPaths();
+  paths.push_back(QuitBackupPath());
+  std::vector<std::pair<base::Time, base::FilePath>> found;
+  for (base::FilePath& path : paths) {
+    base::File::Info info;
+    if (base::GetFileInfo(path, &info)) {
+      found.emplace_back(info.last_modified, std::move(path));
+    }
   }
-  const base::FilePath backup = BackupPath();
-  base::File::Info info;
-  if (base::GetFileInfo(backup, &info) &&
-      now - info.last_modified.InMillisecondsSinceUnixEpoch() <
-          base::Days(1).InMilliseconds()) {
-    return;
+  std::ranges::stable_sort(found, std::ranges::greater(),
+                           &std::pair<base::Time, base::FilePath>::first);
+  std::vector<base::FilePath> backups;
+  for (auto& [time, path] : found) {
+    backups.push_back(std::move(path));
+  }
+  return backups;
+}
+
+bool CluStore::WorthBackingUp(const base::FilePath& backup) {
+  // Rio may have run for weeks since the launch's check.
+  if (!QuickCheck()) {
+    LOG(ERROR) << "clu: " << path_ << " is damaged; its backups stay";
+    return false;
+  }
+  if (!HasRows(db_) && base::PathExists(backup)) {
+    sql::Database last(sql::DatabaseOptions().set_read_only(true),
+                       sql::Database::Tag("CluModel"));
+    // Whatever stops the read, an empty file is not worth the backup's place.
+    last.set_error_callback(base::DoNothing());
+    if (!last.Open(backup) || HasRows(last)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool CluStore::BackUpAtQuit() {
+  if (!writable() || !persistent_ || path_.empty()) {
+    return false;
+  }
+  const base::FilePath backup = QuitBackupPath();
+  base::File::Info file;
+  base::File::Info last;
+  if (base::GetFileInfo(path_, &file) && base::GetFileInfo(backup, &last) &&
+      last.last_modified >= file.last_modified) {
+    return false;
+  }
+  if (!WorthBackingUp(backup)) {
+    return false;
   }
   const base::FilePath tmp(backup.value() + ".tmp");
   if (!base::CopyFile(path_, tmp) || !base::Move(tmp, backup)) {
     base::DeleteFile(tmp);
-    LOG(WARNING) << "clu: no backup of " << path_ << " this time";
+    LOG(WARNING) << "clu: no backup of " << path_ << " at quit";
+    return false;
   }
+  return true;
+}
+
+// static
+bool CluStore::HasRows(sql::Database& db) {
+  for (base::cstring_view sql :
+       {base::cstring_view("SELECT 1 FROM tab_nodes LIMIT 1"),
+        base::cstring_view("SELECT 1 FROM archived_tabs LIMIT 1")}) {
+    sql::Statement s(db.GetUniqueStatement(sql));
+    if (s.is_valid() && s.Step()) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool CluStore::BackUpIfDue(int64_t now) {
+  if (!writable() || !persistent_ || path_.empty()) {
+    return false;
+  }
+  const std::vector<base::FilePath> backups = BackupPaths();
+  base::File::Info info;
+  if (base::GetFileInfo(backups[0], &info) &&
+      now - info.last_modified.InMillisecondsSinceUnixEpoch() <
+          base::Days(1).InMilliseconds()) {
+    return false;
+  }
+  if (!WorthBackingUp(backups[0])) {
+    return false;
+  }
+  // No transaction is open on this sequence and the journal is not a WAL, so the copy is a consistent file.
+  const base::FilePath tmp(backups[0].value() + ".tmp");
+  if (!base::CopyFile(path_, tmp)) {
+    base::DeleteFile(tmp);
+    LOG(WARNING) << "clu: no backup of " << path_ << " this time";
+    return false;
+  }
+  for (size_t i = backups.size() - 1; i > 0; --i) {
+    if (base::PathExists(backups[i - 1])) {
+      base::Move(backups[i - 1], backups[i]);
+    }
+  }
+  if (!base::Move(tmp, backups[0])) {
+    base::DeleteFile(tmp);
+    LOG(WARNING) << "clu: no backup of " << path_ << " this time";
+    return false;
+  }
+  return true;
 }
 
 StoreLoad CluStore::Load(int64_t now) {
   StoreLoad load;
   if (!Open(now)) {
     load.persistent = false;
-    SpaceRow home;
-    home.id = base::Uuid::GenerateRandomV4().AsLowercaseString();
-    home.name = kDefaultSpaceName;
-    load.spaces.push_back(std::move(home));
+    load.recovered = recovered_;
+    load.spaces.push_back(NewHome());
     load.profile_id = base::Uuid::GenerateRandomV4().AsLowercaseString();
     return load;
   }
@@ -451,24 +690,27 @@ StoreLoad CluStore::Load(int64_t now) {
   std::string profile_id;
   if (!meta_.GetValue(kProfileIdKey, &profile_id) || !IsUuidV4(profile_id)) {
     profile_id = base::Uuid::GenerateRandomV4().AsLowercaseString();
-    if (!meta_.SetValue(kProfileIdKey, profile_id)) {
+    if (writable() && !meta_.SetValue(kProfileIdKey, profile_id)) {
       LOG(ERROR) << "clu: cannot store the profile id";
     }
   }
   load.profile_id = profile_id;
-  load.spaces = ReadSpaces(now);
-  std::vector<std::string> space_ids;
-  for (const SpaceRow& space : load.spaces) {
-    space_ids.push_back(space.id);
-  }
-
   std::vector<RawTabRow> raw;
   bool read_ok = true;
   {
+    // A file that is kept as it is may be older than groups and containers.
     sql::Statement s(db_.GetUniqueStatement(
-        "SELECT rowid, id, space_id, section, kind, parent_id, position, url, "
-        "pinned_url, title, title_override, muted, collapsed, split_id, "
-        "nav_state, last_active_at, created_at, custom_icon FROM tab_nodes"));
+        schema_current_
+            ? base::cstring_view(
+                  "SELECT rowid, id, space_id, section, kind, parent_id, "
+                  "position, url, pinned_url, title, title_override, muted, "
+                  "collapsed, split_id, nav_state, last_active_at, created_at, "
+                  "custom_icon, group_id, container_id FROM tab_nodes")
+            : base::cstring_view(
+                  "SELECT rowid, id, space_id, section, kind, parent_id, "
+                  "position, url, pinned_url, title, title_override, muted, "
+                  "collapsed, split_id, nav_state, last_active_at, created_at, "
+                  "custom_icon, NULL, NULL FROM tab_nodes")));
     while (s.Step()) {
       RawTabRow row;
       row.rowid = s.ColumnInt64(0);
@@ -489,17 +731,50 @@ StoreLoad CluStore::Load(int64_t now) {
       row.last_active_at = Number(s, 15);
       row.created_at = Number(s, 16);
       row.custom_icon = Text(s, 17);
+      row.group_id = Text(s, 18);
+      row.container_id = Text(s, 19);
       raw.push_back(std::move(row));
     }
     // A read that stopped partway is not the end of the table: the repair below must not rewrite tab_nodes from it.
     read_ok = s.Succeeded();
+  }
+  if (std::optional<std::vector<SpaceRow>> spaces = ReadSpaces()) {
+    load.spaces = std::move(*spaces);
+  } else {
+    LOG(ERROR) << "clu: spaces read failed";
+    read_ok = false;
+  }
+  std::vector<std::string> space_ids;
+  for (const SpaceRow& space : load.spaces) {
+    space_ids.push_back(space.id);
+  }
+  // The table is a mirror and tab rows are the user's: a space only they name is still a space. Moving its rows to the
+  // first one would flatten its folders, and CluSpacesService may well know it.
+  for (const RawTabRow& row : raw) {
+    if (space_ids.size() >= kMaxSpaces) {
+      break;
+    }
+    const std::optional<Section> section =
+        row.section ? SectionFromName(*row.section) : std::nullopt;
+    if (row.space_id && IsUuidV4(*row.space_id) && row.id &&
+        IsUuidV4(*row.id) && section && *section != Section::kFavorite &&
+        std::ranges::find(space_ids, *row.space_id) == space_ids.end()) {
+      SpaceRow space;
+      space.id = *row.space_id;
+      space_ids.push_back(space.id);
+      load.spaces.push_back(std::move(space));
+    }
+  }
+  if (load.spaces.empty()) {
+    load.spaces.push_back(NewHome());
+    space_ids.push_back(load.spaces[0].id);
   }
   load.tree = RepairRows(raw, space_ids, now);
   for (const auto& [kind, count] : load.tree.kinds) {
     LOG(WARNING) << "clu: tab_nodes repair " << kind << " count " << count;
   }
 
-  // F2: after a restart an anchored tab is back at its pinned URL, without history.
+  // After a restart an anchored tab is back at its pinned URL, without history.
   bool reset = false;
   for (TabNode& node : load.tree.nodes) {
     if (node.is_tab() && node.pinned_url && node.url != *node.pinned_url) {
@@ -572,7 +847,44 @@ StoreLoad CluStore::Load(int64_t now) {
     }
   }
 
-  // Splits (M6): junk rows rebuild from their tabs or dissolve, and every tab
+  for (const auto& [key, json] :
+       {std::make_pair(kContainersKey, &load.containers_json),
+        std::make_pair(kRecentStateKey, &load.recent_json)}) {
+    sql::Statement s(db_.GetUniqueStatement(
+        "SELECT value_json FROM settings WHERE key = ?"));
+    s.BindString(0, key);
+    if (s.Step()) {
+      *json = Text(s, 0).value_or(std::string());
+    }
+  }
+  if (schema_current_) {
+    sql::Statement s(db_.GetUniqueStatement(
+        "SELECT id, space_id, name, color, collapsed FROM tab_groups"));
+    while (s.Step()) {
+      TabGroup group;
+      group.id = Text(s, 0).value_or(std::string());
+      group.space_id = Text(s, 1).value_or(std::string());
+      if (!IsUuidV4(group.id) ||
+          !std::ranges::contains(space_ids, group.space_id)) {
+        LOG(WARNING) << "clu: tab_groups row with a bad id or space skipped";
+        continue;
+      }
+      group.name = CleanName(Text(s, 2).value_or(std::string()));
+      if (group.name.empty()) {
+        group.name = "Group";
+      }
+      const std::string color = Text(s, 3).value_or(std::string());
+      group.color = IsGroupColor(color) ? color : "grey";
+      group.collapsed = Number(s, 4) == 1;
+      load.groups.push_back(std::move(group));
+    }
+    if (!s.Succeeded()) {
+      // Rows without their group would leave it for good at the next write, so a partial read fails the repair too.
+      read_ok = false;
+    }
+  }
+
+  // Splits: junk rows rebuild from their tabs or dissolve, and every tab
   // carries the split that holds it.
   SplitRepairResult splits;
   {
@@ -607,7 +919,7 @@ StoreLoad CluStore::Load(int64_t now) {
     }
   }
   // A failed read repairs only the rows in memory, like tab_nodes below.
-  if (read_ok && (!splits.member_fixes.empty() || !splits.dropped.empty() ||
+  if (read_ok && writable() && (!splits.member_fixes.empty() || !splits.dropped.empty() ||
                   !splits.rewritten.empty())) {
     sql::Transaction transaction(&db_);
     bool ok = transaction.Begin();
@@ -636,12 +948,13 @@ StoreLoad CluStore::Load(int64_t now) {
   }
   load.splits = std::move(splits.splits);
 
-  // Every repair, and the F2 reset, lands in one transaction: the stored rows become exactly the tree just read.
+  // Every repair, and the pinned URL reset, lands in one transaction: the stored rows become exactly the tree just
+  // read.
   if (!read_ok) {
     LOG(ERROR) << "clu: tab_nodes read failed; the stored rows are left as "
                   "they are";
-  } else if (!load.tree.kinds.empty() || !load.tree.deleted.empty() ||
-             reset) {
+  } else if (writable() && (!load.tree.kinds.empty() || !load.tree.deleted.empty() ||
+             reset)) {
     sql::Transaction transaction(&db_);
     bool ok = transaction.Begin();
     if (ok) {
@@ -664,7 +977,10 @@ StoreLoad CluStore::Load(int64_t now) {
     }
   }
   load.recovered = recovered_;
-  MaybeBackUp(now);
+  // Not over the backups a damaged file just came back from.
+  if (!recovered_) {
+    BackUpIfDue(now);
+  }
   return load;
 }
 
@@ -672,11 +988,27 @@ bool CluStore::Write(StoreWrite write) {
   if (!open_ || write.empty()) {
     return false;
   }
+  if (read_only_) {
+    // Nothing is saved this session, and the user was told: the caller has nothing to keep for a retry.
+    return true;
+  }
   sql::Transaction transaction(&db_);
   if (!transaction.Begin()) {
     return false;
   }
   bool ok = !fail_writes_for_testing_;
+  if (write.replace_tabs) {
+    ok = ok && db_.Execute("DELETE FROM tab_nodes") &&
+         db_.Execute("DELETE FROM space_tab_state") &&
+         db_.Execute("DELETE FROM tab_splits") &&
+         db_.Execute("DELETE FROM tab_groups");
+  }
+  for (const std::string& id : write.archive_deletes) {
+    sql::Statement s(db_.GetCachedStatement(
+        SQL_FROM_HERE, "DELETE FROM archived_tabs WHERE id = ?"));
+    s.BindString(0, id);
+    ok = ok && s.Run();
+  }
   for (StoreWrite::ArchiveBatch& batch : write.archive) {
     std::vector<std::string> written;
     ok = ok && InsertArchive(std::move(batch.snapshots), batch.reason,
@@ -700,6 +1032,15 @@ bool CluStore::Write(StoreWrite write) {
   for (const SplitRow& split : write.split_upserts) {
     ok = ok && InsertSplit(db_, split);
   }
+  for (const std::string& id : write.group_deletes) {
+    sql::Statement s(db_.GetCachedStatement(
+        SQL_FROM_HERE, "DELETE FROM tab_groups WHERE id = ?"));
+    s.BindString(0, id);
+    ok = ok && s.Run();
+  }
+  for (const TabGroup& group : write.group_upserts) {
+    ok = ok && InsertGroup(db_, group);
+  }
   if (!ok) {
     transaction.Rollback();
     LOG(ERROR) << "clu: tab write rolled back";
@@ -708,12 +1049,44 @@ bool CluStore::Write(StoreWrite write) {
   return transaction.Commit();
 }
 
+StoreWriteResult CluStore::WriteOrReopen(StoreWrite write, int64_t now) {
+  if (IsDamaged()) {
+    return Reopen(now);
+  }
+  if (Write(std::move(write))) {
+    return StoreWriteResult::kWritten;
+  }
+  return IsDamaged() ? Reopen(now) : StoreWriteResult::kFailed;
+}
+
+bool CluStore::IsDamaged() {
+  if (std::exchange(suspect_, false) && persistent_ && db_.is_open() &&
+      !QuickCheck()) {
+    return true;
+  }
+  return WentBad();
+}
+
+StoreWriteResult CluStore::Reopen(int64_t now) {
+  LOG(ERROR) << "clu: " << path_ << " went bad while Rio runs; opening it again";
+  meta_.Reset();
+  db_.Close();
+  open_ = false;
+  persistent_ = false;
+  schema_current_ = false;
+  suspect_ = false;
+  recovered_.reset();
+  Open(now);
+  return persistent_ ? StoreWriteResult::kReopened
+                     : StoreWriteResult::kReopenedInMemory;
+}
+
 std::vector<std::string> CluStore::AddArchive(
     std::vector<ArchiveSnapshot> snapshots,
     ArchiveReason reason,
     int64_t now) {
   std::vector<std::string> written;
-  if (!open_) {
+  if (!writable()) {
     return written;
   }
   sql::Transaction transaction(&db_);
@@ -733,25 +1106,21 @@ bool CluStore::InsertArchive(std::vector<ArchiveSnapshot> snapshots,
   std::erase_if(snapshots, [](const ArchiveSnapshot& s) {
     return !IsUuidV4(s.archive_id) || !IsRestorableTabUrl(s.url);
   });
-  // Members of one split archived together form a group that restores as a split (PLAN decision 55).
+  // Members of one split archived together form a group that restores as a split. The group is the
+  // split's own id: RecentState keeps how the split stood under that id.
   std::map<std::string, int> split_counts;
   for (const ArchiveSnapshot& s : snapshots) {
     if (s.split_id) {
       ++split_counts[*s.split_id];
     }
   }
-  std::map<std::string, std::string> groups;
-  for (const auto& [split_id, count] : split_counts) {
-    if (count >= 2) {
-      groups[split_id] = base::Uuid::GenerateRandomV4().AsLowercaseString();
-    }
-  }
   for (ArchiveSnapshot& snap : snapshots) {
     sql::Statement s(db_.GetCachedStatement(
         SQL_FROM_HERE,
         "INSERT OR REPLACE INTO archived_tabs (id, space_id, title, url, "
-        "nav_state, reason, group_id, archived_at) VALUES (?, ?, ?, ?, ?, ?, "
-        "?, ?)"));
+        "nav_state, reason, group_id, archived_at, section, parent_id, "
+        "position, pinned_url, title_override, custom_icon, container_id) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"));
     std::optional<std::string> nav;
     if (snap.nav_state) {
       if (std::optional<NavState> parsed = ParseNavState(*snap.nav_state)) {
@@ -769,12 +1138,25 @@ bool CluStore::InsertArchive(std::vector<ArchiveSnapshot> snapshots,
     s.BindString(5, ArchiveReasonName(reason));
     std::optional<std::string> group;
     if (snap.split_id) {
-      if (const auto it = groups.find(*snap.split_id); it != groups.end()) {
-        group = it->second;
+      if (split_counts[*snap.split_id] >= 2) {
+        group = snap.split_id;
       }
     }
     BindOptional(s, 6, group);
     s.BindInt64(7, now);
+    if (snap.section == Section::kToday) {
+      for (int column = 8; column <= 13; ++column) {
+        s.BindNull(column);
+      }
+    } else {
+      s.BindString(8, SectionName(snap.section));
+      BindOrNull(s, 9, snap.parent_id);
+      s.BindInt(10, snap.position);
+      BindOptional(s, 11, snap.pinned_url);
+      BindOptional(s, 12, snap.title_override);
+      BindOptional(s, 13, snap.custom_icon);
+    }
+    BindOrNull(s, 14, snap.container_id);
     if (!s.Run()) {
       return false;
     }
@@ -830,6 +1212,31 @@ std::optional<ArchiveRow> CluStore::ReadArchiveRow(sql::Statement& s) {
     row.group_id.reset();
   }
   row.archived_at = static_cast<int64_t>(*archived_at);
+  // Where it was. Junk here reads as a Today row, which can always come back.
+  const std::optional<std::string> section = Text(s, 8);
+  const std::optional<std::string> pinned_url = Text(s, 11);
+  if (section && pinned_url && IsRestorableTabUrl(*pinned_url)) {
+    row.section = SectionFromName(*section).value_or(Section::kToday);
+  }
+  if (row.section != Section::kToday) {
+    row.parent_id = Text(s, 9).value_or(std::string());
+    row.position = static_cast<int>(
+        std::clamp(Number(s, 10).value_or(0), 0.0, 100000.0));
+    row.pinned_url = pinned_url;
+    if (const std::optional<std::string> name = Text(s, 12)) {
+      const std::string clean = CleanName(*name);
+      if (!clean.empty()) {
+        row.title_override = clean;
+      }
+    }
+    if (const std::optional<std::string> icon = Text(s, 13);
+        icon && icon->size() <= 64) {
+      row.custom_icon = icon;
+    }
+  }
+  const std::optional<std::string> container_id = Text(s, 14);
+  row.container_id =
+      container_id && IsUuidV4(*container_id) ? *container_id : std::string();
   return row;
 }
 
@@ -837,7 +1244,7 @@ ArchivePage CluStore::ListArchive(const std::string& query,
                                   const std::string& cursor,
                                   int limit) {
   ArchivePage page;
-  if (!open_) {
+  if (!open_ || !schema_current_) {
     return page;
   }
   limit = std::clamp(limit, 1, kArchivePageMax);
@@ -854,7 +1261,8 @@ ArchivePage CluStore::ListArchive(const std::string& query,
   sql::Statement s(db_.GetCachedStatement(
       SQL_FROM_HERE,
       "SELECT id, space_id, title, url, nav_state, reason, group_id, "
-      "archived_at FROM archived_tabs WHERE (? = 0 OR archived_at < ? OR "
+      "archived_at, section, parent_id, position, pinned_url, title_override, "
+      "custom_icon, container_id FROM archived_tabs WHERE (? = 0 OR archived_at < ? OR "
       "(archived_at = ? AND id < ?)) AND (? = '' OR title LIKE ? ESCAPE '\\' "
       "OR url LIKE ? ESCAPE '\\') ORDER BY archived_at DESC, id DESC LIMIT ?"));
   s.BindInt(0, after ? 1 : 0);
@@ -887,14 +1295,15 @@ ArchivePage CluStore::ListArchive(const std::string& query,
 std::vector<ArchiveRow> CluStore::GetArchive(
     const std::vector<std::string>& ids) {
   std::vector<ArchiveRow> rows;
-  if (!open_) {
+  if (!open_ || !schema_current_) {
     return rows;
   }
   for (const std::string& id : ids) {
     sql::Statement s(db_.GetCachedStatement(
         SQL_FROM_HERE,
         "SELECT id, space_id, title, url, nav_state, reason, group_id, "
-        "archived_at FROM archived_tabs WHERE id = ?"));
+        "archived_at, section, parent_id, position, pinned_url, title_override, "
+        "custom_icon, container_id FROM archived_tabs WHERE id = ?"));
     s.BindString(0, id);
     if (s.Step()) {
       if (std::optional<ArchiveRow> row = ReadArchiveRow(s)) {
@@ -906,7 +1315,7 @@ std::vector<ArchiveRow> CluStore::GetArchive(
 }
 
 int CluStore::RemoveArchive(const std::vector<std::string>& ids) {
-  if (!open_ || ids.empty()) {
+  if (!writable() || ids.empty()) {
     return 0;
   }
   sql::Transaction transaction(&db_);
@@ -926,7 +1335,7 @@ int CluStore::RemoveArchive(const std::vector<std::string>& ids) {
 }
 
 int CluStore::RemoveArchiveBetween(int64_t begin, int64_t end) {
-  if (!open_ || end <= begin) {
+  if (!writable() || end <= begin) {
     return 0;
   }
   sql::Statement s(db_.GetCachedStatement(
@@ -960,7 +1369,7 @@ std::map<std::string, std::string> CluStore::GetImportMap(
 bool CluStore::PutImportMap(
     const std::string& source,
     std::vector<std::pair<std::string, std::string>> rows) {
-  if (!open_ || rows.empty()) {
+  if (!writable() || rows.empty()) {
     return false;
   }
   sql::Transaction transaction(&db_);
@@ -983,7 +1392,7 @@ bool CluStore::PutImportMap(
 }
 
 int CluStore::Prune(int64_t now) {
-  if (!open_) {
+  if (!writable()) {
     return 0;
   }
   sql::Transaction transaction(&db_);
@@ -1018,32 +1427,10 @@ int CluStore::Prune(int64_t now) {
   return removed;
 }
 
-std::vector<ArchiveRow> CluStore::TakeArchive(
-    const std::vector<std::string>& ids) {
-  return Claim(GetArchive(ids));
-}
-
-std::vector<ArchiveRow> CluStore::TakeNewestReopenable() {
-  return Claim(NewestReopenable());
-}
-
-std::vector<ArchiveRow> CluStore::Claim(std::vector<ArchiveRow> rows) {
-  // A row the policy refuses stays, so the archive can still delete it (02-tabs F7).
-  std::vector<std::string> ids;
-  for (const ArchiveRow& row : rows) {
-    if (IsRestorableTabUrl(row.url)) {
-      ids.push_back(row.id);
-    }
-  }
-  if (!ids.empty() && RemoveArchive(ids) != static_cast<int>(ids.size())) {
-    LOG(ERROR) << "clu: restored archive rows not removed";
-  }
-  return rows;
-}
-
-std::vector<ArchiveRow> CluStore::NewestReopenable() {
+std::vector<ArchiveRow> CluStore::NewestReopenable(
+    const std::set<std::string>& skip) {
   std::vector<ArchiveRow> out;
-  if (!open_) {
+  if (!open_ || !schema_current_) {
     return out;
   }
   std::optional<ArchiveRow> newest;
@@ -1051,13 +1438,14 @@ std::vector<ArchiveRow> CluStore::NewestReopenable() {
     sql::Statement s(db_.GetCachedStatement(
         SQL_FROM_HERE,
         "SELECT id, space_id, title, url, nav_state, reason, group_id, "
-        "archived_at FROM archived_tabs WHERE reason IN ('close', 'clear', "
+        "archived_at, section, parent_id, position, pinned_url, title_override, "
+        "custom_icon, container_id FROM archived_tabs WHERE reason IN ('close', 'clear', "
         "'delete', 'mini') ORDER BY archived_at DESC, rowid DESC LIMIT ?"));
-    s.BindInt(0, kReopenScan);
+    s.BindInt(0, kReopenScan + static_cast<int>(skip.size()));
     // A row the tab policy refuses would come back on every press, so the fallback looks past it.
     while (s.Step()) {
       std::optional<ArchiveRow> row = ReadArchiveRow(s);
-      if (row && IsRestorableTabUrl(row->url)) {
+      if (row && !skip.contains(row->id) && IsRestorableTabUrl(row->url)) {
         newest = std::move(row);
         break;
       }
@@ -1072,10 +1460,10 @@ std::vector<ArchiveRow> CluStore::NewestReopenable() {
     sql::Statement s(db_.GetCachedStatement(
         SQL_FROM_HERE,
         "SELECT id, space_id, title, url, nav_state, reason, group_id, "
-        "archived_at FROM archived_tabs WHERE reason = ? AND archived_at = ? "
-        "ORDER BY rowid"));
-    s.BindString(0, ArchiveReasonName(newest->reason));
-    s.BindInt64(1, newest->archived_at);
+        "archived_at, section, parent_id, position, pinned_url, title_override, "
+        "custom_icon, container_id FROM archived_tabs WHERE archived_at = ? AND reason IN "
+        "('close', 'clear', 'delete') ORDER BY rowid"));
+    s.BindInt64(0, newest->archived_at);
     while (s.Step()) {
       if (std::optional<ArchiveRow> row = ReadArchiveRow(s)) {
         out.push_back(std::move(*row));
@@ -1085,15 +1473,20 @@ std::vector<ArchiveRow> CluStore::NewestReopenable() {
     sql::Statement s(db_.GetCachedStatement(
         SQL_FROM_HERE,
         "SELECT id, space_id, title, url, nav_state, reason, group_id, "
-        "archived_at FROM archived_tabs WHERE group_id = ? AND reason IN "
-        "('close', 'clear', 'delete', 'mini') ORDER BY rowid"));
+        "archived_at, section, parent_id, position, pinned_url, title_override, "
+        "custom_icon, container_id FROM archived_tabs WHERE group_id = ? AND archived_at = ? "
+        "AND reason IN ('close', 'clear', 'delete', 'mini') ORDER BY rowid"));
+    // Panes of one split that closed at two times are two steps back.
     s.BindString(0, *newest->group_id);
+    s.BindInt64(1, newest->archived_at);
     while (s.Step()) {
       if (std::optional<ArchiveRow> row = ReadArchiveRow(s)) {
         out.push_back(std::move(*row));
       }
     }
   }
+  std::erase_if(out,
+                [&](const ArchiveRow& row) { return skip.contains(row.id); });
   if (out.empty()) {
     out.push_back(std::move(*newest));
   }
@@ -1101,34 +1494,66 @@ std::vector<ArchiveRow> CluStore::NewestReopenable() {
 }
 
 bool CluStore::ReplaceSpaces(std::vector<SpaceRow> spaces, int64_t now) {
-  if (!open_) {
+  if (!writable()) {
     return false;
   }
   sql::Transaction transaction(&db_);
   if (!transaction.Begin()) {
     return false;
   }
-  bool ok = db_.Execute("DELETE FROM spaces");
-  for (size_t i = 0; ok && i < spaces.size(); ++i) {
-    const SpaceRow& space = spaces[i];
+  // A space that left the list goes, unless rows of it are still here: they are on their way out, and a crash before
+  // they are gone must not read as rows of no space.
+  std::set<std::string> listed;
+  for (const SpaceRow& space : spaces) {
+    listed.insert(space.id);
+  }
+  std::vector<int64_t> gone;
+  bool ok = true;
+  {
     sql::Statement s(db_.GetCachedStatement(
         SQL_FROM_HERE,
-        "INSERT OR REPLACE INTO spaces (id, name, icon_kind, icon_value, "
-        "color, position, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, "
-        "?)"));
-    s.BindString(0, space.id);
-    s.BindString(1, space.name);
-    s.BindString(2, space.icon_kind);
-    if (space.icon_kind == "emoji" || space.icon_kind == "symbol") {
-      s.BindString(3, space.icon_value);
-    } else {
-      s.BindNull(3);
+        "SELECT rowid, id FROM spaces WHERE id IS NULL OR id NOT IN (SELECT "
+        "space_id FROM tab_nodes WHERE space_id IS NOT NULL)"));
+    while (s.Step()) {
+      const std::optional<std::string> id = Text(s, 1);
+      if (!id || !listed.contains(*id)) {
+        gone.push_back(s.ColumnInt64(0));
+      }
     }
-    s.BindString(4, space.color);
-    s.BindInt(5, static_cast<int>(i));
-    s.BindInt64(6, now);
-    s.BindInt64(7, now);
-    ok = s.Run();
+    ok = s.Succeeded();
+  }
+  for (const int64_t rowid : gone) {
+    sql::Statement s(db_.GetCachedStatement(
+        SQL_FROM_HERE, "DELETE FROM spaces WHERE rowid = ?"));
+    s.BindInt64(0, rowid);
+    ok = ok && s.Run();
+  }
+  // created_at stays what it was: it breaks position ties and says when the space was made.
+  for (size_t i = 0; ok && i < spaces.size(); ++i) {
+    const SpaceRow& space = spaces[i];
+    // Two statements: Chromium's SQLite is built without ON CONFLICT DO UPDATE (SQLITE_OMIT_UPSERT).
+    sql::Statement add(db_.GetCachedStatement(
+        SQL_FROM_HERE,
+        "INSERT OR IGNORE INTO spaces (id, created_at) VALUES (?, ?)"));
+    add.BindString(0, space.id);
+    add.BindInt64(1, now);
+    ok = add.Run();
+    sql::Statement s(db_.GetCachedStatement(
+        SQL_FROM_HERE,
+        "UPDATE spaces SET name = ?, icon_kind = ?, icon_value = ?, color = ?, "
+        "position = ?, updated_at = ? WHERE id = ?"));
+    s.BindString(0, space.name);
+    s.BindString(1, space.icon_kind);
+    if (space.icon_kind == "emoji" || space.icon_kind == "symbol") {
+      s.BindString(2, space.icon_value);
+    } else {
+      s.BindNull(2);
+    }
+    s.BindString(3, space.color);
+    s.BindInt(4, static_cast<int>(i));
+    s.BindInt64(5, now);
+    s.BindString(6, space.id);
+    ok = ok && s.Run();
   }
   if (!ok) {
     transaction.Rollback();
@@ -1141,7 +1566,7 @@ bool CluStore::ReplaceSpaces(std::vector<SpaceRow> spaces, int64_t now) {
 bool CluStore::SetSetting(const std::string& key,
                           const std::string& value_json,
                           int64_t now) {
-  if (!open_) {
+  if (!writable()) {
     return false;
   }
   sql::Statement s(db_.GetCachedStatement(

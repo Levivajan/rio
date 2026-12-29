@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <array>
+#include <map>
 #include <set>
 #include <utility>
 
@@ -324,6 +325,26 @@ std::optional<std::string> PickSpaceTarget(
   return std::nullopt;
 }
 
+std::vector<std::string> PagesToWake(
+    std::string_view shown,
+    const std::vector<std::string>& split,
+    base::FunctionRef<bool(std::string_view)> asleep) {
+  std::vector<std::string> wake;
+  if (shown.empty()) {
+    return wake;
+  }
+  if (asleep(shown)) {
+    wake.emplace_back(shown);
+  }
+  for (const std::string& id : split) {
+    if (!id.empty() && id != shown && !std::ranges::contains(wake, id) &&
+        asleep(id)) {
+      wake.push_back(id);
+    }
+  }
+  return wake;
+}
+
 std::optional<std::string> ResolveSwitch(const std::vector<std::string>& order,
                                          std::string_view current,
                                          const SwitchTarget& target) {
@@ -376,6 +397,44 @@ std::optional<std::vector<std::string>> ReorderSpaces(
   return next;
 }
 
+base::ListValue WindowSpacesValue(const std::vector<WindowSpace>& windows) {
+  base::ListValue list;
+  for (const WindowSpace& entry : windows) {
+    list.Append(base::DictValue()
+                    .Set("profile", entry.window.profile)
+                    .Set("window", entry.window.ordinal)
+                    .Set("space", entry.space_id));
+  }
+  return list;
+}
+
+std::vector<WindowSpace> ReadWindowSpaces(const base::ListValue& list) {
+  std::vector<WindowSpace> windows;
+  for (const base::Value& entry : list) {
+    if (!entry.is_dict()) {
+      continue;
+    }
+    const base::DictValue& dict = entry.GetDict();
+    const std::string* profile = dict.FindString("profile");
+    const std::optional<int> ordinal = dict.FindInt("window");
+    const std::string* space = dict.FindString("space");
+    if (profile && !profile->empty() && ordinal && *ordinal >= 0 && space &&
+        !space->empty()) {
+      windows.push_back({.window = {.profile = *profile, .ordinal = *ordinal},
+                         .space_id = *space});
+    }
+  }
+  return windows;
+}
+
+std::optional<std::string> SpaceOfWindow(
+    const std::vector<WindowSpace>& windows,
+    const SessionWindow& place) {
+  const auto it = std::ranges::find(windows, place, &WindowSpace::window);
+  return it == windows.end() ? std::nullopt
+                             : std::optional<std::string>(it->space_id);
+}
+
 std::optional<std::string> FallbackSpace(const std::vector<std::string>& order,
                                          std::string_view space_id) {
   const auto it = std::ranges::find(order, space_id);
@@ -408,6 +467,147 @@ SwipeState ComputeSwipe(double dx,
     state.target_space_id = order[at];
   }
   return state;
+}
+
+std::optional<SwitchTarget> SwipeEndTarget(
+    const std::optional<std::string>& shown,
+    double direction) {
+  if (shown) {
+    return SwitchTarget{.space_id = *shown};
+  }
+  // Also false for NaN.
+  if (!(direction > 0) && !(direction < 0)) {
+    return std::nullopt;
+  }
+  return SwitchTarget{.step = direction > 0 ? 1 : -1};
+}
+
+QuitSession PlanQuitSession(const std::vector<std::string>& last_active,
+                            const std::vector<QuitWindow>& windows) {
+  // Per group, the hidden window in a full screen of its own and the shown window that joined it, both
+  // with a place. The first of each counts; a group has one of each.
+  std::map<std::string, const QuitWindow*> hosts;
+  std::map<std::string, const QuitWindow*> guests;
+  for (const QuitWindow& window : windows) {
+    if (window.profile.empty() || window.group_id.empty() ||
+        window.ordinal < 0 || !window.full_screen) {
+      continue;
+    }
+    if (window.hidden && !window.joined) {
+      hosts.try_emplace(window.group_id, &window);
+    } else if (!window.hidden && window.joined) {
+      guests.try_emplace(window.group_id, &window);
+    }
+  }
+  std::erase_if(hosts, [&guests, &last_active](const auto& entry) {
+    const auto guest = guests.find(entry.first);
+    return guest == guests.end() ||
+           guest->second->profile == entry.second->profile ||
+           !std::ranges::contains(last_active, entry.second->profile) ||
+           !std::ranges::contains(last_active, guest->second->profile);
+  });
+  std::set<std::string> shown_groups;
+  std::set<std::string> shown_profiles;
+  for (const QuitWindow& window : windows) {
+    if (!window.hidden && !window.profile.empty()) {
+      // Only a shown window session restore gives back stands for its group. One with no place would leave the
+      // group with no window at all after the launch.
+      if (window.ordinal >= 0) {
+        shown_groups.insert(window.group_id);
+      }
+      shown_profiles.insert(window.profile);
+    }
+  }
+  // A profile goes only when it has windows, all of them hidden, each in a group another window shows and the launch
+  // brings back.
+  std::set<std::string> dropped;
+  std::set<std::string> kept;
+  for (const QuitWindow& window : windows) {
+    if (window.profile.empty()) {
+      continue;
+    }
+    const auto host = hosts.find(window.group_id);
+    const bool rejoins = host != hosts.end() && host->second == &window;
+    if (window.hidden && !rejoins && !window.group_id.empty() &&
+        shown_groups.contains(window.group_id) &&
+        !shown_profiles.contains(window.profile)) {
+      dropped.insert(window.profile);
+    } else {
+      kept.insert(window.profile);
+    }
+  }
+  QuitSession session;
+  std::set<std::string> listed;
+  for (const std::string& profile : last_active) {
+    if (profile.empty() || listed.contains(profile) ||
+        (dropped.contains(profile) && !kept.contains(profile))) {
+      continue;
+    }
+    listed.insert(profile);
+    session.profiles.push_back(profile);
+  }
+  // Both profiles of each pair left are listed: they are in Local State's list, and neither window drops its profile.
+  std::set<const QuitWindow*> rejoining;
+  for (const auto& [group_id, host] : hosts) {
+    const QuitWindow* guest = guests.at(group_id);
+    rejoining.insert(host);
+    rejoining.insert(guest);
+    session.joined_windows.push_back(
+        {.guest = {.profile = guest->profile, .ordinal = guest->ordinal},
+         .host = {.profile = host->profile, .ordinal = host->ordinal}});
+  }
+  // Every window in full screen with a place session restore gives back comes back in full
+  // screen, one entry per window, however many its profile had; the launch enters them one after another. A rejoining
+  // host counts as shown, its guest does not: the guest joins the host's full screen and never opens one of its own.
+  for (const std::string& profile : session.profiles) {
+    for (const QuitWindow& window : windows) {
+      const bool host = window.hidden && rejoining.contains(&window);
+      const bool guest = !window.hidden && rejoining.contains(&window);
+      const FullScreenWindow entry = {.profile = profile,
+                                      .ordinal = window.ordinal};
+      if (window.profile == profile && (!window.hidden || host) && !guest &&
+          window.full_screen && window.ordinal >= 0 &&
+          !std::ranges::contains(session.full_screen_windows, entry)) {
+        session.full_screen_windows.push_back(entry);
+      }
+    }
+  }
+  // A hidden window closes at launch only when its group's shown window comes back, so a group never returns empty.
+  std::set<std::string> restored_groups;
+  for (const QuitWindow& window : windows) {
+    if (!window.hidden && window.ordinal >= 0 && !window.group_id.empty() &&
+        listed.contains(window.profile)) {
+      restored_groups.insert(window.group_id);
+    }
+  }
+  for (const QuitWindow& window : windows) {
+    if (window.hidden && window.ordinal >= 0 && !rejoining.contains(&window) &&
+        restored_groups.contains(window.group_id) &&
+        listed.contains(window.profile)) {
+      session.hidden_windows.push_back(
+          {.profile = window.profile, .ordinal = window.ordinal});
+    }
+  }
+  return session;
+}
+
+RejoinStep NextRejoinStep(const RejoinState& state) {
+  if (state.closed || state.moved || state.guest_full_screen) {
+    return RejoinStep::kDrop;
+  }
+  if (state.host_entering) {
+    return RejoinStep::kWait;
+  }
+  return state.host_entered ? RejoinStep::kJoin : RejoinStep::kDrop;
+}
+
+bool JoinedLaunchEntryEnds(const JoinedWindow& pair,
+                           const std::set<std::string>& restored_profiles,
+                           bool guest_back,
+                           bool host_back) {
+  return restored_profiles.contains(pair.guest.profile) &&
+         restored_profiles.contains(pair.host.profile) &&
+         !(guest_back && host_back);
 }
 
 }  // namespace clu

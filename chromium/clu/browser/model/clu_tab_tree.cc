@@ -3,6 +3,7 @@
 #include "clu/browser/model/clu_tab_tree.h"
 
 #include <algorithm>
+#include <tuple>
 #include <utility>
 
 #include "base/check.h"
@@ -112,6 +113,13 @@ TabNode::TabNode(TabNode&&) = default;
 TabNode& TabNode::operator=(TabNode&&) = default;
 TabNode::~TabNode() = default;
 
+TabGroup::TabGroup() = default;
+TabGroup::TabGroup(const TabGroup&) = default;
+TabGroup& TabGroup::operator=(const TabGroup&) = default;
+TabGroup::TabGroup(TabGroup&&) = default;
+TabGroup& TabGroup::operator=(TabGroup&&) = default;
+TabGroup::~TabGroup() = default;
+
 DropTarget::DropTarget() = default;
 DropTarget::DropTarget(const DropTarget&) = default;
 DropTarget& DropTarget::operator=(const DropTarget&) = default;
@@ -200,10 +208,12 @@ bool CluTabTree::HasSpace(std::string_view space_id) const {
 }
 
 void CluTabTree::Load(std::vector<TabNode> nodes,
-                      std::map<std::string, SpaceTabState> states) {
+                      std::map<std::string, SpaceTabState> states,
+                      std::vector<TabGroup> groups) {
   nodes_.clear();
   lists_.clear();
   space_states_.clear();
+  groups_.clear();
   std::ranges::stable_sort(nodes, {}, &TabNode::position);
   for (TabNode& node : nodes) {
     const std::string key = ContainerKeyOf(node);
@@ -220,6 +230,11 @@ void CluTabTree::Load(std::vector<TabNode> nodes,
     space_states_.emplace(space_id, std::move(state));
   }
   changes_ = TreeChanges();
+  for (TabGroup& group : groups) {
+    std::string id = group.id;
+    groups_.emplace(std::move(id), std::move(group));
+  }
+  TidyGroups();
 }
 
 const TabNode* CluTabTree::Get(std::string_view id) const {
@@ -437,10 +452,48 @@ base::expected<std::string, TreeError> CluTabTree::InsertTab(
   node.muted = init.muted;
   node.last_active_at = init.last_active_at.value_or(now);
   node.created_at = now;
+  node.container_id = init.container_id;
+  if (to.section != Section::kFavorite) {
+    node.group_id =
+        GroupForDrop(ListAtOrEmpty(to.key), target.index, target.group_id);
+  }
   nodes_.emplace(id, std::move(node));
   Touch(id);
   Put(to.key, id, target.index);
+  TidyGroups();
   return id;
+}
+
+void CluTabTree::CopyPinned(std::vector<std::string> ids,
+                            const std::string& space_id,
+                            const std::string& parent_id,
+                            int64_t now) {
+  for (const std::string& id : ids) {
+    const TabNode* node = Get(id);
+    if (!node) {
+      continue;
+    }
+    if (node->is_folder()) {
+      std::vector<std::string> children = Children(id);
+      base::expected<std::string, TreeError> sub =
+          CreateFolder(space_id, parent_id,
+                       node->title_override.value_or(std::string()),
+                       std::nullopt, now);
+      if (sub.has_value()) {
+        CopyPinned(std::move(children), space_id, sub.value(), now);
+      }
+      continue;
+    }
+    NewTab tab;
+    tab.url = node->pinned_url.value_or(node->url);
+    tab.title = node->title_override.value_or(node->title);
+    tab.container_id = node->container_id;
+    const size_t end = parent_id.empty() ? Pinned(space_id).size()
+                                         : Children(parent_id).size();
+    std::ignore = InsertTab(
+        tab, DropTarget::Pinned(space_id, parent_id, static_cast<int>(end)),
+        now);
+  }
 }
 
 base::expected<std::string, TreeError> CluTabTree::CreateFolder(
@@ -472,7 +525,7 @@ base::expected<std::string, TreeError> CluTabTree::CreateFolder(
   nodes_.emplace(folder_id, std::move(node));
   Touch(folder_id);
   const int at = index.value_or(static_cast<int>(ListAt(to.key).size()));
-  Put(to.key, folder_id, at);
+  Put(to.key, folder_id, PastGroup(ListAt(to.key), at));
   return folder_id;
 }
 
@@ -506,6 +559,7 @@ base::expected<void, TreeError> CluTabTree::ValidateMove(
 void CluTabTree::ApplyMove(TabNode& node,
                            const Place& to,
                            int index,
+                           const std::string& group_id,
                            int64_t now) {
   const std::string id = node.id;
   Take(ContainerKeyOf(node), id);
@@ -513,7 +567,7 @@ void CluTabTree::ApplyMove(TabNode& node,
   const bool was_anchored = node.anchored();
   const bool anchored = to.section != Section::kToday;
   if (node.is_tab()) {
-    // The F8 move table.
+    // The move table.
     if (!was_anchored && anchored) {
       node.pinned_url = node.url;
       node.nav_state.reset();
@@ -525,6 +579,9 @@ void CluTabTree::ApplyMove(TabNode& node,
   node.section = to.section;
   node.space_id = to.space_id;
   node.parent_id = to.parent_id;
+  node.group_id = node.is_tab() && to.section != Section::kFavorite
+                      ? group_id
+                      : std::string();
   if (node.is_folder()) {
     for (const std::string& inner : Descendants(id)) {
       TabNode& descendant = nodes_.find(inner)->second;
@@ -542,7 +599,15 @@ base::expected<void, TreeError> CluTabTree::Move(std::string_view id,
                                                  int64_t now) {
   RETURN_IF_ERROR(ValidateMove(id, target));
   ASSIGN_OR_RETURN(const Place to, PlaceOf(target));
-  ApplyMove(nodes_.find(id)->second, to, target.index, now);
+  TabNode& node = nodes_.find(id)->second;
+  const std::vector<std::string> rest = ListWithout(to.key, {node.id});
+  if (node.is_folder()) {
+    ApplyMove(node, to, PastGroup(rest, target.index), std::string(), now);
+  } else {
+    ApplyMove(node, to, target.index,
+              GroupForDrop(rest, target.index, target.group_id), now);
+  }
+  TidyGroups();
   return base::ok();
 }
 
@@ -588,30 +653,14 @@ base::expected<void, TreeError> CluTabTree::MoveMany(
   std::erase_if(unique,
                 [&](const std::string& id) { return nested.contains(id); });
 
-  std::vector<std::string> rest;
-  for (const std::string& id : ListAtOrEmpty(to.key)) {
-    if (!std::ranges::contains(unique, id)) {
-      rest.push_back(id);
-    }
-  }
-  const std::optional<std::string> anchor =
-      target.index >= 0 && static_cast<size_t>(target.index) < rest.size()
-          ? std::optional<std::string>(rest[target.index])
-          : std::nullopt;
-  for (const std::string& id : unique) {
-    TabNode& node = nodes_.find(id)->second;
-    // Each lands just before the anchor row, so the batch keeps its order.
-    std::vector<std::string> without = ListAtOrEmpty(to.key);
-    std::erase(without, id);
-    int index = static_cast<int>(without.size());
-    if (anchor) {
-      const auto it = std::ranges::find(without, *anchor);
-      if (it != without.end()) {
-        index = static_cast<int>(it - without.begin());
-      }
-    }
-    ApplyMove(node, to, index, now);
-  }
+  const std::vector<std::string> rest = ListWithout(to.key, unique);
+  const std::string group = GroupForDrop(rest, target.index, target.group_id);
+  // A folder can't stand inside a group, so a batch with one lands after it.
+  const bool folders = std::ranges::any_of(
+      unique, [&](const std::string& id) { return Get(id)->is_folder(); });
+  MoveRows(unique, to, folders ? PastGroup(rest, target.index) : target.index,
+           folders ? std::string() : group, now);
+  TidyGroups();
   return base::ok();
 }
 
@@ -637,6 +686,7 @@ std::optional<RemovedRow> CluTabTree::RemoveTab(std::string_view id) {
       changes_.spaces.insert(space_id);
     }
   }
+  TidyGroups();
   return removed;
 }
 
@@ -679,12 +729,21 @@ base::expected<std::vector<std::string>, TreeError> CluTabTree::DeleteFolder(
     Touch(tabs[i]);
     Put(today, tabs[i], static_cast<int>(i));
   }
+  TidyGroups();
   return tabs;
 }
 
 std::vector<TabNode> CluTabTree::TakeSpace(std::string_view space_id,
-                                           SpaceTabState* state) {
+                                           SpaceTabState* state,
+                                           std::vector<TabGroup>* groups) {
   std::vector<TabNode> out;
+  if (groups) {
+    for (const auto& [id, group] : groups_) {
+      if (group.space_id == space_id) {
+        groups->push_back(group);
+      }
+    }
+  }
   if (state) {
     *state = SpaceState(space_id);
   }
@@ -723,15 +782,18 @@ std::vector<TabNode> CluTabTree::TakeSpace(std::string_view space_id,
     }
   }
   ForgetSpace(space_id);
+  TidyGroups();
   return out;
 }
 
-std::vector<TabNode> CluTabTree::TakeSubtree(std::string_view id) {
+std::vector<TabNode> CluTabTree::TakeSubtree(std::string_view id,
+                                             std::vector<TabGroup>* groups) {
   std::vector<TabNode> out;
   const TabNode* root = Get(id);
   if (!root) {
     return out;
   }
+  const bool whole_groups = root->is_folder();
   std::vector<std::string> ids = {root->id};
   if (root->is_folder()) {
     for (const std::string& inner : Descendants(root->id)) {
@@ -758,11 +820,31 @@ std::vector<TabNode> CluTabTree::TakeSubtree(std::string_view id) {
       }
     }
   }
+  std::set<std::string> taken;
+  for (TabNode& node : out) {
+    if (!whole_groups) {
+      node.group_id.clear();
+    } else if (groups && !node.group_id.empty() &&
+               taken.insert(node.group_id).second) {
+      if (const TabGroup* group = GetGroup(node.group_id)) {
+        groups->push_back(*group);
+      }
+    }
+  }
+  TidyGroups();
   return out;
 }
 
-std::vector<std::string> CluTabTree::AddNodes(std::vector<TabNode> nodes) {
+std::vector<std::string> CluTabTree::AddNodes(std::vector<TabNode> nodes,
+                                              std::vector<TabGroup> groups) {
   std::vector<std::string> added;
+  for (TabGroup& group : groups) {
+    const std::string id = group.id;
+    if (groups_.try_emplace(id, std::move(group)).second) {
+      changes_.group_upserts.insert(id);
+      changes_.group_deletes.erase(id);
+    }
+  }
   // Each touched list and where its new rows start: rows already there keep their places.
   std::map<std::string, size_t> starts;
   // Folders before their children: a row whose folder is not in yet waits for a later pass. The passes decide only
@@ -808,6 +890,7 @@ std::vector<std::string> CluTabTree::AddNodes(std::vector<TabNode> nodes) {
                      });
     Renumber(key);
   }
+  TidyGroups();
   return added;
 }
 
@@ -850,7 +933,8 @@ SpaceTabState& CluTabTree::MutableSpaceState(std::string_view space_id) {
 std::vector<std::string> CluTabTree::SidebarOrder(
     std::string_view space_id,
     std::string_view active_tab_id,
-    const std::set<std::string>& skip) const {
+    const std::set<std::string>& skip,
+    const std::set<std::string>& loaded) const {
   std::vector<std::string> out;
   if (!HasSpace(space_id)) {
     return out;
@@ -876,6 +960,30 @@ std::vector<std::string> CluTabTree::SidebarOrder(
     }
     return false;
   };
+  // A collapsed group shows only the active tab.
+  auto shown = [&](const TabNode& node) {
+    const TabGroup* group =
+        node.group_id.empty() ? nullptr : GetGroup(node.group_id);
+    return !group || !group->collapsed || node.id == active_tab_id;
+  };
+  // A closed folder's own rows: the active tab and the loaded ones, wherever in it they are.
+  auto closed = [&](const auto& self, const std::vector<std::string>& refs,
+                    int depth) -> void {
+    if (depth > kMaxFolderDepth + 1) {
+      return;
+    }
+    for (const std::string& id : refs) {
+      const TabNode* node = Get(id);
+      if (!node) {
+        continue;
+      }
+      if (!node->is_tab()) {
+        self(self, Children(id), depth + 1);
+      } else if (id == active_tab_id || loaded.contains(id)) {
+        out.push_back(id);
+      }
+    }
+  };
   auto walk = [&](const auto& self, const std::vector<std::string>& refs,
                   int depth) -> void {
     if (depth > kMaxFolderDepth + 1) {
@@ -887,12 +995,13 @@ std::vector<std::string> CluTabTree::SidebarOrder(
         continue;
       }
       if (node->is_tab()) {
-        out.push_back(id);
+        if (shown(*node)) {
+          out.push_back(id);
+        }
       } else if (!node->collapsed) {
         self(self, Children(id), depth + 1);
-      } else if (!active_tab_id.empty() &&
-                 contains(contains, Children(id), active_tab_id, depth + 1)) {
-        out.push_back(std::string(active_tab_id));
+      } else {
+        closed(closed, Children(id), depth + 1);
       }
     }
   };
@@ -904,7 +1013,10 @@ std::vector<std::string> CluTabTree::SidebarOrder(
     out.push_back(std::string(active_tab_id));
   }
   for (const std::string& id : Today(space_id)) {
-    out.push_back(id);
+    const TabNode* node = Get(id);
+    if (node && shown(*node)) {
+      out.push_back(id);
+    }
   }
   std::erase_if(out, [&](const std::string& id) {
     return skip.contains(id) || !Get(id);
@@ -919,17 +1031,41 @@ TreeChanges CluTabTree::TakeChanges() {
 }
 
 void CluTabTree::RestoreChanges(const TreeChanges& changes) {
-  for (const std::string& id : changes.upserts) {
-    if (!changes_.deletes.contains(id)) {
-      changes_.upserts.insert(id);
-    }
-  }
-  for (const std::string& id : changes.deletes) {
-    if (!changes_.upserts.contains(id)) {
-      changes_.deletes.insert(id);
+  // The row as it is now, not as the failed write had it: a later write may have brought a deleted row back (a reopen
+  // keeps the id) or removed a written one, and may have landed already.
+  for (const std::set<std::string>* ids : {&changes.upserts, &changes.deletes}) {
+    for (const std::string& id : *ids) {
+      if (nodes_.contains(id)) {
+        Touch(id);
+      } else {
+        changes_.upserts.erase(id);
+        changes_.deletes.insert(id);
+      }
     }
   }
   changes_.spaces.insert(changes.spaces.begin(), changes.spaces.end());
+  for (const std::set<std::string>* ids :
+       {&changes.group_upserts, &changes.group_deletes}) {
+    for (const std::string& id : *ids) {
+      const bool here = groups_.contains(id);
+      (here ? changes_.group_upserts : changes_.group_deletes).insert(id);
+      (here ? changes_.group_deletes : changes_.group_upserts).erase(id);
+    }
+  }
+}
+
+void CluTabTree::TouchAll() {
+  for (const auto& [id, node] : nodes_) {
+    changes_.upserts.insert(id);
+    changes_.deletes.erase(id);
+  }
+  for (const auto& [space_id, state] : space_states_) {
+    changes_.spaces.insert(space_id);
+  }
+  for (const auto& [id, group] : groups_) {
+    changes_.group_upserts.insert(id);
+    changes_.group_deletes.erase(id);
+  }
 }
 
 std::optional<std::string> NextActive(

@@ -6,19 +6,22 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
+
+#include "ui/gfx/image/image.h"
 
 #if defined(__OBJC__)
 @class NSMenu;
 #endif
 
-// Clu's Mac main menu (docs/chromium/PLAN.md 1.3 "Keys", docs/chromium/m5.md section 1). Chromium builds its menu
+// Clu's Mac main menu. Chromium builds its menu
 // (chrome/browser/ui/cocoa/main_menu_builder.mm) and hands it here before it becomes NSApp.mainMenu, so Chromium's
 // own wiring stays: the app menu, Edit, the History menu bridge, the Window list, Services, AppController's
 // no-window commands.
 namespace clu {
 
 #if defined(__OBJC__)
-// Gives `main_menu` the docs/PLAN.md 8 key table:
+// Gives `main_menu` the key table:
 // - every table command of the main variant gets an item in its menu (File, Edit, View, History, Tabs, Spaces,
 //   Window, Help) carrying its chord: Chromium's item when the command is a Chromium command (its title becomes
 //   Clu's outside the app menu), else a new commandDispatch: item tagged with its IDC_CLU_* id;
@@ -54,6 +57,30 @@ void SetMenuTitleProvider(MenuTitleProvider provider);
 // //clu/browser/ui/webui sets it, since only it reads the app settings.
 using MenuCheckProvider = std::optional<bool> (*)(std::string_view command_id);
 void SetMenuCheckProvider(MenuCheckProvider provider);
+
+// The image beside `command_id`'s row now (a space's icon for spaces.gotoN); an empty one draws none.
+using MenuIconProvider = gfx::Image (*)(std::string_view command_id);
+void SetMenuIconProvider(MenuIconProvider provider);
+
+// A row of a submenu the window in front fills: Spaces ▸ Change Profile ▸ the profiles.
+struct MenuChoice {
+  std::string id;
+  std::u16string title;
+  bool checked = false;
+  bool enabled = true;
+};
+// The choices of the Extensions menu: the profile's extensions above Manage Extensions…. No command of the key table.
+inline constexpr std::string_view kMenuExtensionRows = "extensions.rows";
+// Its two submenus: Pin Extensions ▸ (checked while pinned) and Toolbar Icons ▸ (the pins' look).
+inline constexpr std::string_view kMenuExtensionPins = "extensions.pins";
+inline constexpr std::string_view kMenuExtensionIcons = "extensions.icons";
+// The rows of command `command_id`'s submenu now, and what runs a pick of one. //clu/browser/ui/webui sets them, since
+// only it knows the windows' spaces.
+using MenuChoicesProvider =
+    std::vector<MenuChoice> (*)(std::string_view command_id);
+using MenuChoiceRunner = void (*)(std::string_view command_id,
+                                  std::string_view choice_id);
+void SetMenuChoices(MenuChoicesProvider provider, MenuChoiceRunner runner);
 
 }  // namespace clu
 

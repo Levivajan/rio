@@ -162,6 +162,11 @@ BookmarksResult ParseChromeBookmarks(std::string_view text,
           type && *type == "url" ? ImportUrl(node->Find("url")) : std::nullopt;
       if (!url || items >= kMaxImportItems) {
         ++result.skipped;
+        const std::string* name = node->FindString("name");
+        const std::string* address = node->FindString("url");
+        AddSkippedItem(result.skipped_items, name ? std::string_view(*name) : std::string_view(),
+                       address ? std::string_view(*address) : std::string_view(),
+                       url ? ImportSkipReason::kLimit : ImportSkipReason::kAddress);
         continue;
       }
       ++items;

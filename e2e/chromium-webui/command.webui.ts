@@ -1,4 +1,4 @@
-// M5 command bar in the ui:fake harness (docs/chromium/m5.md): the open keys from a focused frame, Esc and the scrim,
+// Command bar in the ui:fake harness: the open keys from a focused frame, Esc and the scrim,
 // the actions-only filter with palette and provider rows, and the keystroke budget on 10,000 history rows. The
 // FakeBridge answers as CluCommandHandler does (every action unmatched, the bar matches). Screenshots go to
 // $CLU_SHOTS_DIR/chromium-m5-ui.
@@ -34,7 +34,7 @@ test('keys: Cmd+T opens the bar, Cmd+L switches it in place, the same key closes
   await ui.page.locator('#frame').focus()
   await ui.page.keyboard.press('Meta+t')
   await expect(input).toBeFocused()
-  // The scrim covers the page area around the bar without dimming it (M11): a click there closes it.
+  // The scrim covers the page area around the bar without dimming it: a click there closes it.
   await expect(ui.overlay.locator('.clu-overlay-root')).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
   await ui.page.mouse.click(400, 760)
   await expect(bar).toHaveCount(0)
@@ -75,6 +75,26 @@ test('actions: Tab on an empty input lists palette commands and provider rows; E
   expect((await state(ui)).windows[WINDOW]?.shell.sidebar.hidden).toBe(true)
 })
 
+test('internal URLs: chrome://, about: and rio:// pages typed in the bar offer Open, never a search (rows176)', async ({ ui }) => {
+  const bar = ui.overlay.locator('[data-surface="command"]')
+  const rows = bar.getByRole('option')
+  await ui.page.locator('#frame').focus()
+  await ui.page.keyboard.press('Meta+t')
+  const input = bar.getByRole('combobox')
+  await expect(input).toBeFocused()
+  for (const typed of ['chrome://version', 'about:flags', 'rio://settings', 'view-source:example.com']) {
+    await input.fill('')
+    await input.pressSequentially(typed)
+    await expect(rows.first()).toHaveAttribute('data-kind', 'navigate')
+    expect(await rows.evaluateAll((els) => els.map((e) => (e as HTMLElement).dataset.kind)), typed).not.toContain('search')
+    if (typed === 'chrome://version') await ui.shot('command-bar-chrome-version')
+  }
+  // Plain words still search.
+  await input.fill('')
+  await input.pressSequentially('chrome flags')
+  await expect(rows.first()).toHaveAttribute('data-kind', 'search')
+})
+
 test('perf: typing 20 characters over 10,000 history rows keeps each keystroke within 16 ms at p95', async ({ ui }) => {
   await ui.page.goto('/?history=10000')
   await expect(ui.frame.locator('nav.clu-sidebar')).toBeVisible()
@@ -110,4 +130,26 @@ test('perf: typing 20 characters over 10,000 history rows keeps each keystroke w
   // One 60 Hz frame plus 1 ms for a loaded Mac; Rio's own work is 4 to 9 ms a key.
   expect(p95).toBeLessThanOrEqual(17)
   await ui.shot('command-bar-10k-history')
+})
+
+test('an archived tab is a row with a Restore badge, and Enter brings it back', async ({ ui }) => {
+  const bar = ui.overlay.locator('[data-surface="command"]')
+  await ui.page.locator('#frame').focus()
+  await ui.page.keyboard.press('Meta+t')
+  const input = bar.getByRole('combobox')
+  await expect(input).toBeFocused()
+  await input.pressSequentially('older essay')
+  const row = bar.getByRole('option').filter({ hasText: 'Restore' })
+  await expect(row).toContainText('An older essay')
+  await expect(row).toContainText('old-essay')
+  await ui.shot('command-bar-archived')
+  while ((await row.getAttribute('aria-selected')) !== 'true') await input.press('ArrowDown')
+  await input.press('Enter')
+  await expect(bar).toHaveCount(0)
+  await expect
+    .poll(async () => {
+      const s = await state(ui)
+      return s.tabs[s.windows[WINDOW]?.activeTabId ?? '']?.url
+    })
+    .toBe('https://read.example.org/old-essay')
 })

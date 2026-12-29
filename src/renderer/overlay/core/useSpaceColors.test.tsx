@@ -48,8 +48,16 @@ describe('useSpaceColors', () => {
     window.clu = { ...stub.clu, windowId: WIN }
     stateMirror()
     act(() => stub.push({ kind: 'snapshot', rev: 1, state }))
-    return renderHook(() => useSpaceColors(WIN))
+    return { ...renderHook(() => useSpaceColors(WIN)), push: stub.push }
   }
+
+  it('drops the accent of the space before when the next one has none a color can be read from', () => {
+    const { push } = mount(stateWith(PASTEL, 'dark', '#00ff00'))
+    expect(rootVar('--accent')).toBe('#00ff00')
+    act(() => push({ kind: 'snapshot', rev: 2, state: { ...stateWith(PASTEL, 'dark', 'junk'), rev: 2 } }))
+    expect(rootVar('--accent')).toBe('')
+    expect(rootVar('--accent-strong')).toBe('')
+  })
 
   it('returns the light chrome on a pastel space in dark mode and selects in a muted main color, never neon', () => {
     const { result } = mount(stateWith(PASTEL, 'dark', '#00ff00'))
@@ -62,6 +70,18 @@ describe('useSpaceColors', () => {
     expect(l).toBeCloseTo(0.68, 1)
     // Light chrome gets a near-black ink in the tint's hue.
     expect(rootVar('--ink')).not.toBe('')
+  })
+
+  it('drops the accent of the last space when the window has no space to take one from', () => {
+    const state = stateWith(PASTEL, 'light', '#00ff00')
+    const stub = stubClu()
+    window.clu = { ...stub.clu, windowId: WIN }
+    stateMirror()
+    act(() => stub.push({ kind: 'snapshot', rev: 1, state }))
+    renderHook(() => useSpaceColors(WIN))
+    expect(rootVar('--accent')).toBe('#00ff00')
+    act(() => stub.push({ kind: 'patch', rev: 2, ops: [{ op: 'set', path: ['windows', WIN, 'activeSpaceId'], value: '' }] }))
+    expect(rootVar('--accent')).toBe('')
   })
 
   it('keeps a space with no theme gray: the popovers and the dark hover card mix the gray, not the blue accent', () => {

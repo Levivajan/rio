@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { defaultProfileState, defaultSpaceState, defaultState, defaultTabState, defaultWindowState } from '../state'
 import { displayUrl } from './normalize'
 import {
-  buildHistoryIndex, buildTabIndex, CONTACT_URL, filterSuggestions, suggestionRows, historyFrecency, inlineCompletion, rank, recencyWeight, tabEntries,
+  buildHistoryIndex, buildTabIndex, CONTACT_URL, filterSuggestions, suggestionRows, historyFrecency, inlineCompletion, rank, recencyWeight, tabEntries, THIS_SPACE_ONLY_KEY,
   type HistoryEntry, type RankInput, type TabEntry
 } from './rank'
 
@@ -109,6 +109,22 @@ describe('rank: top row', () => {
     expect(r.rows[0]?.badge).toBe('Switch to split')
   })
 
+  it("opens Chromium's own pages typed with their scheme instead of searching them (rows176)", () => {
+    const go = setup([], [])
+    for (const [typed, url] of [
+      ['chrome://flags', 'chrome://flags'],
+      ['chrome://version', 'chrome://version'],
+      ['about:flags', 'about:flags'],
+      ['rio://settings', 'rio://settings'],
+      ['view-source:example.com', 'view-source:https://example.com/'],
+      ['file:///Users/me/notes.txt', 'file:///Users/me/notes.txt']
+    ] as const) {
+      const r = go(typed)
+      expect(r.rows[0]?.result, typed).toEqual({ kind: 'navigate', url })
+      expect(r.rows.some((row) => row.result.kind === 'search'), typed).toBe(false)
+    }
+  })
+
   it('navigates a typed URL that no tab has open, and searches text', () => {
     const go = setup([], [])
     expect(go('example.com').rows[0]).toMatchObject({ result: { kind: 'navigate', url: 'https://example.com/' }, title: 'Open https://example.com/' })
@@ -134,6 +150,16 @@ describe('rank: top row', () => {
     expect(go('https://example.com/a', { mode: 'edit-url', targetTabId: tid(1), currentUrl: 'https://example.com/a' }).rows[0]?.title).toBe(displayUrl('https://example.com/a'))
     const edited = go('https://example.com/b', { mode: 'edit-url', targetTabId: tid(1), currentUrl: 'https://example.com/a' })
     expect(edited.rows[0]?.result).toEqual({ kind: 'navigate', url: 'https://example.com/b' })
+  })
+
+  it('stays in the container the page is typed in: the same site in another one is another account', () => {
+    const work = tab(2, 'https://mail.test/inbox', 'Inbox', { containerId: 'work' })
+    const edit = { mode: 'edit-url' as const, targetTabId: tid(1), currentUrl: 'https://example.com/' }
+    const go = setup([tab(1, 'https://example.com/', 'Example'), work], [], tid(1))
+    expect(go('https://mail.test/inbox', { ...edit, containerId: 'home' }).rows[0]?.result).toEqual({ kind: 'navigate', url: 'https://mail.test/inbox' })
+    expect(go('https://mail.test/inbox', { ...edit, containerId: null }).rows[0]?.result).toMatchObject({ kind: 'navigate' })
+    expect(go('https://mail.test/inbox', { ...edit, containerId: 'work' }).rows[0]?.result).toMatchObject({ kind: 'tab', tabId: tid(2) })
+    expect(go('https://mail.test/inbox').rows[0]?.result).toMatchObject({ kind: 'tab', tabId: tid(2) })
   })
 
   it('never offers the edited tab itself in edit-url mode: a new fragment or a dropped scheme navigates it', () => {
@@ -210,6 +236,12 @@ describe('rank: empty input', () => {
     expect(setup(tabs, [], tid(1))('', { mode: 'edit-url' }).rows).toEqual([])
   })
 
+  it('lists no tab with Show recent tabs before you type off', () => {
+    const tabs = [tab(1, 'https://a.example/', 'A', { lastActiveAt: NOW })]
+    expect(setup(tabs, [])('', { recentTabs: false }).rows.map((x) => x.title)).toEqual(['Contact the Team'])
+    expect(setup(tabs, [])('a.ex', { recentTabs: false }).rows.some((x) => x.result.kind === 'tab')).toBe(true)
+  })
+
   it('lists only favorites when the space has no other tab', () => {
     const tabs = [
       tab(1, 'https://active.example/', 'Active', { lastActiveAt: NOW }),
@@ -240,6 +272,22 @@ describe('tabEntries', () => {
     expect(activeTabId).toBe(tid(1))
     expect(entries.map((e) => [e.title, e.pinned, e.split]).sort()).toEqual([['F', true, true], ['Renamed', false, false]])
     expect(tabEntries(s, 'missing').entries).toEqual([])
+  })
+
+  it('leaves out the other spaces with Find only tabs of the space you are in, and keeps the favorites', () => {
+    const s = defaultState()
+    const P1 = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+    const W = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc'
+    for (const [id, n] of [[S1, 1], [S2, 2]] as const) {
+      s.spaces[id] = { ...defaultSpaceState({ id, name: id, icon: { kind: 'letter' }, color: 'blue', profileId: P1, ephemeral: false }), today: [tid(n)] }
+      s.tabs[tid(n)] = defaultTabState({ id: tid(n), profileId: P1, spaceId: id, section: 'today', url: `https://${n}.example/`, title: `T${n}` })
+    }
+    s.tabs[tid(3)] = defaultTabState({ id: tid(3), profileId: P1, spaceId: null, section: 'favorite', url: 'https://f.example/', title: 'F' })
+    s.windows[W] = defaultWindowState({ id: W, kind: 'main', private: false, activeSpaceId: S1 })
+    const titles = () => tabEntries(s, W).entries.map((e) => e.title).sort()
+    expect(titles()).toEqual(['F', 'T1', 'T2'])
+    s.settings.global[THIS_SPACE_ONLY_KEY] = true
+    expect(titles()).toEqual(['F', 'T1'])
   })
 
   it('leaves out Today tabs a Clear took off the list while Undo can still bring them back', () => {
@@ -289,5 +337,70 @@ describe('filterSuggestions', () => {
     ])
     expect(rows[0]?.result).toEqual({ kind: 'search', engineId: 'duckduckgo', query: 'rust lang' })
     expect(suggestionRows(['x'], 'y', [], 'junk')[0]?.result).toEqual({ kind: 'search', engineId: 'google', query: 'x' })
+  })
+})
+
+describe('rank: the name of a tab', () => {
+  const go = setup(
+    [tab(1, 'https://github.com/', 'gh', { name: 'gh', pinned: true }), tab(2, 'https://ghost.org/', 'ghost'), tab(3, 'https://x.test/', 'GH', { name: 'GH' })],
+    [hist('https://ghacks.net/', 'gHacks', { typedCount: 4 })]
+  )
+  it('typed in full, however short, leads over a completion and a habit, and the search comes second', () => {
+    const r = go('GH', { learned: [{ text: 'gh', url: 'https://ghacks.net/', hits: 9 }] })
+    expect(r.rows[0]).toMatchObject({ group: 'top', result: { kind: 'tab', tabId: tid(1) } })
+    expect(r.rows[1]?.result).toMatchObject({ kind: 'search', query: 'GH' })
+    expect(r.completion).toBeNull()
+  })
+  it('does not lead for part of it, with a space after it, or for a page title nobody chose', () => {
+    expect(go('g').rows[0]?.result.kind).not.toBe('tab')
+    expect(go('gh ').rows[0]?.result).toMatchObject({ kind: 'search' })
+    expect(setup([tab(1, 'https://github.com/', 'gh')], [])('gh').rows[0]?.result).toMatchObject({ kind: 'search' })
+  })
+})
+
+describe('rank: short names', () => {
+  const shortNames = [{ name: 'gh', url: 'https://github.com/' }]
+  const tabs = buildTabIndex([], { activeSpaceId: null, activeTabId: null })
+  const rows = (text: string, more: Partial<Parameters<typeof rank>[0]> = {}) => rank({ text, mode: 'new-tab', engineId: 'google', tabs, history: buildHistoryIndex([], NOW), shortNames, ...more }).rows
+  it('opens the address of a short name typed whole, with the search second', () => {
+    expect(rows('GH').map((r) => r.result)).toMatchObject([{ kind: 'navigate', url: 'https://github.com/' }, { kind: 'search', query: 'GH' }])
+    expect(rows('gh stars')[0]?.result).toMatchObject({ kind: 'search', query: 'gh stars' })
+    expect(rows('ghs')[0]?.result.kind).toBe('search')
+  })
+  it('gives way to a tab the user named so, and switches to a tab that has the address open', () => {
+    const entry = { tabId: tid(1), spaceId: S1, url: 'https://github.com/', title: 'GitHub', pinned: true, split: false, lastActiveAt: NOW }
+    const open = buildTabIndex([entry], { activeSpaceId: S1, activeTabId: null })
+    expect(rows('gh', { tabs: open })[0]?.result).toMatchObject({ kind: 'tab', tabId: tid(1) })
+    const named = buildTabIndex([{ ...entry, tabId: tid(2), url: 'https://ghost.test/', name: 'gh' }], { activeSpaceId: S1, activeTabId: null })
+    expect(rows('gh', { tabs: named })[0]?.result).toMatchObject({ kind: 'tab', tabId: tid(2) })
+  })
+})
+
+describe('rank: learned picks', () => {
+  const history = [hist('https://github.com/', 'GitHub', { typedCount: 5 }), hist('https://gitlab.com/clu', 'GitLab Clu', { visitCount: 1 })]
+  const picked = (hits: number) => ({ learned: [{ text: 'gitlab', url: 'https://gitlab.com/clu', hits }] })
+  it('puts a page picked twice for the text on the top row, and the field completes to nothing else', () => {
+    const go = setup([], history)
+    expect(go('git').rows[0]?.result).toMatchObject({ url: 'https://github.com/' })
+    const r = go('git', picked(2))
+    expect(r.rows[0]?.result).toEqual({ kind: 'history', url: 'https://gitlab.com/clu', title: 'GitLab Clu' })
+    expect(r.completion).toBeNull()
+    expect(r.rows[1]?.result).toMatchObject({ kind: 'search', query: 'git' })
+    expect(r.rows.filter((x) => x.result.kind === 'history' && x.result.url === 'https://gitlab.com/clu')).toHaveLength(1)
+  })
+  it('one pick only leads its group; another text, a typed URL or a page that is gone changes nothing', () => {
+    const go = setup([tab(1, 'https://a.test/git', 'Git notes'), tab(2, 'https://b.test/git', 'Git book')], history)
+    const second = (extra: Partial<RankInput>) => go('git', { complete: false, ...extra }).rows.filter((r) => r.result.kind === 'tab').map((r) => r.url)
+    expect(second({})).toEqual(['a.test/git', 'b.test/git'])
+    expect(second({ learned: [{ text: 'git book', url: 'https://b.test/git', hits: 1 }] })).toEqual(['a.test/git', 'b.test/git'])
+    const top = (text: string, extra: Partial<RankInput>) => go(text, extra).rows[0]?.result
+    expect(top('hub', picked(9))).toEqual(top('hub', {}))
+    expect(top('gitlab.com', picked(9))).toMatchObject({ kind: 'navigate' })
+    expect(top('git', { learned: [{ text: 'git', url: 'https://gone.test/', hits: 9 }] })).toEqual(top('git', {}))
+    expect(top('git', { learned: [null as never, { text: 1 as never, url: 'https://gitlab.com/clu', hits: 9 }] })).toEqual(top('git', {}))
+  })
+  it('a picked tab leads even when the space or the time ranks it lower', () => {
+    const go = setup([tab(1, 'https://a.test/', 'Mail one'), tab(2, 'https://b.test/', 'Mail two', { spaceId: S2 })], [])
+    expect(go('mail', { learned: [{ text: 'mail', url: 'https://b.test/', hits: 3 }] }).rows[0]?.result).toMatchObject({ kind: 'tab', tabId: tid(2) })
   })
 })

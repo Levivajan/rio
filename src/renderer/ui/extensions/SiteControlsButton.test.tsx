@@ -23,8 +23,8 @@ function mountMini(page: { url: string; blockedCount?: number; blockingEnabled?:
   window.clu = { ...stub.clu, windowId: WIN }
   render(<SiteControlsButton />)
   const win = defaultWindowState({ id: WIN, kind: 'mini', private: false, activeSpaceId: WIN })
-  win.mini = { tabId: TAB, targetSpaceId: WIN, targetSpaceName: 'Space', profileMismatch: false, confirming: false, url: page.url, title: '', favicon: null, loading: false, progress: 1, canGoBack: false }
-  win.miniPage = { site: 'a.com', blockedCount: page.blockedCount ?? 0, blockingEnabled: page.blockingEnabled ?? true, devMode: false }
+  win.mini = { tabId: TAB, targetSpaceId: WIN, targetSpaceName: 'Space', profileMismatch: false, confirming: false, moving: false, url: page.url, title: '', favicon: null, loading: false, progress: 1, canGoBack: false }
+  win.miniPage = { site: 'a.com', blockedCount: page.blockedCount ?? 0, blockingEnabled: page.blockingEnabled ?? true, devMode: false, ignoreCache: false, blockedPopups: [] }
   act(() => stub.push({ kind: 'snapshot', rev: 1, state: { ...defaultState(), rev: 1, windows: { [WIN]: win } } }))
 }
 

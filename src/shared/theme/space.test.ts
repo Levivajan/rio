@@ -6,7 +6,7 @@ import { SPACE_COLORS } from '../types'
 import { translucencyAlpha } from './appearance'
 import { parseSpaceTheme } from './schema'
 import {
-  GLYPH_CONTRAST, THEME_PRESETS, contrast, defaultThemeFor, editorThemeFor, effectiveRgb, glyphOnTint, hexToRgb, hslToRgb, inkFor, mixRgb, rgbToHex,
+  DEFAULT_THEME, GLYPH_CONTRAST, THEME_PRESETS, contrast, defaultThemeFor, editorThemeFor, effectiveRgb, fromEditorTheme, keepsDefaultColors, opensUntouched, recolorTheme, spacePaint, toEditorTheme, glyphOnTint, hexToRgb, hslToRgb, inkFor, mixRgb, rgbToHex,
   COLOR_SHARE, colorRgb, deepenAboveDefault, legacyColorRgb, oklabToRgb, rgbToHsl, rgbToOklab, spaceAccent, themeStops, themeToCss, type Rgb
 } from './space'
 import { swatchColor } from './picker'
@@ -192,8 +192,8 @@ describe('intensity slider (the minimum is a light pastel that keeps its color)'
   it('gives the values clu_theme_math_unittest.cc expects for a theme with no row (the C++ mirror)', () => {
     expect(legacyColorRgb({ h: 10, s: 0.5 }, 'light', 0)).toEqual([255, 239, 236])
     expect(legacyColorRgb({ h: 10, s: 0.5 }, 'light', 0.25)).toEqual([250, 230, 226])
-    expect(legacyColorRgb({ h: 10, s: 0.5 }, 'dark', 0)).toEqual([64, 59, 58])
-    expect(legacyColorRgb({ h: 10, s: 0.5 }, 'dark', 0.25)).toEqual([57, 49, 48])
+    expect(legacyColorRgb({ h: 10, s: 0.5 }, 'dark', 0)).toEqual([66, 60, 59])
+    expect(legacyColorRgb({ h: 10, s: 0.5 }, 'dark', 0.25)).toEqual([60, 49, 47])
     expect(legacyColorRgb({ h: 10, s: 0.5 }, 'light', 0.5)).toEqual(hslToRgb(10, 0.5, 0.9))
   })
 
@@ -218,6 +218,8 @@ describe('validator', () => {
   it('accepts 1 to 3 colors with values in range', () => {
     expect(parseSpaceTheme(ok)).toEqual(ok)
     expect(parseSpaceTheme(theme([[1, 0.1], [2, 0.2], [3, 0.3]], 0, 1))).not.toBeNull()
+    // An optional noise texture 0 to 3.
+    expect(parseSpaceTheme({ ...theme([[1, 0.1]]), noise: 3 })?.noise).toBe(3)
   })
 
   it.each([
@@ -234,6 +236,10 @@ describe('validator', () => {
     ['NaN', theme([[Number.NaN, 0.5]])],
     ['Infinity', theme([[10, 0.5]], Number.POSITIVE_INFINITY)],
     ['extra keys', { ...theme([[10, 0.5]]), extra: 1 }],
+    ['noise 4', { ...theme([[10, 0.5]]), noise: 4 }],
+    ['noise below 0', { ...theme([[10, 0.5]]), noise: -1 }],
+    ['fractional noise', { ...theme([[10, 0.5]]), noise: 1.5 }],
+    ['string noise', { ...theme([[10, 0.5]]), noise: '1' }],
     ['extra color keys', { colors: [{ h: 1, s: 0.5, l: 0.5 }], intensity: 0.5, grain: 0 }],
     ['strings', { colors: [{ h: '10', s: 0.5 }], intensity: 0.5, grain: 0 }],
     ['null', null],
@@ -251,7 +257,8 @@ describe('defaults and accent', () => {
         const base = defaultThemeFor(color)
         const t = editorThemeFor(color, mode)
         expect(parseSpaceTheme(t)).toEqual(t)
-        expect(t.colors.map((c) => c.h)).toEqual(base.colors.map((c) => c.h))
+        // The hues the sidebar paints: in dark the warm corner is the default's purple one.
+        expect(t.colors.map((c) => c.h)).toEqual(base.colors.map((c, i) => (mode === 'dark' && i === 1 ? DEFAULT_THEME.warmDark.h : c.h)))
         const want = themeStops(base, mode, true)
         const got = themeStops(t, mode)
         const dist = (a: Rgb, b: Rgb) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2])
@@ -268,7 +275,8 @@ describe('defaults and accent', () => {
     for (const color of SPACE_COLORS) {
       const t = defaultThemeFor(color)
       expect(parseSpaceTheme(t)).toEqual(t)
-      expect(t).toMatchObject({ intensity: 0.5, grain: 0.25 })
+      // The least grain: the dial pin at 12 o'clock, as an untouched space shows it.
+      expect(t).toMatchObject({ intensity: 0.5, grain: 0 })
       expect(t.colors).toHaveLength(2)
       const { h, s } = rgbToHsl(hexToRgb(SPACE_COLOR_HEX[color]) as Rgb)
       expect(t.colors[0]?.h).toBeCloseTo(h, 0)
@@ -279,6 +287,107 @@ describe('defaults and accent', () => {
     const [a, , b] = themeStops(defaultThemeFor('indigo'), 'light', true)
     expect(channelDelta(a, [0xda, 0xdb, 0xf1])).toBeLessThanOrEqual(3)
     expect(channelDelta(b, [0xef, 0xe4, 0xe4])).toBeLessThanOrEqual(6)
+  })
+
+  it('paints an untouched space in dark as a purple-gray, #242436 through a #292537 sidebar to #322436', () => {
+    const [a, mid, b] = themeStops(defaultThemeFor('indigo'), 'dark', true)
+    expect(channelDelta(a, [0x24, 0x24, 0x36])).toBeLessThanOrEqual(1)
+    expect(channelDelta(mid, [0x29, 0x25, 0x37])).toBeLessThanOrEqual(2)
+    expect(channelDelta(b, [0x32, 0x24, 0x36])).toBeLessThanOrEqual(1)
+    expect(rgbToHex(mid)).not.toBe('#28292f')
+    // The warm corner is purple only for the untouched look in dark: light keeps #efe4e4, a set theme keeps its color.
+    expect(themeStops(defaultThemeFor('indigo'), 'light', true)[2]).toEqual(legacyColorRgb({ h: 0, s: 0.3 }, 'light'))
+    expect(themeStops(defaultThemeFor('indigo'), 'dark')[2]).toEqual(colorRgb({ h: 0, s: 0.3 }, 'dark'))
+    expect(themeToCss(defaultThemeFor('indigo'), 'dark', true).background).toBe(`linear-gradient(120deg, ${rgbToHex(a)}, ${rgbToHex(b)})`)
+    // The editor's handles start on the hues the sidebar shows.
+    expect(editorThemeFor('indigo', 'dark').colors[1]?.h).toBe(287)
+  })
+
+  // colorRgb's dark range bottoms out near #3e3e3e, so the editor's dark handles (s 0) painted a
+  // neutral gray 25 levels lighter once any edit, even the grain dial alone, wrote them as a theme row.
+  it('An edit that moves no handle keeps the painted colors, in both modes, for every named color', () => {
+    for (const mode of ['light', 'dark'] as const) {
+      for (const color of SPACE_COLORS) {
+        const untouched = themeStops(defaultThemeFor(color), mode, true)
+        const opened = editorThemeFor(color, mode)
+        for (const edit of [{ grain: 0.2 }, { intensity: 0.7 }, {}]) {
+          const row = fromEditorTheme({ ...opened, ...edit }, color, mode, true)
+          expect(parseSpaceTheme(row)).toEqual(row)
+          expect(row.colors).toEqual(defaultThemeFor(color).colors)
+          const paint = spacePaint(row, color)
+          expect(paint.legacy).toBe(true)
+          // The default intensity paints exactly the untouched stops; another intensity moves them as the legacy slider does.
+          const stops = themeStops(paint.theme, mode, paint.legacy)
+          if (edit.intensity === undefined) expect(stops).toEqual(untouched)
+          else expect(stops).toEqual(themeStops({ ...defaultThemeFor(color), intensity: 0.7 }, mode, true))
+          expect(spaceAccent(row, color)).toBe(spaceAccent(null, color))
+          // Reopening shows the handles where they were, with the edit.
+          expect(toEditorTheme(row, color, mode)).toEqual({ ...opened, ...edit })
+          // Either mode reads it: the row holds the default's colors, not one mode's handle places.
+          const other = mode === 'dark' ? 'light' : 'dark'
+          expect(toEditorTheme(row, color, other).colors).toEqual(editorThemeFor(color, other).colors)
+        }
+      }
+    }
+    // The reported case: dark indigo stays #242436 → #2b2436 → #322436 after a grain-only edit.
+    const row = fromEditorTheme({ ...editorThemeFor('indigo', 'dark'), grain: 0.1 }, 'indigo', 'dark', true)
+    const p = spacePaint(row, 'indigo')
+    expect(themeStops(p.theme, 'dark', p.legacy).map(rgbToHex)).toEqual(themeStops(defaultThemeFor('indigo'), 'dark', true).map(rgbToHex))
+    expect(channelDelta(themeStops(p.theme, 'dark', p.legacy)[1], [0x29, 0x25, 0x37])).toBeLessThanOrEqual(2)
+  })
+
+  it('a moved handle, a swatch or another color count writes the editor\'s colors as they are', () => {
+    const opened = editorThemeFor('indigo', 'dark')
+    const moved = { ...opened, colors: [{ h: 120, s: 0.6 }, ...opened.colors.slice(1)] }
+    expect(fromEditorTheme(moved, 'indigo', 'dark', true)).toBe(moved)
+    const swatch = { ...opened, colors: [{ h: 10, s: 0.8 }] }
+    expect(fromEditorTheme(swatch, 'indigo', 'dark', true)).toBe(swatch)
+    const three = { ...opened, colors: [...opened.colors, { h: 40, s: 0.5 }] }
+    expect(fromEditorTheme(three, 'indigo', 'dark', true)).toBe(three)
+    for (const t of [moved, swatch, three]) {
+      expect(keepsDefaultColors(t, 'indigo')).toBe(false)
+      expect(spacePaint(t, 'indigo')).toEqual({ theme: t, legacy: false })
+      expect(toEditorTheme(t, 'indigo', 'dark')).toBe(t)
+    }
+    expect(spacePaint(null, 'indigo')).toEqual({ theme: defaultThemeFor('indigo'), legacy: true })
+    expect(toEditorTheme(null, 'indigo', 'dark')).toEqual(opened)
+  })
+
+  // An earlier editor wrote editorThemeFor('blue', 'light')'s colors on an intensity-only edit, and
+  // those rows paint through colorRgb with the handle accent. A later grain-only edit must not turn them legacy.
+  it('a row the wheel wrote is written as it is, even when its colors equal editorThemeFor\'s', () => {
+    const wheelRow = { ...editorThemeFor('blue', 'light'), intensity: 0.7 }
+    expect(opensUntouched(wheelRow, 'blue')).toBe(false)
+    const opened = toEditorTheme(wheelRow, 'blue', 'light')
+    expect(opened).toBe(wheelRow)
+    const edited = { ...opened, grain: 0.2 }
+    const row = fromEditorTheme(edited, 'blue', 'light', opensUntouched(wheelRow, 'blue'))
+    expect(row).toBe(edited)
+    expect(spacePaint(row, 'blue')).toEqual({ theme: row, legacy: false })
+    expect(themeStops(row, 'light')).toEqual(themeStops(wheelRow, 'light'))
+    expect(spaceAccent(row, 'blue')).toBe(spaceAccent(wheelRow, 'blue'))
+    expect(spaceAccent(row, 'blue')).not.toBe(SPACE_COLOR_HEX.blue)
+    // No row, or a row with the default's colors, opens untouched.
+    expect(opensUntouched(null, 'blue')).toBe(true)
+    expect(opensUntouched({ ...defaultThemeFor('blue'), grain: 0.4 }, 'blue')).toBe(true)
+  })
+
+  // Edit Space… changes only the named color, so a default-colors row stopped matching it and fell to
+  // colorRgb's neutral gray in dark with the old hue's accent.
+  it('a default-colors row follows a color change, keeping its intensity and grain; other rows stay', () => {
+    const row = { ...defaultThemeFor('indigo'), intensity: 0.7, grain: 0.3 }
+    const red = recolorTheme(row, 'indigo', 'red')
+    expect(red).toEqual({ ...defaultThemeFor('red'), intensity: 0.7, grain: 0.3 })
+    for (const mode of ['light', 'dark'] as const) {
+      const p = spacePaint(red, 'red')
+      expect(p.legacy).toBe(true)
+      expect(themeStops(p.theme, mode, p.legacy)).toEqual(themeStops({ ...defaultThemeFor('red'), intensity: 0.7 }, mode, true))
+    }
+    expect(spaceAccent(red, 'red')).toBe(SPACE_COLOR_HEX.red)
+    expect(recolorTheme(row, 'indigo', 'indigo')).toBe(row)
+    const moss = (THEME_PRESETS[0] as (typeof THEME_PRESETS)[number]).theme
+    expect(recolorTheme(moss, 'indigo', 'red')).toBe(moss)
+    expect(recolorTheme(null, 'indigo', 'red')).toBe(null)
   })
 
   it('keeps dark tints a muted gray of the hue, not a saturated navy', () => {

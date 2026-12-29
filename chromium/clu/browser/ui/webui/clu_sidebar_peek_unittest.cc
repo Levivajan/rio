@@ -8,6 +8,7 @@
 #include "base/test/task_environment.h"
 #include "clu/browser/ui/views/frame/clu_layout.h"
 #include "testing/gtest/include/gtest/gtest.h"
+#include "ui/gfx/geometry/point.h"
 #include "ui/gfx/geometry/point_f.h"
 #include "ui/gfx/geometry/rect.h"
 #include "ui/gfx/geometry/size.h"
@@ -53,6 +54,12 @@ class FakeWindow : public CluSidebarPeek::Delegate {
     on_peek_rects.push_back(rect);
     return pointer_on_peek;
   }
+  // The fake has one pointer: the panel's last event and the system pointer agree here.
+  bool PointerOnPanel(const gfx::Rect& rect) override {
+    ++panel_asks;
+    on_peek_rects.push_back(rect);
+    return pointer_on_peek;
+  }
   bool PrefersReducedMotion() override { return reduced_motion; }
   bool PinsPeek() override { return pinned; }
   bool WindowActive() override { return window_active; }
@@ -61,6 +68,7 @@ class FakeWindow : public CluSidebarPeek::Delegate {
   int shows = 0;
   int hides = 0;
   int pointer_asks = 0;
+  int panel_asks = 0;
   std::vector<bool> slides;
   bool can_open = true;
   bool pointer_inside = false;
@@ -191,6 +199,42 @@ TEST_F(CluSidebarPeekTest, LeavingTheHotZoneBeforeTheDwellCancelsIt) {
 }
 
 // The rule both the frame and the browser run (reachesPeekZone in src/shared/shell/peek.ts).
+// In full screen the pointer at the screen's top goes to macOS's bar window, and the floating sidebar
+// slid out to the left and back during the bar's slide. A leave across the panel's top edge, within its columns, in
+// full screen is the bar taking the pointer; out of full screen, below the top or right of the panel it is a leave.
+TEST(CluSidebarPeekBarTest, ALeaveUpIntoTheFullScreenBarIsNotALeave) {
+  const gfx::Rect panel(0, 0, 214, 800);
+  EXPECT_TRUE(LeaveIntoFullScreenBar(panel, gfx::PointF(90, -1), true));
+  EXPECT_TRUE(LeaveIntoFullScreenBar(panel, gfx::PointF(0, 0), true));
+  EXPECT_TRUE(LeaveIntoFullScreenBar(panel, gfx::PointF(213, -30), true));
+  EXPECT_FALSE(LeaveIntoFullScreenBar(panel, gfx::PointF(90, -1), false));
+  EXPECT_FALSE(LeaveIntoFullScreenBar(panel, gfx::PointF(90, 400), true));
+  EXPECT_FALSE(LeaveIntoFullScreenBar(panel, gfx::PointF(214, -1), true));
+  EXPECT_FALSE(LeaveIntoFullScreenBar(panel, gfx::PointF(-1, -1), true));
+  EXPECT_FALSE(LeaveIntoFullScreenBar(gfx::Rect(), gfx::PointF(0, -1), true));
+  EXPECT_FALSE(LeaveIntoFullScreenBar(
+      panel,
+      gfx::PointF(std::numeric_limits<float>::quiet_NaN(), -1), true));
+}
+
+// The system pointer over macOS's bar above a full-screen window (the menu bar over a window under a camera housing)
+// counts at the window's top row; out of full screen above the window is outside it.
+TEST(CluSidebarPeekBarTest, APointerOverTheFullScreenBarCountsAtTheWindowsTop) {
+  const gfx::Rect frame(100, 37, 1440, 863);
+  EXPECT_EQ(PointerInWindow(gfx::Point(190, 10), frame, true),
+            gfx::Point(90, 0));
+  EXPECT_EQ(PointerInWindow(gfx::Point(190, 10), frame, false),
+            gfx::Point(90, -27));
+  EXPECT_EQ(PointerInWindow(gfx::Point(190, 437), frame, true),
+            gfx::Point(90, 400));
+  const gfx::Rect panel(0, 0, 214, 863);
+  EXPECT_TRUE(panel.Contains(PointerInWindow(gfx::Point(190, 0), frame, true)));
+  EXPECT_FALSE(
+      panel.Contains(PointerInWindow(gfx::Point(190, 0), frame, false)));
+  EXPECT_FALSE(
+      panel.Contains(PointerInWindow(gfx::Point(400, 0), frame, true)));
+}
+
 TEST_F(CluSidebarPeekTest, ReachesPeekZoneCountsTheZoneAndAFastPointerMovingLeft) {
   const gfx::Rect zone(0, 0, kPeekZoneX + 1, 800);
   const base::TimeDelta frame = base::Milliseconds(16);
@@ -383,6 +427,15 @@ TEST_F(CluSidebarPeekTest, CluSidebarPeekRetractCountsFromThePointerLeavingNotIt
   EXPECT_EQ(window_.slides, std::vector<bool>({true}));
 }
 
+// The leave check asks the delegate's system pointer, never the panel's last event.
+TEST_F(CluSidebarPeekTest, CluSidebarPeekLeaveCheckAsksThePanelNotThePeekPointer) {
+  OpenByDwell();
+  peek_.PeekPointerAt(100);
+  const int asks = window_.panel_asks;
+  FastForward(kPeekLeaveCheck);
+  EXPECT_EQ(window_.panel_asks, asks + 1);
+}
+
 // The first reveal after Cmd+S: the peek opens under the resting pointer, which sends it nothing until it moves away.
 TEST_F(CluSidebarPeekTest, APeekOpenedUnderTheRestingPointerSeesItLeave) {
   OpenByDwell();
@@ -525,6 +578,7 @@ TEST(CluSidebarPeekSurfaceTest, AToastNeverClosesThePeek) {
 // the settle; then the usual 165 ms grace and slide-out apply.
 TEST_F(CluSidebarPeekTest, AMenuActionHoldsThePeekUntilItSettles) {
   OpenByDwell();
+  window_.pointer_on_peek = false;
   peek_.PeekPointerLeft();
   ASSERT_TRUE(peek_.grace_running_for_testing());
   peek_.HoldForAction(kPeekRevealSettle);
@@ -561,20 +615,115 @@ TEST_F(CluSidebarPeekTest, AMenuActionEndsAsAChildDoes) {
   EXPECT_FALSE(peek_.action_running_for_testing());
 }
 
-TEST_F(CluSidebarPeekTest, ANativeMenuTakesThePointerUntilItMovesAgain) {
+// The native menu takes the pointer, so when it closes the system pointer says whether the pointer is still on the
+// panel.
+TEST_F(CluSidebarPeekTest, ANativeMenuClosingAsksTheSystemPointer) {
   OpenByDwell();
   peek_.PeekPointerAt(100);
   peek_.SetChildren(1, false);
   FastForward(kPeekGuard * 2);
   EXPECT_TRUE(peek_.is_open());
-  // The row menu closes: the peek counts as left even though no leave came.
+  // The row menu closes with the pointer off the panel: the peek counts as left even though no leave came.
+  window_.pointer_on_peek = false;
   peek_.SetChildren(0, true);
   EXPECT_FALSE(peek_.hovered());
   EXPECT_TRUE(peek_.grace_running_for_testing());
   // A move over the peek before the grace ends keeps it.
+  window_.pointer_on_peek = true;
   peek_.PeekPointerAt(100);
   FastForward(kPeekGrace * 3);
   EXPECT_TRUE(peek_.is_open());
+
+  // The row menu closes with the pointer still on the panel: it stays hovered, and the leave check watches it go.
+  peek_.SetChildren(1, false);
+  peek_.SetChildren(0, true);
+  EXPECT_TRUE(peek_.hovered());
+  EXPECT_FALSE(peek_.grace_running_for_testing());
+  EXPECT_TRUE(peek_.leave_check_running_for_testing());
+  FastForward(kPeekLeaveCheck * 2);
+  EXPECT_TRUE(peek_.hovered());
+  window_.pointer_on_peek = false;
+  FastForward(kPeekLeaveCheck);
+  EXPECT_FALSE(peek_.hovered());
+  FastForward(kPeekGrace + kPeekSlideOutHold);
+  EXPECT_FALSE(peek_.is_open());
+}
+
+// Reveal Tab from a row's native menu in the open peek: the menu's closing sends the peek's widget a leave at a point
+// left of the window while the pointer rests on the panel. That leave is no leave: the reveal's hold keeps the peek
+// through the settle, and with the pointer still on the panel it stays after. Once the pointer goes, it retracts.
+TEST_F(CluSidebarPeekTest, TheLeaveAMenuSendsWhenItClosesIsNoLeave) {
+  OpenByDwell();
+  peek_.PeekPointerAt(100);
+  // The menu opens, its Reveal Tab runs (holding the peek), then the menu counts as closed.
+  peek_.SetChildren(1, false);
+  peek_.HoldForAction(kPeekRevealSettle);
+  peek_.SetChildren(0, true);
+  EXPECT_EQ(peek_.children(), 1);
+  // The menu's leave, with the system pointer on the panel.
+  window_.on_peek_rects.clear();
+  peek_.PeekPointerLeft();
+  ASSERT_EQ(window_.on_peek_rects.size(), 1u);
+  EXPECT_EQ(window_.on_peek_rects[0], gfx::Rect(0, 0, kSidebarWidth, 800));
+  EXPECT_TRUE(peek_.hovered());
+  EXPECT_FALSE(peek_.grace_running_for_testing());
+  FastForward(kPeekRevealSettle + kPeekGrace * 3);
+  EXPECT_TRUE(peek_.is_open());
+  EXPECT_FALSE(peek_.leaving());
+  EXPECT_TRUE(window_.slides.empty());
+  EXPECT_EQ(peek_.children(), 0);
+  EXPECT_TRUE(peek_.hovered());
+  // The pointer goes: the leave check sees it and the grace slides the peek out.
+  window_.pointer_on_peek = false;
+  FastForward(kPeekLeaveCheck);
+  EXPECT_FALSE(peek_.hovered());
+  FastForward(kPeekGrace);
+  EXPECT_TRUE(peek_.leaving());
+  FastForward(kPeekSlideOutHold);
+  EXPECT_FALSE(peek_.is_open());
+
+  // The same leave a moment after the menu closed with no action: still no leave.
+  window_.pointer_on_peek = true;
+  peek_.Open();
+  ASSERT_TRUE(peek_.is_open());
+  peek_.PeekPointerAt(100);
+  peek_.SetChildren(1, false);
+  peek_.SetChildren(0, true);
+  FastForward(kPeekMenuSettle - base::Milliseconds(1));
+  peek_.PeekPointerLeft();
+  EXPECT_TRUE(peek_.hovered());
+  FastForward(kPeekGrace * 3);
+  EXPECT_TRUE(peek_.is_open());
+  // Long after the menu, a leave is the pointer's word again.
+  FastForward(kPeekMenuSettle);
+  peek_.PeekPointerLeft();
+  EXPECT_FALSE(peek_.hovered());
+  EXPECT_TRUE(peek_.grace_running_for_testing());
+}
+
+// The menu's leave came while the menu still ran, before Reveal Tab held the peek: the hold keeps it through the
+// settle, then the system pointer decides. On the panel it stays; off it the grace runs.
+TEST_F(CluSidebarPeekTest, AMenuActionSettlingAsksTheSystemPointer) {
+  OpenByDwell();
+  peek_.PeekPointerAt(100);
+  peek_.SetChildren(1, false);
+  peek_.PeekPointerLeft();
+  EXPECT_FALSE(peek_.hovered());
+  peek_.HoldForAction(kPeekRevealSettle);
+  peek_.SetChildren(0, true);
+  FastForward(kPeekRevealSettle);
+  EXPECT_TRUE(peek_.hovered());
+  EXPECT_FALSE(peek_.grace_running_for_testing());
+  FastForward(kPeekGrace * 3);
+  EXPECT_TRUE(peek_.is_open());
+
+  window_.pointer_on_peek = false;
+  peek_.HoldForAction(kPeekRevealSettle);
+  FastForward(kPeekRevealSettle);
+  EXPECT_FALSE(peek_.hovered());
+  EXPECT_TRUE(peek_.grace_running_for_testing());
+  FastForward(kPeekGrace + kPeekSlideOutHold);
+  EXPECT_FALSE(peek_.is_open());
 }
 
 TEST_F(CluSidebarPeekTest, TheGuardClosesAPeekNothingReportsOn) {

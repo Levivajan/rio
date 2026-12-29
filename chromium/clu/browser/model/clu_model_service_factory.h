@@ -39,7 +39,8 @@ class CluModelServiceFactory : public ProfileKeyedServiceFactory {
   std::unique_ptr<KeyedService> BuildServiceInstanceForBrowserContext(
       content::BrowserContext* context) const override;
   // Runs after Chromium registered every profile pref, so it can change their defaults: chrome://history's "Sync
-  // history" card never shows, since Rio has no account to sync to (docs/chromium/fixes.md).
+  // history" card never shows, since Rio has no account to sync to, and a relaunch restores
+  // the last session (DefaultToContinueSession()).
   void RegisterProfilePrefs(
       user_prefs::PrefRegistrySyncable* registry) override;
 };

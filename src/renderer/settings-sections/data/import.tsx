@@ -1,15 +1,18 @@
 // Import (the app settings' Advanced tab, and General at #import-chrome): pick a Chrome profile, what to bring over
-// (bookmarks, history, saved passwords and sign-ins) and the space it lands in, then Import; or import the sidebar file from another browser (its profiles, spaces, pinned and Today tabs, favorites and
-// history); or open Chromium's own password import from a CSV file. Detection
+// (bookmarks, history, open tabs, saved passwords and sign-ins) and the space it lands in, then Import; the same for
+// any other browser's profile, for a file one exported, and for the browser that comes with macOS; or import the sidebar
+// file from another browser (its profiles, spaces, pinned and Today tabs, favorites and history); or open Chromium's own password import from a CSV file. Detection
 // runs when the section mounts and only checks what exists; progress comes from the `import` state field and the
 // result shows inline (main also toasts it).
-import { useEffect, useId, useRef, useState } from 'react'
-import { importSummary, isSidebarResult, type ImportDetect } from '../../../shared/ipc/data'
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
+import { CHROME_CHANNEL_NAMES, importSummary, isSidebarResult, type ImportBrowser, type ImportDetect, type ImportResult } from '../../../shared/ipc/data'
+import { IMPORT_BROWSER_NAMES, IMPORT_SIDEBAR_NAME, IMPORT_SYSTEM_NAME } from '../../../shared/import-names'
 import type { CluState } from '../../../shared/state'
 import { useCluState } from '../../common/useCluState'
 import { clu } from '../../common/clu'
+import { invoke } from '../../common/invoke'
 import { Button, Card, Row, Select } from '../../common/controls'
-import { progressText, SwitchChecklist, SwitchReplaceAsk, SwitchSummary, useSwitchImport } from '../../common/SwitchImport'
+import { ImportTiles, progressText, SkippedList, SwitchChecklist, SwitchReplaceAsk, SwitchSpaces, SwitchSummary, useSwitchImport } from '../../common/SwitchImport'
 
 interface SpaceOption { id: string; name: string }
 
@@ -47,9 +50,12 @@ function useImportDetect(): ImportDetect | 'failed' | null {
   const [found, setFound] = useState<ImportDetect | 'failed' | null>(null)
   useEffect(() => {
     let live = true
-    void clu().import.detect().then((r) => {
-      if (live) setFound(r.ok ? r.value : 'failed')
-    })
+    void clu()
+      .import.detect({})
+      .catch(() => null)
+      .then((r) => {
+        if (live) setFound(r?.ok ? r.value : 'failed')
+      })
     return () => {
       live = false
     }
@@ -72,6 +78,9 @@ export function ImportSection() {
   return (
     <>
       <ChromeImport found={found} />
+      <OtherImport found={found} />
+      <FileImport currentSpaceId={found.currentSpaceId} />
+      {found.system === 'none' ? null : <SystemImport access={found.system} currentSpaceId={found.currentSpaceId} />}
       <SidebarImport found={found.arc.found} previous={found.arc.previous} />
       <PasswordImport />
     </>
@@ -109,69 +118,216 @@ export function ChromeImportSection() {
   )
 }
 
-function ChromeImport({ found }: { found: ImportDetect }) {
-  const [dir, setDir] = useState<string | null>(null)
-  const [wantBookmarks, setWantBookmarks] = useState(true)
-  const [wantHistory, setWantHistory] = useState(true)
-  const [passwords, setPasswords] = useState(true)
-  const [cookies, setCookies] = useState(true)
-  const [autofill, setAutofill] = useState(true)
-  const [searchEngine, setSearchEngine] = useState(true)
-  const [spaceId, setSpaceId] = useState<string | null>(null)
-  const [running, setRunning] = useState(false)
-  const [result, setResult] = useState<{ text: string; error: boolean } | null>(null)
-  const spaces = useCluState(spaceOptions, sameSpaces)
-  const progress = useCluState((s) => progressText(s.app.import))
-  const id = useId()
-  const status = useReveal<HTMLParagraphElement>(result)
+type Profile = ImportDetect['chrome']['profiles'][number]
 
+/** Why no Chrome profile is offered, Chrome missing or Chrome there with nothing in it yet. */
+export function noChromeText(installed: ImportDetect['chrome']['installed']): string {
+  if (installed.length === 0) return 'Google Chrome isn’t installed on this Mac.'
+  const names = new Intl.ListFormat('en', { type: 'conjunction' }).format(installed.map((c) => CHROME_CHANNEL_NAMES[c]))
+  return `${names} ${installed.length > 1 ? 'are' : 'is'} installed, but no profile has bookmarks, history, passwords or other data to import yet.`
+}
+
+/** One profile the card can import, whichever browser it comes from. */
+interface SourceProfile {
+  key: string
+  label: string
+  dir: string
+  hasBookmarks: boolean
+  hasHistory: boolean
+  hasTabs: boolean
+  /** Whether its passwords can be read directly. */
+  passwords: boolean
+  /** Whether its browser keeps spaces Rio can bring; the row shows only then. */
+  spaces?: boolean
+  /** Whether it has addresses, permissions and a search engine the way Rio keeps them. */
+  siteData: boolean
+  request: { source: 'chrome'; channel: Profile['channel']; profileDir: string } | { source: 'browser'; browser: ImportBrowser; profileDir: string }
+}
+
+function ChromeImport({ found }: { found: ImportDetect }) {
   const profiles = found.chrome.profiles
   if (profiles.length === 0) {
     return (
       <Card role="group" aria-label="Google Chrome">
-        <Row label="Google Chrome" hint="Google Chrome isn’t installed on this Mac, or has no profiles to import." hintRole="status" />
+        <Row label="Google Chrome" hint={noChromeText(found.chrome.installed)} hintRole="status" />
       </Card>
     )
   }
+  // Profiles from Beta, Dev or Canary (or from more than one channel) name their app.
+  const named = profiles.some((p) => p.channel !== profiles[0]?.channel) || profiles[0]?.channel !== 'stable'
+  return (
+    <ProfileImport
+      name="Google Chrome"
+      label="Google Chrome profile"
+      hint="Bookmarks become pinned tabs in an “Imported from Google Chrome” folder. Saved passwords and sign-ins need Google Chrome’s keychain key, which macOS asks you to allow. Google Chrome’s own files are only read."
+      profiles={profiles.map((p) => ({
+        key: `${p.channel}/${p.dir}`,
+        label: named ? `${p.name} (${CHROME_CHANNEL_NAMES[p.channel]})` : p.name,
+        dir: p.dir,
+        hasBookmarks: p.hasBookmarks,
+        hasHistory: p.hasHistory,
+        hasTabs: true,
+        passwords: true,
+        siteData: true,
+        request: { source: 'chrome', channel: p.channel, profileDir: p.dir }
+      }))}
+      currentSpaceId={found.currentSpaceId}
+    />
+  )
+}
 
-  const profile = profiles.find((p) => p.dir === dir) ?? profiles[0]
-  const target = spaces.find((s) => s.id === spaceId) ?? spaces.find((s) => s.id === found.currentSpaceId) ?? spaces[0]
-  const bookmarks = wantBookmarks && !!profile?.hasBookmarks
-  const history = wantHistory && !!profile?.hasHistory
-  const dupNames = new Set(profiles.map((p) => p.name).filter((n, i, all) => all.indexOf(n) !== i))
-  const canRun = !!profile && !!target && (bookmarks || history || passwords || cookies || autofill || searchEngine) && !running
+const lastUsed = (at: number) => new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', year: 'numeric' }).format(at)
 
-  const run = async () => {
-    if (!profile || !target) return
+/** The other browsers' profiles: each says which browser it is from, its own name and when that browser was last used. */
+export function otherProfiles(sources: ImportDetect['sources']): SourceProfile[] {
+  return sources.flatMap((b) =>
+    b.profiles.map((p) => ({
+      key: `${b.browser}/${p.dir}`,
+      label: `${IMPORT_BROWSER_NAMES[b.browser]}, ${p.name}${b.lastUsedAt === null ? '' : ` (last used ${lastUsed(b.lastUsedAt)})`}`,
+      dir: p.dir,
+      hasBookmarks: p.hasBookmarks,
+      hasHistory: p.hasHistory,
+      hasTabs: p.hasTabs,
+      passwords: p.hasPasswords ?? b.passwords,
+      spaces: p.hasSpaces === true,
+      siteData: b.siteData,
+      request: { source: 'browser' as const, browser: b.browser, profileDir: p.dir }
+    }))
+  )
+}
+
+function OtherImport({ found }: { found: ImportDetect }) {
+  const profiles = otherProfiles(found.sources)
+  if (profiles.length === 0) return null
+  return (
+    <ProfileImport
+      name="Another browser"
+      label="Another browser’s profile"
+      hint="Bookmarks become pinned tabs in an “Imported bookmarks” folder. Saved passwords and sign-ins may need the other browser’s keychain key, which macOS asks you to allow. Its own files are only read."
+      profiles={profiles}
+      currentSpaceId={found.currentSpaceId}
+    />
+  )
+}
+
+/** The space an import lands in: the one picked, else the window's, else the first. */
+function useTargetSpace(currentSpaceId: string | null) {
+  const [spaceId, setSpaceId] = useState<string | null>(null)
+  const spaces = useCluState(spaceOptions, sameSpaces)
+  const target = spaces.find((s) => s.id === spaceId) ?? spaces.find((s) => s.id === currentSpaceId) ?? spaces[0]
+  return { spaces, target, setSpaceId }
+}
+
+function SpaceRow({ spaces, target, setSpaceId, disabled }: ReturnType<typeof useTargetSpace> & { disabled: boolean }) {
+  const id = useId()
+  return (
+    <Row label="Into space" htmlFor={`${id}-space`}>
+      <Select id={`${id}-space`} value={target?.id ?? ''} disabled={disabled || spaces.length === 0} onChange={(e) => setSpaceId(e.currentTarget.value)}>
+        {spaces.map((s) => (
+          <option key={s.id} value={s.id}>
+            {s.name}
+          </option>
+        ))}
+      </Select>
+    </Row>
+  )
+}
+
+type RunInput = Parameters<ReturnType<typeof clu>['import']['run']>[0]
+interface Outcome { text: string; error: boolean; skipped?: ImportResult['skippedItems'] }
+
+/** import.run for everything but the sidebar file: whether it runs, and what it brought or why it didn't start. */
+function useImportRun() {
+  const [running, setRunning] = useState(false)
+  const [result, setResult] = useState<Outcome | null>(null)
+  const run = async (input: RunInput) => {
     setRunning(true)
     setResult(null)
-    try {
-      const r = await clu().import.run({ source: 'chrome', profileDir: profile.dir, bookmarks, history, passwords, cookies, autofill, searchEngine, targetSpaceId: target.id })
-      if (r.ok && !isSidebarResult(r.value)) setResult({ text: importSummary(r.value), error: r.value.error !== null })
-      else setResult({ text: START_ERRORS[r.ok ? '' : (r.error.reason ?? '')] ?? 'Rio couldn’t start the import.', error: true })
-    } finally {
-      setRunning(false)
+    // A call that rejects (its window went away) reads as an import that didn't start.
+    const r = await clu()
+      .import.run(input)
+      .catch(() => null)
+    if (r?.ok && !isSidebarResult(r.value)) setResult({ text: importSummary(r.value), error: r.value.error !== null, skipped: r.value.skippedItems })
+    else {
+      const reason = r && !r.ok ? (r.error.reason ?? '') : ''
+      // The user closed the file panel: nothing to say.
+      if (reason !== 'cancelled') setResult({ text: START_ERRORS[reason] ?? 'Rio couldn’t start the import.', error: true })
     }
+    setRunning(false)
   }
+  return { running, result, run }
+}
+
+/** The card's last row: progress or the result, what was skipped, and its buttons. */
+function OutcomeRow({ running, result, children }: { running: boolean; result: Outcome | null; children: ReactNode }) {
+  const progress = useCluState((s) => progressText(s.app.import))
+  const status = useReveal<HTMLParagraphElement>(result)
+  return (
+    <>
+      {running ? (
+        <div className="clu-group-row">
+          <ImportTiles />
+        </div>
+      ) : null}
+      <div className="clu-group-row">
+        <p ref={status} className={result?.error ? 'clu-settings-status clu-settings-error' : 'clu-settings-status'} role="status">
+          {running ? (progress ?? 'Starting…') : (result?.text ?? '')}
+        </p>
+        {children}
+      </div>
+      {!running && result?.skipped && result.skipped.length > 0 ? (
+        <div className="clu-group-row">
+          <SkippedList items={result.skipped} />
+        </div>
+      ) : null}
+    </>
+  )
+}
+
+const WANTED = { bookmarks: true, history: true, tabs: true, spaces: true, passwords: true, cookies: true, autofill: true, searchEngine: true }
+
+function ProfileImport({ name, label, hint, profiles, currentSpaceId }: {
+  name: string
+  label: string
+  hint: string
+  profiles: SourceProfile[]
+  currentSpaceId: string | null
+}) {
+  const [picked, setPicked] = useState<string | null>(null)
+  const [want, setWant] = useState(WANTED)
+  const space = useTargetSpace(currentSpaceId)
+  const { running, result, run } = useImportRun()
+  const id = useId()
+
+  const profile = profiles.find((p) => p.key === picked) ?? profiles[0]
+  const dupNames = new Set(profiles.map((p) => p.label).filter((n, i, all) => all.indexOf(n) !== i))
+  const rows: { id: keyof typeof WANTED; label: string; can: boolean }[] = [
+    { id: 'bookmarks', label: 'Bookmarks', can: !!profile?.hasBookmarks },
+    { id: 'history', label: 'History (last 90 days)', can: !!profile?.hasHistory },
+    { id: 'tabs', label: 'Open tabs, as Today tabs', can: !!profile?.hasTabs },
+    ...(profile?.spaces ? [{ id: 'spaces' as const, label: 'Its spaces, with their pinned tabs and folders', can: true }] : []),
+    { id: 'passwords', label: 'Saved passwords', can: !!profile?.passwords },
+    { id: 'cookies', label: 'Sign-ins (cookies, site storage, permissions), so sites stay signed in', can: true },
+    { id: 'autofill', label: 'Saved addresses', can: !!profile?.siteData },
+    { id: 'searchEngine', label: 'Default search engine', can: !!profile?.siteData }
+  ]
+  const items = Object.fromEntries(rows.map((r) => [r.id, r.can && want[r.id]])) as typeof WANTED
+  const { target } = space
+  const canRun = !!profile && !!target && Object.values(items).some(Boolean) && !running
 
   return (
-    <Card role="group" aria-label="Google Chrome">
-      <Row
-        label="Google Chrome profile"
-        htmlFor={`${id}-profile`}
-        hint="Bookmarks become pinned tabs in an “Imported from Google Chrome” folder. Saved passwords and sign-ins need Google Chrome’s keychain key, which macOS asks you to allow. Google Chrome’s own files are only read."
-        hintId={`${id}-profile-hint`}
-      >
+    <Card role="group" aria-label={name}>
+      <Row label={label} htmlFor={`${id}-profile`} hint={hint} hintId={`${id}-profile-hint`}>
         <Select
           id={`${id}-profile`}
-          value={profile?.dir ?? ''}
+          value={profile?.key ?? ''}
           aria-describedby={`${id}-profile-hint`}
           disabled={running}
-          onChange={(e) => setDir(e.currentTarget.value)}
+          onChange={(e) => setPicked(e.currentTarget.value)}
         >
           {profiles.map((p) => (
-            <option key={p.dir} value={p.dir}>
-              {dupNames.has(p.name) ? `${p.name} (${p.dir})` : p.name}
+            <option key={p.key} value={p.key}>
+              {dupNames.has(p.label) ? `${p.label} (${p.dir})` : p.label}
             </option>
           ))}
         </Select>
@@ -179,60 +335,119 @@ function ChromeImport({ found }: { found: ImportDetect }) {
       <fieldset className="clu-group-row" disabled={running}>
         <legend className="clu-group-row-label">What to import</legend>
         <div className="clu-settings-checks">
-          <label className="clu-settings-check">
-            <input type="checkbox" checked={bookmarks} disabled={!profile?.hasBookmarks} onChange={(e) => setWantBookmarks(e.currentTarget.checked)} />
-            <span>Bookmarks</span>
-          </label>
-          <label className="clu-settings-check">
-            <input type="checkbox" checked={history} disabled={!profile?.hasHistory} onChange={(e) => setWantHistory(e.currentTarget.checked)} />
-            <span>History (last 90 days)</span>
-          </label>
-          <label className="clu-settings-check">
-            <input type="checkbox" checked={passwords} onChange={(e) => setPasswords(e.currentTarget.checked)} />
-            <span>Saved passwords</span>
-          </label>
-          <label className="clu-settings-check">
-            <input type="checkbox" checked={cookies} onChange={(e) => setCookies(e.currentTarget.checked)} />
-            <span>Sign-ins (cookies, site storage, permissions), so sites stay signed in</span>
-          </label>
-          <label className="clu-settings-check">
-            <input type="checkbox" checked={autofill} onChange={(e) => setAutofill(e.currentTarget.checked)} />
-            <span>Saved addresses</span>
-          </label>
-          <label className="clu-settings-check">
-            <input type="checkbox" checked={searchEngine} onChange={(e) => setSearchEngine(e.currentTarget.checked)} />
-            <span>Default search engine</span>
-          </label>
+          {rows.map((r) => (
+            <label key={r.id} className="clu-settings-check">
+              <input
+                type="checkbox"
+                checked={items[r.id]}
+                disabled={!r.can}
+                onChange={(e) => {
+                  const on = e.currentTarget.checked
+                  setWant((was) => ({ ...was, [r.id]: on }))
+                }}
+              />
+              <span>{r.label}</span>
+            </label>
+          ))}
+          {profile && !profile.passwords ? (
+            <p className="clu-switch-note">This profile’s passwords come over from a CSV file its browser exports: use Import passwords from a CSV file below.</p>
+          ) : null}
         </div>
       </fieldset>
-      <Row label="Into space" htmlFor={`${id}-space`}>
-        <Select id={`${id}-space`} value={target?.id ?? ''} disabled={running || spaces.length === 0} onChange={(e) => setSpaceId(e.currentTarget.value)}>
-          {spaces.map((s) => (
-            <option key={s.id} value={s.id}>
-              {s.name}
-            </option>
-          ))}
-        </Select>
-      </Row>
-      <div className="clu-group-row">
-        <p ref={status} className={result?.error ? 'clu-settings-status clu-settings-error' : 'clu-settings-status'} role="status">
-          {running ? (progress ?? 'Starting…') : (result?.text ?? '')}
-        </p>
-        <Button variant="primary" disabled={!canRun} onClick={() => void run()}>
+      <SpaceRow {...space} disabled={running} />
+      <OutcomeRow running={running} result={result}>
+        <Button
+          variant="primary"
+          disabled={!canRun}
+          onClick={() => {
+            if (profile && target) void run({ ...profile.request, ...items, targetSpaceId: target.id })
+          }}
+        >
           {running ? 'Importing…' : 'Import'}
         </Button>
-      </div>
+      </OutcomeRow>
+    </Card>
+  )
+}
+
+/** A bookmarks file or an export folder: the browser process asks for it in its own open panel. */
+function FileImport({ currentSpaceId }: { currentSpaceId: string | null }) {
+  const space = useTargetSpace(currentSpaceId)
+  const { running, result, run } = useImportRun()
+  const { target } = space
+  const start = (folder: boolean) => {
+    if (target) void run({ source: 'file', folder, targetSpaceId: target.id })
+  }
+  return (
+    <Card role="group" aria-label="Exported file">
+      <Row
+        label="A file another browser exported"
+        hint="A bookmarks .html file, or an export .zip or its folder. Bookmarks become pinned tabs in an “Imported bookmarks” folder; history and passwords in the export come too."
+      />
+      <SpaceRow {...space} disabled={running} />
+      <OutcomeRow running={running} result={result}>
+        <Button disabled={running || !target} onClick={() => start(true)}>
+          Choose folder…
+        </Button>
+        <Button disabled={running || !target} onClick={() => start(false)}>
+          Choose file…
+        </Button>
+      </OutcomeRow>
+    </Card>
+  )
+}
+
+/** The browser that comes with macOS, by its name: readable only with Full Disk Access, which the user gives in System Settings. */
+function SystemImport({ access, currentSpaceId }: { access: 'readable' | 'denied'; currentSpaceId: string | null }) {
+  const space = useTargetSpace(currentSpaceId)
+  const { running, result, run } = useImportRun()
+  const [failed, setFailed] = useState(false)
+  const { target } = space
+  if (access === 'denied') {
+    return (
+      <Card role="group" aria-label={IMPORT_SYSTEM_NAME}>
+        <Row
+          label={IMPORT_SYSTEM_NAME}
+          hint={
+            failed ? (
+              <span className="clu-settings-error">System Settings didn’t open. Full Disk Access is under Privacy & Security.</span>
+            ) : (
+              'macOS keeps its bookmarks and history private. Turn on Rio under Full Disk Access and reopen Rio, or export a file from it and choose the file above.'
+            )
+          }
+          hintRole={failed ? 'status' : undefined}
+        >
+          <Button onClick={() => void invoke(clu().import.openDiskAccess()).then((r) => setFailed(!r.ok))}>Open System Settings</Button>
+        </Row>
+      </Card>
+    )
+  }
+  return (
+    <Card role="group" aria-label={IMPORT_SYSTEM_NAME}>
+      <Row label={IMPORT_SYSTEM_NAME} hint="Bookmarks become pinned tabs in an “Imported bookmarks” folder; history from the last 90 days comes too. Its passwords come over from a CSV file it exports." />
+      <SpaceRow {...space} disabled={running} />
+      <OutcomeRow running={running} result={result}>
+        <Button
+          variant="primary"
+          disabled={running || !target}
+          onClick={() => {
+            if (target) void run({ source: 'system', targetSpaceId: target.id })
+          }}
+        >
+          {running ? 'Importing…' : 'Import'}
+        </Button>
+      </OutcomeRow>
     </Card>
   )
 }
 
 /**
- * The sidebar file from another browser: what comes over, one button; the files are only read, and the result says what
+ * The sidebar file from the browser that keeps one: what comes over, one button; the files are only read, and the result says what
  * isn't brought over. Passwords and sign-ins (cookies) need the other browser's keychain key, which macOS asks the user
  * to allow.
  */
-function SidebarImport({ found, previous = 0, title = 'Sidebar file from another browser' }: { found: boolean; previous?: number; title?: string }) {
-  const { items, toggle, running, progress, result, run, replacing, replace, keep } = useSwitchImport(previous)
+function SidebarImport({ found, previous = 0, title = `Sidebar file from ${IMPORT_SIDEBAR_NAME}` }: { found: boolean; previous?: number; title?: string }) {
+  const { items, toggle, running, progress, result, run, replacing, question, replace, keep, choice, noSpace, retrySecrets, wantsSecrets } = useSwitchImport(previous)
   const id = useId()
   const outcome = useReveal<HTMLDivElement>(result)
   // The question sits under the button and is scrolled to, so Cancel and Replace show without scrolling.
@@ -246,24 +461,27 @@ function SidebarImport({ found, previous = 0, title = 'Sidebar file from another
         hint={
           found
             ? 'Adds a profile for each profile in the file, with what you tick below. The other browser’s files are only read.'
-            : 'No sidebar file from another browser was found on this Mac.'
+            : `No sidebar file from ${IMPORT_SIDEBAR_NAME} was found on this Mac.`
         }
         hintRole={found ? undefined : 'status'}
       >
         {found ? (
-          <Button disabled={running || replacing !== null} onClick={() => void run()}>
+          <Button disabled={running || replacing !== null || noSpace} onClick={() => void run()}>
             {running ? 'Importing…' : 'Bring everything over'}
           </Button>
         ) : null}
       </Row>
       {found && replacing !== null ? (
         <div ref={ask} className="clu-group-row">
-          <SwitchReplaceAsk previous={replacing} replace={replace} keep={keep} />
+          <SwitchReplaceAsk previous={replacing} question={question} replace={replace} keep={keep} secrets={wantsSecrets ? () => void retrySecrets() : undefined} />
         </div>
       ) : null}
       {found ? (
         <div className="clu-group-row">
-          <SwitchChecklist items={items} toggle={toggle} disabled={running} />
+          <div>
+            <SwitchChecklist items={items} toggle={toggle} disabled={running} />
+            <SwitchSpaces choice={choice} disabled={running} />
+          </div>
         </div>
       ) : null}
       {found && running ? (
@@ -271,11 +489,12 @@ function SidebarImport({ found, previous = 0, title = 'Sidebar file from another
           <p className="clu-settings-status" role="status">
             {progress ?? 'Starting…'}
           </p>
+          <ImportTiles />
         </div>
       ) : null}
       {found && !running && result ? (
         <div ref={outcome} className="clu-group-row">
-          <SwitchSummary result={result} />
+          <SwitchSummary result={result} retry={wantsSecrets ? () => void retrySecrets() : undefined} />
         </div>
       ) : null}
     </Card>
@@ -302,11 +521,14 @@ export function ArcImport({ open: opened }: { open: boolean }) {
   useEffect(() => {
     if (!open) return
     let live = true
-    void clu().import.detect().then((r) => {
-      if (!live) return
-      setFound(r.ok && r.value.arc.found)
-      setPrevious(r.ok ? r.value.arc.previous : 0)
-    })
+    void clu()
+      .import.detect({})
+      .catch(() => null)
+      .then((r) => {
+        if (!live) return
+        setFound(r?.ok === true && r.value.arc.found)
+        setPrevious(r?.ok ? r.value.arc.previous : 0)
+      })
     return () => {
       live = false
     }
@@ -340,7 +562,7 @@ function PasswordImport() {
 
   const open = async () => {
     setState('opening')
-    const r = await clu().import.openPasswords()
+    const r = await invoke(clu().import.openPasswords())
     setState(r.ok ? 'idle' : 'failed')
   }
 

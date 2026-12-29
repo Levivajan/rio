@@ -1,5 +1,5 @@
 diff --git a/chrome/browser/ui/cocoa/main_menu_builder.mm b/chrome/browser/ui/cocoa/main_menu_builder.mm
-index 047674248727a122fb3aee712981eefd0a4c3049..05f41cdd3d23bb810475a24916c4b473c8976f05 100644
+index 5e507eb268a573f8dd8f2b68facffe2c85344e0c..902dc42fdc82ae0d309dc88889d6d4be9eeb0f40 100644
 --- a/chrome/browser/ui/cocoa/main_menu_builder.mm
 +++ b/chrome/browser/ui/cocoa/main_menu_builder.mm
 @@ -21,6 +21,7 @@
@@ -7,14 +7,14 @@ index 047674248727a122fb3aee712981eefd0a4c3049..05f41cdd3d23bb810475a24916c4b473
  #include "chrome/grit/branded_strings.h"
  #include "chrome/grit/generated_resources.h"
 +#include "clu/browser/ui/cocoa/clu_main_menu.h"
- #include "components/dom_distiller/core/dom_distiller_features.h"
  #include "components/strings/grit/components_strings.h"
+ #include "components/web_distiller/core/web_distiller_features.h"
  #include "ui/base/accelerators/platform_accelerator_cocoa.h"
 @@ -637,6 +638,11 @@
      }
    }
  
-+  // Clu: its menus and key table (docs/chromium/m5.md).
++  // Clu: its menus and key table.
 +  if (!is_pwa) {
 +    clu::ApplyMainMenu(main_menu);
 +  }

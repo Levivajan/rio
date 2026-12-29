@@ -42,9 +42,9 @@ for (const mode of ['light', 'dark'] as const) {
   test(`app settings (${mode}): every tab, shot at the window's size`, async ({ ui }) => {
     const page = await openWindow(ui, mode)
     for (const id of TABS) {
-      await page.getByRole('tab', { name: { general: 'General', profiles: 'Profiles', ai: 'AI features', links: 'Links', shortcuts: 'Shortcuts', icon: 'Icon', advanced: 'Advanced' }[id] }).click()
+      await page.getByRole('tab', { name: { general: 'General', profiles: 'Profiles', ai: 'New features (beta)', links: 'Links', shortcuts: 'Shortcuts', icon: 'Icon', advanced: 'Advanced' }[id] }).click()
       await expect(page.locator('main.clu-sw-body')).toHaveAttribute('data-pane', id)
-      await expect.poll(() => page.title()).toBe({ general: 'General', profiles: 'Profiles', ai: 'AI features', links: 'Links', shortcuts: 'Shortcuts', icon: 'Icon', advanced: 'Advanced' }[id])
+      await expect.poll(() => page.title()).toBe({ general: 'General', profiles: 'Profiles', ai: 'New features (beta)', links: 'Links', shortcuts: 'Shortcuts', icon: 'Icon', advanced: 'Advanced' }[id])
       await page.mouse.move(0, WINDOW_SIZE.height - 1)
       await shot(page, `${id}-${mode}`)
     }
@@ -121,7 +121,73 @@ test('app settings: a switch flips its global key, and the pop-up and push butto
   for (const l of look) expect(l).toEqual({ h: 24, border: '0px', shadow: 'none', radius: '6px' })
 })
 
-test('app settings: General and Icon fit the window without scrolling, and the icon radios are the design’s discs', async ({ ui }) => {
+for (const mode of ['light', 'dark'] as const) {
+  test(`app settings (${mode}): New features (beta) lists the 7 shipped Beta switches off, no held row, and one flips its key`, async ({ ui }) => {
+    const page = await openWindow(ui, mode, 'ai')
+    const beta = page.getByRole('list', { name: 'Beta' })
+    await expect(page.getByRole('heading', { name: 'Beta' })).toBeVisible()
+    await expect(beta.getByRole('switch')).toHaveCount(7)
+    await expect(beta.locator('[role=switch][aria-checked=false]')).toHaveCount(7)
+    await expect(beta.getByRole('switch', { name: 'Ask this page' })).toHaveCount(0)
+    await page.getByRole('heading', { name: 'Beta' }).scrollIntoViewIfNeeded()
+    await shot(page, `ai-beta-top-${mode}`)
+    await beta.getByRole('switch', { name: 'Search the Library' }).scrollIntoViewIfNeeded()
+    await shot(page, `ai-beta-bottom-${mode}`)
+    const reader = beta.getByRole('switch', { name: 'Reader in Peek' })
+    await reader.click()
+    await expect(reader).toHaveAttribute('aria-checked', 'true')
+    expect(await page.evaluate(async () => ((await window.clu.state.get()) as { ok: true; value: { settings: { global: Record<string, unknown> } } }).value.settings.global['beta.peekReader'])).toBe(true)
+  })
+
+  test(`app settings (${mode}): the AI tab opens with the master card and its sizes`, async ({ ui }) => {
+    const page = await openWindow(ui, mode, 'ai')
+    const m = await page.evaluate(() => {
+      const box = (sel: string) => document.querySelector(sel)?.getBoundingClientRect()
+      const css = (sel: string) => getComputedStyle(document.querySelector(sel) as Element)
+      const rows = [...document.querySelectorAll('.clu-sw-ai-master .clu-group-row')].map((r) => r.getBoundingClientRect().height)
+      return {
+        rows,
+        card: box('.clu-sw-ai-master')?.left,
+        gap: (box('.clu-sw-features')?.top ?? 0) - (box('.clu-sw-ai-master')?.bottom ?? 0),
+        tile: { w: box('.clu-sw-ai-tile')?.width, h: box('.clu-sw-ai-tile')?.height, bg: css('.clu-sw-ai-tile').backgroundColor, x: box('.clu-sw-ai-tile')?.left },
+        button: { h: box('.clu-sw-ai-master-btn')?.height, right: box('.clu-sw-ai-master-btn')?.right, weight: css('.clu-sw-ai-master-btn').fontWeight, radius: css('.clu-sw-ai-master-btn').borderTopLeftRadius }
+      }
+    })
+    expect(m.rows).toEqual([45, 38])
+    expect(m.card).toBe(64.5)
+    expect(m.gap).toBe(25)
+    expect(m.tile).toMatchObject({ w: 24, h: 24, bg: mode === 'dark' ? 'rgb(73, 79, 246)' : 'rgb(251, 251, 251)' })
+    expect(Math.abs((m.tile.x ?? 0) - 74)).toBeLessThanOrEqual(0.5)
+    expect(m.button).toMatchObject({ h: 27.5, weight: '500', radius: '5px' })
+    expect(Math.abs((m.button.right ?? 0) - 609.5)).toBeLessThanOrEqual(1)
+    await shot(page, `ai-master-${mode}`)
+    await page.getByRole('button', { name: 'Turn Off All' }).click()
+    await expect(page.getByRole('switch', { name: 'Tidy Tabs' })).toHaveAttribute('aria-checked', 'false')
+    await expect(page.getByRole('switch', { name: 'Ask in the Command Bar' })).toHaveAttribute('aria-checked', 'false')
+    await expect(page.getByRole('switch', { name: 'Automatically enable future features' })).toHaveAttribute('aria-checked', 'true')
+    await page.getByRole('button', { name: 'Enable All' }).click()
+    await expect(page.getByRole('switch', { name: 'Tidy Tabs' })).toHaveAttribute('aria-checked', 'true')
+    await expect(page.getByRole('button', { name: 'Turn Off All' })).toBeVisible()
+  })
+}
+
+for (const mode of ['light', 'dark'] as const) {
+  test(`app settings (${mode}): the Profiles intro ends in the underlined Learn more.`, async ({ ui }) => {
+    const page = await openWindow(ui, mode, 'profiles')
+    const link = page.getByRole('link', { name: 'Learn more.' })
+    await expect(link).toHaveAttribute('href', 'https://riobrowser.app/blog/spaces-and-profiles')
+    const look = await link.evaluate((el) => {
+      const c = getComputedStyle(el)
+      return { color: c.color, line: c.textDecorationLine, thickness: c.textDecorationThickness, inIntro: !!el.closest('.clu-sw-intro') }
+    })
+    expect(look).toEqual({ color: mode === 'dark' ? 'rgb(82, 137, 217)' : 'rgb(73, 124, 216)', line: 'underline', thickness: '1px', inIntro: true })
+    await shot(page, `profiles-learn-more-${mode}`)
+    await link.click()
+    await expect(page).toHaveURL(/\/settings\/#profiles$/)
+  })
+}
+
+test('app settings: General and Icon fit the window without scrolling, and the icon radios are discs', async ({ ui }) => {
   const page = await openWindow(ui, 'dark', 'general')
   const fits = () => page.evaluate(() => { const b = document.querySelector('main.clu-sw-body') as HTMLElement; return b.scrollHeight <= b.clientHeight })
   expect(await fits()).toBe(true)
@@ -175,7 +241,55 @@ for (const mode of ['light', 'dark'] as const) {
   })
 }
 
-test('shortcuts: the keycap field and the list are the design’s sizes', async ({ ui }) => {
+for (const mode of ['light', 'dark'] as const) {
+  test(`shortcuts (${mode}): the basics strip over the list opens the essential shortcuts`, async ({ ui }) => {
+    const page = await openWindow(ui, mode, 'shortcuts')
+    const strip = page.locator('.clu-sw-sc-basics')
+    await expect(strip).toContainText('Start with the basics')
+    const m = await page.evaluate(() => {
+      const box = (s: string) => document.querySelector(s)?.getBoundingClientRect()
+      return { strip: box('.clu-sw-sc-basics'), list: box('.clu-sw-sc-list'), button: box('.clu-sw-sc-basics .clu-btn') }
+    })
+    // The strip is 36 tall, centered on the window, 30 above the list card; its button 24 tall.
+    expect(m.strip?.height).toBe(36)
+    expect(Math.abs((m.strip?.x ?? 0) + (m.strip?.width ?? 0) / 2 - WINDOW_SIZE.width / 2)).toBeLessThanOrEqual(1)
+    expect(Math.round((m.list?.top ?? 0) - (m.strip?.bottom ?? 0))).toBe(30)
+    expect(m.button?.height).toBe(24)
+    await shot(page, `shortcuts-basics-${mode}`)
+    await page.getByRole('button', { name: 'Learn the Essential Shortcuts' }).click()
+    const dialog = page.getByRole('dialog', { name: 'Essential Shortcuts' })
+    await expect(dialog.getByRole('listitem').first()).toContainText('New Tab')
+    await expect(dialog.getByRole('listitem').first()).toContainText('⌘T')
+    await shot(page, `shortcuts-essentials-${mode}`)
+    await dialog.getByRole('button', { name: 'Done' }).click()
+    await expect(dialog).toBeHidden()
+  })
+}
+
+for (const mode of ['light', 'dark'] as const) {
+  test(`shortcuts (${mode}): the … beside Reset All picks whether websites or Rio get a key first`, async ({ ui }) => {
+    const page = await openWindow(ui, mode, 'shortcuts')
+    const more = page.getByRole('button', { name: 'More' })
+    const reset = page.getByRole('button', { name: 'Reset All Shortcuts' })
+    const [m, r] = [await more.boundingBox(), await reset.boundingBox()]
+    // A 24 pt round button 4 right of Reset All, on its line.
+    expect(m).toMatchObject({ width: 24, height: 24 })
+    expect(Math.round((m?.y ?? 0) + 12 - ((r?.y ?? 0) + (r?.height ?? 0) / 2))).toBe(0)
+    expect((m?.x ?? 0) - ((r?.x ?? 0) + (r?.width ?? 0))).toBe(4)
+    await more.click()
+    await expect(page.getByRole('menuitemradio', { name: 'Websites Take Priority' })).toHaveAttribute('aria-checked', 'true')
+    await shot(page, `shortcuts-priority-${mode}`)
+    await page.getByRole('menuitemradio', { name: 'Rio Takes Priority' }).click()
+    await expect(page.getByRole('menu')).toBeHidden()
+    await expect.poll(() => page.evaluate(() => (window as unknown as { cluFakeHost: { state: () => { settings: { global: Record<string, unknown> } } } }).cluFakeHost.state().settings.global['shortcuts.priority'])).toBe('browser')
+    await more.click()
+    await expect(page.getByRole('menuitemradio', { name: 'Rio Takes Priority' })).toHaveAttribute('aria-checked', 'true')
+    await page.keyboard.press('Escape')
+    await expect(page.getByRole('menu')).toBeHidden()
+  })
+}
+
+test('shortcuts: the keycap field and the list are the design sizes', async ({ ui }) => {
   const page = await openWindow(ui, 'dark', 'shortcuts')
   const m = await page.evaluate(() => {
     const box = (s: string) => document.querySelector(s)?.getBoundingClientRect()

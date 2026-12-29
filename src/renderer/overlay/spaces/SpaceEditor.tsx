@@ -1,4 +1,4 @@
-// Space editor surface (docs/plan/03-spaces.md "Create and edit sheet"): name, icon grid (Emoji with a paste
+// Space editor surface: name, icon grid (Emoji with a paste
 // field, or Symbols with a search field), 12 color swatches, profile dropdown with an inline New profile… field,
 // Theme… and the profile manager. A new space (no spaceId) gets the Create a Space panel over the sidebar instead
 // (CreateSpacePanel.tsx).
@@ -15,6 +15,7 @@ import { initialDraft, NEW_PROFILE, saveDraft, type Draft } from './editorModel'
 import { ProfileManager } from './ProfileManager'
 import { CreateSpacePanel } from './CreateSpacePanel'
 import { IconPicker } from './IconPicker'
+import { SpacePrivacyRows } from './SpacePrivacy'
 import './editor.css'
 import { clu } from '../../common/clu'
 import { Button, Input, Select } from '../../common/controls'
@@ -152,6 +153,7 @@ function SpaceForm({ spaceId, draft, setDraft, onClose, onManageProfiles }: { sp
             />
           ) : null}
         </div>
+        {space ? <SpacePrivacyRows spaceId={space.id} /> : null}
         {error ? (
           <p className="clu-editor-error" role="alert">
             {error}

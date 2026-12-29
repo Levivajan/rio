@@ -34,7 +34,7 @@ index 94d977bdfcc44454f27542ac3cd8d7f72055d7da..879f81338f5b40b4e9b70ede004e6c39
 -    }
 -  }
 +  // Clu: no "Google API keys are missing" infobar. The only key Clu takes is
-+  // the Safe Browsing key from ~/.clu/keys.gn (docs/chromium/m9.md).
++  // the Safe Browsing key from ~/.clu/keys.gn.
  
    if (ObsoleteSystem::IsObsoleteNowOrSoon()) {
      PrefService* local_state = g_browser_process->local_state();

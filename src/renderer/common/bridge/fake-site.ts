@@ -1,10 +1,13 @@
-// FakeBridge handlers and seed for M7 (docs/chromium/m7.md): the action row and extensions menu, Site controls,
-// the blocker's switch and zap mode, answered as CluWindowSite and the M7 handlers do, enough for the harness and its
+// FakeBridge handlers and seed for site features: the action row and extensions menu, Site controls,
+// the blocker's switch and zap mode, answered as CluWindowSite and its handlers do, enough for the harness and its
 // screenshots. The seed is opt-in (`?extensions=1` in the harness), so other specs keep the plain sidebar.
 import { KNOWN_PERMISSIONS, type PermissionRow } from '../../../shared/capabilities'
+import type { CaptureLook, CapturePreview } from '../../../shared/captureFrame'
+import { filterListsOf, type FilterListStatus } from '../../../shared/filterLists'
 import type { CluState, OverlaySurfaceState } from '../../../shared/state'
-import type { ActionButton } from '../../../shared/state/extensions'
+import { blockedPopupsOf, type ActionButton } from '../../../shared/state/extensions'
 import type { SiteTweakRow } from '../../../shared/tweaks'
+import type { WatchedPage, WatchEvery } from '../../../shared/watches'
 import type { Rect } from '../../../shared/types'
 import { FAKE } from './fake-seed'
 
@@ -48,6 +51,7 @@ export interface SiteHost {
   state(): CluState
   set(path: string[], value: unknown): void
   openSurface(windowId: string, spec: Omit<OverlaySurfaceState, 'instanceId' | 'slot' | 'openedFrom' | 'layer'>): string
+  closeSurface(windowId: string, instanceId: string): void
   /** Lays every window out again (the Developer Mode strip's band follows the front page). */
   relayoutAll(): void
 }
@@ -71,7 +75,7 @@ function webOrigin(url: string): string | null {
   }
 }
 
-// Site permissions as CluPermissionHandler answers them over Chromium's site settings (docs/chromium/fixes.md), kept in
+// Site permissions as CluPermissionHandler answers them over Chromium's site settings, kept in
 // memory: two sites that are no seeded tab already have decisions, so Rio's settings list something.
 function permissionStore() {
   const rows: PermissionRow[] = [
@@ -129,7 +133,29 @@ function tweakStore() {
   }
 }
 
+/** Pages with Notify Me of Changes on, as the browser lists them. */
+function watchStore() {
+  let rows: WatchedPage[] = [
+    { url: 'https://news.example.com/', title: 'Example News', container: '', containerName: '', lookFor: '', every: 60, checkedAt: 1_762_560_000_000 },
+    { url: 'https://shop.example.org/lamp', title: 'Desk lamp', container: 'c1', containerName: 'Shopping', lookFor: 'in stock', every: 360, checkedAt: null }
+  ]
+  const same = (r: WatchedPage, p: { url: string; container: string }) => r.url === p.url && r.container === p.container
+  return {
+    'watches.list': () => rows,
+    'watches.update': (p: { url: string; container: string; lookFor: string; every: WatchEvery }) => {
+      rows = rows.map((r) => (same(r, p) ? { ...r, lookFor: p.lookFor, every: p.every } : r))
+      return null
+    },
+    'watches.remove': (p: { url: string; container: string }) => {
+      rows = rows.filter((r) => !same(r, p))
+      return null
+    }
+  }
+}
+
 export function siteHandlers(host: SiteHost) {
+  // The page a row's blocked pop-ups are about: an open Peek's, else the row's.
+  const popupsPath = (windowId: string, tabId: string) => (host.state().windows[windowId]?.peek ? ['windows', windowId, 'peek', 'blockedPopups'] : ['tabs', tabId, 'blockedPopups'])
   const actions = (windowId: string) => host.state().windows[windowId]?.actionRow?.actions ?? []
   const setActions = (windowId: string, next: ActionButton[]) => {
     const row = host.state().windows[windowId]?.actionRow
@@ -138,6 +164,15 @@ export function siteHandlers(host: SiteHost) {
   return {
     ...permissionStore(),
     ...tweakStore(),
+    ...watchStore(),
+    // The harness draws no page: a flat picture stands for the capture.
+    'capture.preview': (p: CaptureLook): CapturePreview => ({ image: ICONS[p.background === 'site' ? 'notes' : 'vault'], wallpaper: true }),
+    'capture.copy': (_: CaptureLook, { windowId }: Ctx) => {
+      const open = host.state().windows[windowId]?.overlay.surfaces.find((s) => s.surface === 'capture-frame')
+      if (!open) return { __fakeError: { code: 'not-found' } }
+      host.closeSurface(windowId, open.instanceId)
+      return null
+    },
     'siteControls.open': (p: { anchor: Rect }, { windowId }: Ctx) => {
       host.openSurface(windowId, popover('site-controls', p.anchor))
     },
@@ -153,8 +188,32 @@ export function siteHandlers(host: SiteHost) {
       host.relayoutAll()
       return null
     },
+    'siteControls.openPopups': (p: { tabId: string; anchor: Rect }, { windowId }: Ctx) => {
+      if (!host.state().tabs[p.tabId]) return { __fakeError: { code: 'not-found' } }
+      host.openSurface(windowId, { ...popover('blocked-popups', p.anchor), props: { tabId: p.tabId } })
+    },
+    'siteControls.showPopups': (p: { tabId: string; popupId?: number }, { windowId }: Ctx) => {
+      const popups = blockedPopupsOf(host.state(), windowId, p.tabId)
+      if (!popups.some((b) => p.popupId === undefined || b.id === p.popupId)) return { __fakeError: { code: 'not-found' } }
+      host.set(popupsPath(windowId, p.tabId), p.popupId === undefined ? [] : popups.filter((b) => b.id !== p.popupId))
+      return null
+    },
+    'siteControls.allowPopups': (p: { tabId: string }, { windowId }: Ctx) => {
+      if (!host.state().tabs[p.tabId]) return { __fakeError: { code: 'not-found' } }
+      host.set(popupsPath(windowId, p.tabId), [])
+      return null
+    },
+    'siteControls.setIgnoreCache': (p: { tabId: string; on: boolean }) => {
+      const tab = host.state().tabs[p.tabId]
+      if (!tab) return { __fakeError: { code: 'not-found' } }
+      if (!tab.site) return { __fakeError: { code: 'rejected', reason: 'no-site' } }
+      for (const t of Object.values(host.state().tabs)) if (t.site === tab.site) host.set(['tabs', t.id, 'ignoreCache'], p.on)
+      return null
+    },
     'siteControls.devTool': () => null,
     'siteControls.captureText': () => null,
+    // The certificate viewer is Chromium's own dialog; the harness records the call.
+    'siteControls.showCertificate': () => null,
     'extensions.openMenu': (p: { anchor: Rect }, { windowId }: Ctx) => {
       host.openSurface(windowId, popover('extensions-menu', p.anchor))
     },
@@ -167,6 +226,9 @@ export function siteHandlers(host: SiteHost) {
     },
     // The harness has no Web Store: every Reinstall lands.
     'extensions.installFromStore': () => null,
+    // Chromium's own menu is native; the harness records the call.
+    'extensions.openActionMenu': (p: { id: string }, { windowId }: Ctx) =>
+      actions(windowId).some((a) => a.id === p.id) ? null : { __fakeError: { code: 'not-found' } },
     'extensions.runAction': (p: { id: string }, { windowId }: Ctx) =>
       actions(windowId).some((a) => a.id === p.id) ? null : { __fakeError: { code: 'not-found' } },
     'blocking.setSiteEnabled': (p: { tabId: string; enabled: boolean }) => {
@@ -177,6 +239,12 @@ export function siteHandlers(host: SiteHost) {
       host.set(['tabs', p.tabId, 'blockedCount'], p.enabled ? 12 : 0)
       return null
     },
+    // Every added list has been read, except one whose address says it is missing.
+    'blocking.listStatus': (): FilterListStatus[] =>
+      filterListsOf(host.state().settings.global['blocking.lists']).map((l) =>
+        l.url.includes('missing') ? { url: l.url, state: 'failed', filters: 0, updatedAt: null } : { url: l.url, state: 'ok', filters: l.on ? 4_212 : 0, updatedAt: 1_762_560_000_000 }
+      ),
+    'blocking.updateLists': () => null,
     'tweaks.get': () => null,
     // The panel's switch: a site without a tweak gets an empty one, on.
     'tweaks.setEnabled': (p: { tabId: string; enabled: boolean }) => {

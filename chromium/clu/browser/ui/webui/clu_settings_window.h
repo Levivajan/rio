@@ -46,7 +46,8 @@ class CluSettingsWindow : public views::WidgetDelegate,
   static constexpr int kHeight = 650;
 
   // Opens the window for `browser` (a Rio window) at `tab` (one of the window's tabs, or empty for the one it shows),
-  // or brings the open one to the front there. False when `browser` is not a Rio window.
+  // or brings the open one to the front there; one another Rio window opened moves to `browser` and its profile. False
+  // when `browser` is not a Rio window.
   static bool Show(BrowserWindowInterface* browser, std::string_view tab);
   // The open window, or null.
   static CluSettingsWindow* Get();
@@ -96,6 +97,8 @@ class CluSettingsWindow : public views::WidgetDelegate,
 
   void Bind(BrowserWindowInterface* browser);
   void OnBrowserClosed(BrowserWindowInterface* browser);
+  // Binds the page to `next`, in that window's profile, at `tab` (empty: the tab it shows).
+  void MoveTo(BrowserWindowInterface* next, std::string_view tab);
   // Loads the page at `tab` in the web view's contents (made for the view's profile when it has none).
   void OpenPage(std::string_view tab);
   void Navigate(std::string_view tab);

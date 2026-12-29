@@ -1,4 +1,4 @@
-// Layout math (PLAN 3.7, docs/plan/01-shell.md F2). Pure: main and the UI compute the same rects.
+// Layout math. Pure: main and the UI compute the same rects.
 import { LOOK } from '../look/tokens'
 import type { Layout } from '../types'
 import { PEEK_ZONE_X } from './peek'
@@ -6,7 +6,7 @@ import { PEEK_ZONE_X } from './peek'
 export const SIDEBAR_WIDTH = 214
 export const SIDEBAR_MIN = 164
 export const SIDEBAR_MAX = 500
-/** The page card's inset and radius (M11, src/shared/look/tokens.ts). */
+/** The page card's inset and radius (src/shared/look/tokens.ts). */
 export const CARD_INSET = LOOK.card.inset
 export const CARD_RADIUS = LOOK.card.radius
 export const FOCUS_GUTTER = 4
@@ -23,8 +23,12 @@ const MIN_PAGE_ROOM = 360
  *  sidebar already is. */
 export const LIBRARY_WIDTH = LOOK.library.width
 
-/** `devStrip`: the window's front page is in Developer Mode, whose strip takes the toolbar's band. */
-export interface ChromeState { sidebarWidth: number; sidebarHidden: boolean; focusMode: boolean; fullscreen: boolean; libraryOpen?: boolean; libraryWidth?: number; toolbar?: boolean; devStrip?: boolean }
+/** `devStrip`: the window's front page is in Developer Mode, whose strip takes the toolbar's band. `titlebarReveal`:
+ *  how far the top row moves down while macOS's full-screen bar shows, the menu bar's height (shell.titlebarReveal), 0
+ *  otherwise. `titlebarCover`: the menu bar plus the window buttons' row, measured by the browser
+ *  (shell.titlebarCover). `sidebarPeeking`: the hidden sidebar shows as the floating sidebar, whose row holds
+ *  the window buttons on the revealed bar (shell.sidebar.peeking). */
+export interface ChromeState { sidebarWidth: number; sidebarHidden: boolean; focusMode: boolean; fullscreen: boolean; libraryOpen?: boolean; libraryWidth?: number; toolbar?: boolean; devStrip?: boolean; titlebarReveal?: number; titlebarCover?: number; sidebarPeeking?: boolean }
 export const DEFAULT_CHROME: ChromeState = { sidebarWidth: SIDEBAR_WIDTH, sidebarHidden: false, focusMode: false, fullscreen: false, toolbar: false }
 
 /** sidebarRect keeps the sidebar's size while it is hidden: the slide and the hover peek draw it at that width. */
@@ -62,10 +66,14 @@ export function computeLayout(contentSize: { width: number; height: number }, ch
   const fullHeight = (w: number) => ({ x: 0, y: 0, width: w, height })
   const base = { contentSize: { width, height }, effectiveWidth, trafficSpacer: TRAFFIC_SPACER }
 
+  // With no sidebar row to hold the window buttons on macOS's revealed full-screen bar (sidebar hidden or
+  // focus mode), the card moves down by exactly what the bar covers, the menu bar and the buttons' row, at each step of
+  // the slide.
+  const revealTop = Math.min(200, size(chrome.titlebarCover ?? 0))
   if (chrome.focusMode) {
     return {
       ...base,
-      pageRect: { x: FOCUS_GUTTER, y: 0, width: Math.max(0, width - FOCUS_GUTTER), height },
+      pageRect: { x: FOCUS_GUTTER, y: revealTop, width: Math.max(0, width - FOCUS_GUTTER), height: Math.max(0, height - revealTop) },
       sidebarRect: fullHeight(effectiveWidth),
       hotZone: fullHeight(Math.min(FOCUS_GUTTER, width)),
       radius: 0,
@@ -74,11 +82,15 @@ export function computeLayout(contentSize: { width: number; height: number }, ch
   }
   // Toolbar mode and the Developer Mode strip move the card down under the band (focus mode has neither).
   const top = CARD_INSET + (chrome.toolbar || chrome.devStrip ? TOOLBAR_H : 0)
-  const inner = { y: top, height: Math.max(0, height - top - CARD_INSET) }
   if (chrome.sidebarHidden) {
+    // Toolbar mode's band and the Developer Mode strip sit under the bar, so the card moves down by the band too. The
+    // floating sidebar's row holds the window buttons, so under it the card moves by the row shift alone.
+    const hiddenTop = chrome.sidebarPeeking
+      ? top + Math.min(200, size(chrome.titlebarReveal ?? 0))
+      : Math.max(top, revealTop + (chrome.toolbar || chrome.devStrip ? TOOLBAR_H : 0))
     return {
       ...base,
-      pageRect: { x: CARD_INSET, ...inner, width: Math.max(0, width - CARD_INSET * 2) },
+      pageRect: { x: CARD_INSET, y: hiddenTop, height: Math.max(0, height - hiddenTop - CARD_INSET), width: Math.max(0, width - CARD_INSET * 2) },
       sidebarRect: fullHeight(effectiveWidth),
       // x 0 to PEEK_ZONE_X, the edge included (the C++ twin's rect is right-exclusive).
       hotZone: fullHeight(Math.min(PEEK_ZONE_X + 1, width)),
@@ -86,13 +98,24 @@ export function computeLayout(contentSize: { width: number; height: number }, ch
       trafficLights: false
     }
   }
-  // The sidebar's own right padding supplies the gap on the card's left.
+  // The sidebar's own right padding supplies the gap on the card's left. Its column moves down by the bar's row shift
+  // (the menu bar's height), and the card, with toolbar mode's band or the Developer Mode strip over it, moves down by
+  // the same shift, so the menu bar covers none of it.
+  const dockedTop = top + Math.min(200, size(chrome.titlebarReveal ?? 0))
   return {
     ...base,
-    pageRect: { x: effectiveWidth, ...inner, width: Math.max(0, width - effectiveWidth - CARD_INSET) },
+    pageRect: { x: effectiveWidth, y: dockedTop, height: Math.max(0, height - dockedTop - CARD_INSET), width: Math.max(0, width - effectiveWidth - CARD_INSET) },
     sidebarRect: fullHeight(effectiveWidth),
     hotZone: null,
     radius: CARD_RADIUS,
     trafficLights: true
   }
+}
+
+/** Toolbar mode's band and the Developer Mode strip: the card inset plus TOOLBAR_H right above the page card, so the
+ *  band follows the card down under the revealed full-screen bar's row. Never above the window's top. */
+export function toolbarBand(pageRect: { y: number }): { top: number; height: number } {
+  const y = size(pageRect.y)
+  const height = Math.min(y, CARD_INSET + TOOLBAR_H)
+  return { top: y - height, height }
 }

@@ -1,4 +1,4 @@
-// "Clu quit unexpectedly" notice (docs/plan/09-platform.md F14): a passive card after an unclean exit,
+// "Clu quit unexpectedly" notice: a passive card after an unclean exit,
 // with Show logs and Dismiss. Its own surface because the sentence and button need more room than a toast row.
 import { RESTORED_NOTICE } from '../../../shared/platform/crash'
 import { closeInstance, type SurfaceProps } from '../core/types'

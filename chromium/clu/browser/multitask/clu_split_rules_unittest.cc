@@ -276,6 +276,26 @@ TEST(CluSplitRulesTest, PanesAreFoundByIndexAndStepWithWrap) {
   EXPECT_FALSE(StepPane(panes, kA, 2));
 }
 
+TEST(CluSplitRulesTest, PaneOnSideFollowsTheDirectionAndDoesNotWrap) {
+  const std::vector<std::string> panes = {kA, kB, kC};
+  EXPECT_EQ(PaneOnSide(panes, SplitDir::kRow, kA, SplitEdge::kRight), kB);
+  EXPECT_EQ(PaneOnSide(panes, SplitDir::kRow, kC, SplitEdge::kLeft), kB);
+  EXPECT_FALSE(PaneOnSide(panes, SplitDir::kRow, kA, SplitEdge::kLeft));
+  EXPECT_FALSE(PaneOnSide(panes, SplitDir::kRow, kC, SplitEdge::kRight));
+  EXPECT_FALSE(PaneOnSide(panes, SplitDir::kRow, kB, SplitEdge::kTop));
+  EXPECT_EQ(PaneOnSide(panes, SplitDir::kCol, kB, SplitEdge::kTop), kA);
+  EXPECT_EQ(PaneOnSide(panes, SplitDir::kCol, kB, SplitEdge::kBottom), kC);
+  EXPECT_FALSE(PaneOnSide(panes, SplitDir::kCol, kB, SplitEdge::kLeft));
+  EXPECT_FALSE(PaneOnSide(panes, SplitDir::kRow, "gone", SplitEdge::kLeft));
+}
+
+TEST(CluSplitRulesTest, ASplitTakesPanesOnTheSidesItLinesUpOn) {
+  EXPECT_TRUE(SplitTakesSide(SplitDir::kRow, SplitEdge::kRight));
+  EXPECT_FALSE(SplitTakesSide(SplitDir::kRow, SplitEdge::kBottom));
+  EXPECT_TRUE(SplitTakesSide(SplitDir::kCol, SplitEdge::kBottom));
+  EXPECT_FALSE(SplitTakesSide(SplitDir::kCol, SplitEdge::kRight));
+}
+
 // View ▸ Expand Current Split gives the focused pane all the room the
 // others' minimum leaves.
 TEST(CluSplitRulesTest, ExpandedSharesKeepTheOtherPanesAtTheirMinimum) {
@@ -298,6 +318,33 @@ TEST(CluSplitRulesTest, ExpandedSharesKeepTheOtherPanesAtTheirMinimum) {
   EXPECT_TRUE(ExpandedShares(2, 2, 1000, kMinPaneWidth).empty());
   EXPECT_TRUE(ExpandedShares(1, 0, 1000, kMinPaneWidth).empty());
   EXPECT_TRUE(ExpandedShares(2, 0, 0, kMinPaneWidth).empty());
+}
+
+TEST(CluSplitRulesTest, SplitAddChecks) {
+  // A private or Mini window has no rows; a window with no row shown has no
+  // page to split: both refuse, so the strip's split menu dims every item.
+  EXPECT_EQ(CheckSplitAdd(false, true, 0), SplitAddCheck::kRefused);
+  EXPECT_EQ(CheckSplitAdd(true, false, 0), SplitAddCheck::kRefused);
+  EXPECT_EQ(CheckSplitAdd(false, false, kMaxSplitPanes),
+            SplitAddCheck::kRefused);
+  EXPECT_EQ(CheckSplitAdd(true, true, 0), SplitAddCheck::kOpenBar);
+  EXPECT_EQ(CheckSplitAdd(true, true, kMaxSplitPanes - 1),
+            SplitAddCheck::kOpenBar);
+  // A full split shows the toast instead of the bar.
+  EXPECT_EQ(CheckSplitAdd(true, true, kMaxSplitPanes), SplitAddCheck::kFull);
+  EXPECT_EQ(CheckSplitAdd(true, true, kMaxSplitPanes + 3),
+            SplitAddCheck::kFull);
+}
+
+// The row under the Peek may be a pane of a split with room.
+TEST(CluSplitRulesTest, APeekJoinsASplitWithRoom) {
+  EXPECT_EQ(CheckPeekSplit(false, false, 0), PeekSplitCheck::kNoRow);
+  EXPECT_EQ(CheckPeekSplit(true, true, 0), PeekSplitCheck::kFavorite);
+  EXPECT_EQ(CheckPeekSplit(true, false, 0), PeekSplitCheck::kNewSplit);
+  EXPECT_EQ(CheckPeekSplit(true, false, 2), PeekSplitCheck::kJoin);
+  EXPECT_EQ(CheckPeekSplit(true, false, kMaxSplitPanes - 1),
+            PeekSplitCheck::kJoin);
+  EXPECT_EQ(CheckPeekSplit(true, false, kMaxSplitPanes), PeekSplitCheck::kFull);
 }
 
 }  // namespace

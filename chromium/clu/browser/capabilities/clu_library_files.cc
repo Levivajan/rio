@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 
+#include "base/files/file.h"
 #include "base/files/file_enumerator.h"
 #include "base/files/file_util.h"
 #include "base/no_destructor.h"
@@ -115,7 +116,11 @@ std::vector<LibraryFile> ListLibraryFolder(const base::FilePath& folder,
         name.MatchesFinalExtension(".download")) {
       continue;
     }
-    LibraryFile file{utf8, info.GetSize(), info.GetLastModifiedTime(),
+    // FileInfo::GetLastModifiedTime() is whole seconds: it would order two screenshots of one second by name, and put a
+    // file that lands in the second the sidebar starts before that start, where it is no arrival.
+    base::File::Info stat;
+    stat.FromStat(info.stat());
+    LibraryFile file{utf8, info.GetSize(), stat.last_modified,
                      LibraryKindOf(name)};
     if (source == LibrarySource::kMedia && file.kind == "file") {
       continue;

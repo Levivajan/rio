@@ -26,7 +26,7 @@
 #include "ui/gfx/geometry/point.h"
 #include "ui/views/controls/webview/webview.h"
 
-// Rio's own UI never zooms (docs/chromium/ui-polish.md): CluUiZoomLock keeps
+// Rio's own UI never zooms: CluUiZoomLock keeps
 // the frame, overlay and passive WebUIs at 100% while Cmd+plus, Cmd+minus, Cmd+0 and pinch act on the page.
 namespace clu {
 namespace {

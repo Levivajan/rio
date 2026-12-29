@@ -1,10 +1,10 @@
-// Peek motion (05 Peek timings): the card unfolds from a wide short band at the clicked link,
+// Peek motion: the card unfolds from a wide short band at the clicked link,
 // and the close image shrinks back toward the click point. Pure keyframe
 // math, plus the token reads the chrome uses for durations and easing.
 import { LOOK } from '../../../shared/look/tokens'
 import type { Rect } from '../../../shared/types'
 
-/** Card open and close durations (05 Timings); the scrim uses --t-base. Both drop to 0 under reduced motion. */
+/** Card open and close durations; the scrim uses --t-base. Both drop to 0 under reduced motion. */
 export const OPEN_MS = LOOK.peek.openMs
 export const CLOSE_MS = 120
 /** The card starts at least this large so the first frames read as a card, not a dot. */

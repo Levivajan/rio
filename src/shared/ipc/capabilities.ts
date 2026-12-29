@@ -15,7 +15,7 @@ export const capabilitiesIpc = {
   'download.openPopover': defineCommand({ input: empty() }),
   'download.openFolder': defineCommand({ input: empty() }),
   // Where the sidebar's downloads button is (frame WebUI coordinates), none while it does not show: Chromium's downloads
-  // bubble hangs from it then, from Cmd+Shift+J and a new download too (docs/chromium/fixes.md).
+  // bubble hangs from it then, from Cmd+Shift+J and a new download too.
   // The Library's folders: the files in the Mac's Downloads folder or the screenshot folder (Media), newest first.
   // A file is addressed by its source and bare name, never a path: the browser resolves it inside that folder. The
   // floating sidebar (the overlay's peek) shows the Library and its pop-up too.

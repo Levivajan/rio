@@ -1,4 +1,4 @@
-// Space theme editor (docs/chromium/parity-theme.md): a 356 x 508 popover beside the sidebar. A dotted
+// Space theme editor: a 356 x 508 popover beside the sidebar. A dotted
 // canvas carries the Auto, Light and Dark buttons at its top, none (minus removed every color) to three color handles on a color wheel (angle is
 // hue, distance how deep the color is; each handle moves on its own) and minus and plus at its bottom; below it 5 sliding pages of 9 preset swatches, the wavy intensity slider and the grain dial.
 // Drags preview through theme.previewSpaceTheme once a frame (state only), so the sidebar, frame and bottom bar
@@ -11,12 +11,13 @@ import { useReducedMotion } from '../../common/useReducedMotion'
 import type { AppearanceMode, SpaceTheme } from '../../../shared/theme/types'
 import {
   CANVAS, DIAL, HANDLE, MAX_COLORS, PICKER_SIZE, PREVIEW_MS, SLIDER, SWATCHES, SWATCH_PAGES, SWATCH_SLIDE_EASING, addColor, canvasToColor,
-  colorToCanvas, dialAngle, dialValue, handleFill, moveColor, nudge, placePicker, removeColor, roundIntensity,
+  colorToCanvas, cycleNoise, dialAngle, dialValue, handleFill, moveColor, nudge, placePicker, removeColor, roundIntensity,
   sameTheme, sliderValue, sliderX, snap, step, swatchColor, swatchLabel, swatchMatches, thumbSize, throttle, waveAmplitude, wavePath, type NudgeKey
 } from '../../../shared/theme/picker'
-import { editorThemeFor } from '../../../shared/theme/space'
+import { fromEditorTheme, opensUntouched, toEditorTheme } from '../../../shared/theme/space'
 import type { Rect } from '../../../shared/types'
-import { cachedGrainTile, grainTileUrl } from '../../ui/theme/grain'
+import type { ResolvedMode } from '../../../shared/theme/appearance'
+import { grainAlpha, grainTileUrl } from '../../ui/theme/grain'
 import { closeInstance, type SurfaceProps } from '../core/types'
 import './picker.css'
 import { clu } from '../../common/clu'
@@ -25,7 +26,7 @@ const NUDGE_KEYS = new Set(['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'])
 const pct = (v: number) => `${Math.round(v * 100)}%`
 const sameOrNull = (a: SpaceTheme | null, b: SpaceTheme | null) => (a && b ? sameTheme(a, b) : a === b)
 const HALF = CANVAS.size / 2
-/** The editor shrinks toward the sidebar in 150 ms on Esc (picker.css, docs/chromium/motion.md). */
+/** The editor shrinks toward the sidebar in 150 ms on Esc (picker.css). */
 export const CLOSE_MS = 150
 
 const isRect = (r: unknown): r is Rect =>
@@ -77,32 +78,48 @@ const Chevron = ({ dir }: { dir: 'left' | 'right' }) => (
 const NO_ANCHOR: Rect = { x: 0, y: 0, width: 0, height: 0 }
 
 export function ThemePicker({ instance, windowId }: SurfaceProps) {
-  const props = (instance.props ?? {}) as { spaceId?: unknown; anchor?: unknown }
+  const props = (instance.props ?? {}) as { spaceId?: unknown; anchor?: unknown; afterMenu?: unknown }
   const spaceId = typeof props.spaceId === 'string' ? props.spaceId : ''
   const anchor = isRect(props.anchor) ? props.anchor : NO_ANCHOR
-  return <ThemeEditor spaceId={spaceId} windowId={windowId} anchor={anchor} onClose={() => closeInstance(instance.instanceId)} />
+  return <ThemeEditor spaceId={spaceId} windowId={windowId} anchor={anchor} afterMenu={props.afterMenu === true} onClose={() => closeInstance(instance.instanceId)} />
 }
 
 /**
  * The editor itself. As the overlay's popover it sits beside the sidebar, opens and closes with its scale and closes
  * on Esc; `inline` (onboarding) lays it out where it is placed, always shown, and leaves Esc and focus to the host.
+ * `afterMenu` (the space menu's Edit Theme Color…) holds the opening until that menu has faded.
  */
-export function ThemeEditor({ spaceId, windowId, anchor = NO_ANCHOR, inline = false, onClose }: {
+export function ThemeEditor({ spaceId, windowId, anchor = NO_ANCHOR, inline = false, afterMenu = false, onClose }: {
   spaceId: string
   windowId: string
   anchor?: Rect
   inline?: boolean
+  afterMenu?: boolean
   onClose?: () => void
 }) {
-  // A space with no theme row opens with the handles of the default theme its sidebar already shows; the
-  // canvas is empty ("Tap to pick a color for this space") only once minus removed every color.
-  const stored = useCluState((s) => {
-    const space = s.spaces[spaceId]
-    return space ? (space.theme ?? editorThemeFor(space.color, s.app.appearance.resolved)) : null
-  }, sameOrNull)
-  const spaceName = useCluState((s) => s.spaces[spaceId]?.name ?? '')
   const mode = useCluState((s) => s.app.appearance.mode)
   const resolved = useCluState((s) => s.app.appearance.resolved)
+  // A space with no theme row opens with the handles of the default theme its sidebar already shows; the
+  // canvas is empty ("Tap to pick a color for this space") only once minus removed every color. Those handles come
+  // from the appearance the editor opened in for this space, so a mode change moves no dot.
+  const hasSpace = useCluState((s) => s.spaces[spaceId] !== undefined)
+  const untouchedNow = useCluState((s) => {
+    const space = s.spaces[spaceId]
+    return space ? opensUntouched(space.theme, space.color) : false
+  })
+  const opened = useRef<{ spaceId: string; resolved: ResolvedMode; untouched: boolean } | null>(null)
+  if (hasSpace && opened.current?.spaceId !== spaceId) opened.current = { spaceId, resolved, untouched: untouchedNow }
+  const openedResolved = opened.current?.spaceId === spaceId ? opened.current.resolved : resolved
+  const stored = useCluState((s) => {
+    const space = s.spaces[spaceId]
+    return space ? toEditorTheme(space.theme, space.color, openedResolved) : null
+  }, sameOrNull)
+  // Handles left on those places write the default's colors, so an edit of only the intensity or the grain keeps the
+  // tint the sidebar shows. Only when the editor opened on that tint: a row the wheel wrote is written as it is.
+  const spaceColor = useCluState((s) => s.spaces[spaceId]?.color ?? 'blue')
+  const openedUntouched = opened.current?.spaceId === spaceId && opened.current.untouched
+  const written = (t: SpaceTheme) => fromEditorTheme(t, spaceColor, openedResolved, openedUntouched)
+  const spaceName = useCluState((s) => s.spaces[spaceId]?.name ?? '')
   const sidebarRight = useCluState((s) => {
     const shell = s.windows[windowId]?.shell
     if (!shell || shell.sidebar.hidden) return 0
@@ -189,8 +206,12 @@ export function ThemeEditor({ spaceId, windowId, anchor = NO_ANCHOR, inline = fa
     if (!inline) (handleRefs.current[0] ?? rootRef.current)?.focus({ preventScroll: true })
   }, []) // eslint-disable-line react-hooks/exhaustive-deps
 
-  // The knob shows the grain itself; the tile is drawn once and shared with the frame's layer.
-  const tile = (draft?.grain ?? 0) > 0 ? grainTileUrl() : cachedGrainTile()
+  // The knob shows the grain itself, always: the least grain still draws the window's faint noise. The overlay
+  // is its own document, so it makes the tile on first use; each texture's tile is drawn once and shared.
+  const tile = grainTileUrl(draft?.noise)
+  // Onboarding's swatches carry the grain the space will have, the window's tile at the window's opacity; the
+  // window always draws some grain, so they always do.
+  const swatchTile = inline ? grainTileUrl(draft?.noise) : null
 
   if (!draft) return null
 
@@ -198,7 +219,7 @@ export function ThemeEditor({ spaceId, windowId, anchor = NO_ANCHOR, inline = fa
     if (closing.current) return
     previewed.current = true
     setDraft(t)
-    previewer.call(t)
+    previewer.call(written(t))
   }
   const commit = (t: SpaceTheme) => {
     if (closing.current) return
@@ -206,7 +227,7 @@ export function ThemeEditor({ spaceId, windowId, anchor = NO_ANCHOR, inline = fa
     dragging.current = false
     previewed.current = false
     setDraft(t)
-    void clu().theme.setSpaceTheme({ spaceId, theme: t })
+    void clu().theme.setSpaceTheme({ spaceId, theme: written(t) })
   }
   /** Pointer up: commits what the gesture previewed; nothing changed means nothing to write. */
   const endGesture = () => {
@@ -314,6 +335,7 @@ export function ThemeEditor({ spaceId, windowId, anchor = NO_ANCHOR, inline = fa
       data-shown={shown ? '' : undefined}
       data-closing={closingNow ? '' : undefined}
       data-inline={inline ? '' : undefined}
+      data-after-menu={afterMenu && !inline ? '' : undefined}
       // The editor is neutral gray glass in every theme, light in light mode (#5f5f5f in dark, #f3eae8 in light).
       data-resolved={resolved}
       style={inline ? { width: PICKER_SIZE.width, height: PICKER_SIZE.height } : { left: pos.x, top: pos.y, width: PICKER_SIZE.width, height: PICKER_SIZE.height }}
@@ -449,7 +471,15 @@ export function ThemeEditor({ spaceId, windowId, anchor = NO_ANCHOR, inline = fa
           <Chevron dir="left" />
         </button>
         <div className="clu-tp-swatches">
-          <div className="clu-tp-strip" style={{ transform: `translateX(${-page * 9 * SWATCHES.pitch}px)`, transitionDuration: reduced ? '0ms' : `${SWATCHES.slideMs}ms`, transitionTimingFunction: SWATCH_SLIDE_EASING }}>
+          <div
+            className="clu-tp-strip"
+            style={{
+              transform: `translateX(${-page * 9 * SWATCHES.pitch}px)`,
+              transitionDuration: reduced ? '0ms' : `${SWATCHES.slideMs}ms`,
+              transitionTimingFunction: SWATCH_SLIDE_EASING,
+              ...(swatchTile ? { '--clu-tp-swatch-grain': `url(${swatchTile})`, '--clu-tp-swatch-grain-opacity': String(grainAlpha(draft.grain)) } : {})
+            } as CSSProperties}
+          >
             {SWATCH_PAGES.map((p, pi) =>
               p.colors.map((hex, i) => (
                 <button
@@ -527,14 +557,6 @@ export function ThemeEditor({ spaceId, windowId, anchor = NO_ANCHOR, inline = fa
         onPointerCancel={release}
         onKeyDown={(e) => onStepKey(e, 'grain')}
       >
-        <span
-          className="clu-tp-knob"
-          style={{
-            width: DIAL.knob,
-            height: DIAL.knob,
-            ...(tile ? { '--clu-tp-grain': `url(${tile})`, '--clu-tp-grain-opacity': String(Math.round((0.08 + 0.5 * draft.grain) * 1000) / 1000) } : {})
-          } as CSSProperties}
-        />
         <svg className="clu-tp-ring" width={2 * (DIAL.pinTo + 2)} height={2 * (DIAL.pinTo + 2)} aria-hidden="true">
           {Array.from({ length: DIAL.dots }, (_, i) => {
             const a = (i * 360) / DIAL.dots
@@ -554,6 +576,23 @@ export function ThemeEditor({ spaceId, windowId, anchor = NO_ANCHOR, inline = fa
           />
         </svg>
       </div>
+      {/* The knob is the "Cycle noise texture" button; each press steps the space to the next grain texture. It is
+          the dial's sibling, over its center: a slider's children are presentational, so inside it VoiceOver would never
+          reach the button, and its presses and keys never reach the dial. */}
+      <button
+        type="button"
+        className="clu-tp-knob"
+        aria-label="Cycle noise texture"
+        data-noise={draft.noise ?? 0}
+        style={{
+          left: DIAL.centerX - DIAL.knob / 2,
+          top: DIAL.centerY - DIAL.knob / 2,
+          width: DIAL.knob,
+          height: DIAL.knob,
+          ...(tile ? { '--clu-tp-grain': `url(${tile})`, '--clu-tp-grain-opacity': String(Math.round((0.08 + 0.5 * draft.grain) * 1000) / 1000) } : {})
+        } as CSSProperties}
+        onClick={() => commit({ ...draft, noise: cycleNoise(draft.noise) })}
+      />
     </div>
   )
 }

@@ -5,10 +5,13 @@
 #include <algorithm>
 #include <optional>
 #include <string>
+#include <string_view>
+#include <utility>
 #include <vector>
 
 #include "base/json/json_reader.h"
 #include "base/json/json_writer.h"
+#include "base/time/time.h"
 #include "base/values.h"
 #include "testing/gtest/include/gtest/gtest.h"
 
@@ -22,6 +25,7 @@ constexpr char kTabA[] = "00000000-0000-4000-8000-000500000001";
 constexpr char kTabB[] = "00000000-0000-4000-8000-000500000002";
 constexpr char kTabC[] = "00000000-0000-4000-8000-000500000003";
 constexpr char kSecondSpace[] = "00000000-0000-4000-8000-000300000002";
+constexpr char kSecondProfile[] = "00000000-0000-4000-8000-000200000002";
 
 TabSnapshot Tab(const char* id, const char* url) {
   TabSnapshot tab;
@@ -48,12 +52,18 @@ TEST(CluStateBuilderTest, HasEveryTopLevelFieldOfCluState) {
   const base::DictValue state = BuildCluState(Window());
   for (const char* key :
        {"app", "profiles", "spaces", "tabs", "windows", "splits", "folders",
-        "spaceOrder", "favorites", "downloads", "screenshotArrivals", "archiveRevision",
-        "archivePanel", "settings", "historyRevision"}) {
+        "spaceOrder", "spacePreviews", "groups", "containers", "containerSites", "favorites", "downloads", "screenshotArrivals", "archiveRevision",
+        "archivePanel", "settings", "historyRevision", "agent"}) {
     EXPECT_TRUE(state.contains(key)) << key;
   }
   // rev travels on the message, not inside the diffed state.
   EXPECT_FALSE(state.contains("rev"));
+  // With no agent, state.agent is src/shared/state/agent.ts's default.
+  EXPECT_TRUE(state.FindDict("agent")->Find("request")->is_none());
+  EXPECT_TRUE(state.FindDict("agent")->FindDict("holds")->empty());
+  EXPECT_TRUE(state.FindDict("agent")->FindList("working")->empty());
+  EXPECT_TRUE(state.FindDict("agent")->FindList("sessions")->empty());
+  EXPECT_TRUE(state.FindDict("agent")->FindList("alwaysAllowed")->empty());
 }
 
 TEST(CluStateBuilderTest, PutsTheTabsInTodayInStripOrder) {
@@ -67,11 +77,14 @@ TEST(CluStateBuilderTest, PutsTheTabsInTodayInStripOrder) {
   const base::DictValue* window = state.FindDict("windows")->FindDict(kWindow);
   EXPECT_EQ(*window->FindString("activeTabId"), kTabB);
   EXPECT_EQ(*window->FindString("activeSpaceId"), kSpace);
+  EXPECT_EQ(window->FindBool("spaceJump"), false);
+  EXPECT_EQ(window->FindInt("switchTurns"), 0);
+  EXPECT_EQ(window->FindBool("pageHeld"), false);
   const base::DictValue* page_rect =
       window->FindDictByDottedPath("shell.layout.pageRect");
   ASSERT_TRUE(page_rect);
   EXPECT_EQ(page_rect->FindInt("x"), 214);
-  // 1280 less the 214 sidebar and the card inset 10 on the right (M11).
+  // 1280 less the 214 sidebar and the card inset 10 on the right.
   EXPECT_EQ(page_rect->FindInt("width"), 1056);
   EXPECT_TRUE(window->FindByDottedPath("shell.sidebar.anim")->is_none());
 }
@@ -214,6 +227,137 @@ TEST(CluStateBuilderTest, ADuplicateTabIdKeepsTheLastSnapshot) {
   ExpectUpdatesMatchFullBuilds({s, later});
 }
 
+// An op's path joined with "/".
+std::string OpPath(const base::Value& op) {
+  std::string out;
+  for (const base::Value& key : *op.GetDict().FindList("path")) {
+    if (!out.empty()) {
+      out += "/";
+    }
+    out += key.GetString();
+  }
+  return out;
+}
+
+// Every tab's value reads the window's profile: a profile-only change rebuilds every tab, even with unchanged
+// snapshots.
+TEST(CluStateBuilderTest, AProfileOnlyChangeRebuildsEveryTab) {
+  WindowSnapshot s = Window();
+  WindowSnapshot other = s;
+  other.profile_id = kSecondProfile;
+  other.profile_name = "Work";
+  ExpectUpdatesMatchFullBuilds({s, other});
+
+  base::DictValue published;
+  PublishedTabs last;
+  UpdateCluState(published, last, s);
+  const base::ListValue ops = UpdateCluState(published, last, other);
+  std::vector<std::string> paths;
+  for (const base::Value& op : ops) {
+    paths.push_back(OpPath(op));
+  }
+  for (const char* id : {kTabA, kTabB}) {
+    EXPECT_TRUE(std::ranges::contains(paths, std::string("tabs/") + id +
+                                                 "/profileId"))
+        << id;
+  }
+  EXPECT_EQ(last.profile_id, kSecondProfile);
+}
+
+// Rows as a window with a model has them: a Today row with its own space_id, a favorite (spaceId null) and a row on
+// the window's space, across a switch to another space.
+TEST(CluStateBuilderTest, ModelRowsKeepTheirSpaceAcrossASpaceSwitch) {
+  WindowSnapshot s = Window();
+  s.has_model = true;
+  SpaceSnapshot first;
+  first.id = kSpace;
+  first.name = "Personal";
+  first.today = {kTabA};
+  SpaceSnapshot second;
+  second.id = kSecondSpace;
+  second.name = "Work";
+  s.spaces = {first, second};
+  s.tabs[0].space_id = kSpace;
+  s.tabs[1].section = "favorite";
+  s.favorites = {kTabB};
+  s.tabs.push_back(Tab(kTabC, "https://c.test/"));
+  s.active_tab_id = kTabA;
+
+  WindowSnapshot switched = s;
+  switched.space_id = kSecondSpace;
+  switched.active_tab_id = kTabB;
+  WindowSnapshot back = switched;
+  back.space_id = kSpace;
+  ExpectUpdatesMatchFullBuilds({s, switched, back});
+
+  base::DictValue published;
+  PublishedTabs last;
+  UpdateCluState(published, last, s);
+  const base::ListValue ops = UpdateCluState(published, last, switched);
+  for (const base::Value& op : ops) {
+    const std::string path = OpPath(op);
+    // The row with its own space and the favorite are the same rows in either space.
+    EXPECT_FALSE(path.starts_with(std::string("tabs/") + kTabA)) << path;
+    EXPECT_FALSE(path.starts_with(std::string("tabs/") + kTabB)) << path;
+  }
+  const base::DictValue& tabs = *published.FindDict("tabs");
+  EXPECT_EQ(*tabs.FindDict(kTabA)->FindString("spaceId"), kSpace);
+  EXPECT_TRUE(tabs.FindDict(kTabB)->Find("spaceId")->is_none());
+  EXPECT_EQ(*tabs.FindDict(kTabC)->FindString("spaceId"), kSecondSpace);
+}
+
+TEST(CluStateBuilderTest, AReorderSendsOnlyTheTodayList) {
+  base::DictValue published;
+  PublishedTabs last;
+  WindowSnapshot s = Window();
+  s.tabs.push_back(Tab(kTabC, "https://c.test/"));
+  UpdateCluState(published, last, s);
+  WindowSnapshot reordered = s;
+  std::ranges::reverse(reordered.tabs);
+  const base::ListValue ops = UpdateCluState(published, last, reordered);
+  ASSERT_EQ(ops.size(), 1u);
+  EXPECT_EQ(OpPath(ops[0]), std::string("spaces/") + kSpace + "/today");
+  ExpectUpdatesMatchFullBuilds({s, reordered});
+}
+
+// One nested or optional field of one tab changing is one op under that tab.
+TEST(CluStateBuilderTest, OneChangedTabFieldIsOneOp) {
+  const WindowSnapshot start = Window();
+  std::vector<std::pair<const char*, WindowSnapshot>> cases;
+  WindowSnapshot tweak = start;
+  tweak.tabs[1].site.tweak = TweakSummarySnapshot{.has_css = true};
+  cases.emplace_back("tweak", tweak);
+  WindowSnapshot tweak_css = tweak;
+  tweak_css.tabs[1].site.tweak->has_js = true;
+  cases.emplace_back("tweak/hasJs", tweak_css);
+  WindowSnapshot mail = start;
+  mail.tabs[1].mail_at = base::TimeTicks() + base::Seconds(42);
+  cases.emplace_back("mailAt", mail);
+  WindowSnapshot title_at = start;
+  title_at.tabs[1].title_at = base::TimeTicks() + base::Seconds(7);
+  cases.emplace_back("titleAt", title_at);
+  WindowSnapshot subtitle = start;
+  subtitle.tabs[1].subtitle = "Standup at 4:30 PM";
+  cases.emplace_back("subtitle", subtitle);
+  WindowSnapshot pip = start;
+  pip.tabs[1].pip = "manual";
+  cases.emplace_back("pip", pip);
+
+  for (const auto& [field, changed] : cases) {
+    SCOPED_TRACE(field);
+    base::DictValue published;
+    PublishedTabs last;
+    // The step before each case: tweak/hasJs starts from a tab that has a tweak.
+    const WindowSnapshot& before =
+        std::string_view(field) == "tweak/hasJs" ? tweak : start;
+    UpdateCluState(published, last, before);
+    const base::ListValue ops = UpdateCluState(published, last, changed);
+    ASSERT_EQ(ops.size(), 1u);
+    EXPECT_EQ(OpPath(ops[0]), std::string("tabs/") + kTabB + "/" + field);
+    ExpectUpdatesMatchFullBuilds({before, changed});
+  }
+}
+
 TEST(CluStateBuilderTest, MessagesAreStateMessages) {
   const base::DictValue state = BuildCluState(Window());
   std::optional<base::Value> snapshot =
@@ -265,7 +409,7 @@ TEST(CluStateBuilderTest, CommandSessionOpensTheBarSurface) {
   EXPECT_TRUE(window->FindByDottedPath("overlay.topRect")->is_none());
 }
 
-// docs/chromium/fixes.md: while the top overlay covers only part of the window (the tweak editor), the overlay WebUI
+// While the top overlay covers only part of the window (the tweak editor), the overlay WebUI
 // reads that part as its origin.
 TEST(CluStateBuilderTest, TheTopOverlaysRectReachesState) {
   WindowSnapshot s = Window();
@@ -323,7 +467,7 @@ TEST(CluStateBuilderTest, TheHoverPeekAndItsHoverCardReachState) {
             peek.instance_id);
 }
 
-// M3: with a model the state carries the tree: favorites, pinned refs and folders, Today, unloaded rows, the archive
+// With a model the state carries the tree: favorites, pinned refs and folders, Today, unloaded rows, the archive
 // revision and panel, the profile's archive setting and the window's toasts.
 TEST(CluStateBuilderTest, TheModelTreeReachesState) {
   constexpr char kFolder[] = "00000000-0000-4000-8000-000800000001";
@@ -389,7 +533,7 @@ TEST(CluStateBuilderTest, TheModelTreeReachesState) {
                 ->FindDict(kProfile)
                 ->FindInt("tabs.archiveAfterHours"),
             168);
-  // The profile's engine, as the bar's engine registry names it (M5).
+  // The profile's engine, as the bar's engine registry names it.
   EXPECT_EQ(*state.FindDict("settings")
                  ->FindDict("byProfile")
                  ->FindDict(kProfile)
@@ -426,7 +570,7 @@ TEST(CluStateBuilderTest, ShowsEverySpaceAndProfileButListsOnlyItsOwn) {
   s.profiles[1].id = kOtherProfile;
   s.profiles[1].name = "Client";
   s.swipe = SwipeSnapshot{.fraction = 0.25, .target_space_id = kOtherSpace};
-  s.wheel = WheelSnapshot{.phased = true, .lifts = 3};
+  s.wheel = WheelSnapshot{.phased = true, .lifts = 3, .touches = 4};
 
   const base::DictValue state = BuildCluState(s);
   const base::ListValue* order = state.FindList("spaceOrder");
@@ -454,6 +598,122 @@ TEST(CluStateBuilderTest, ShowsEverySpaceAndProfileButListsOnlyItsOwn) {
   ASSERT_TRUE(wheel);
   EXPECT_EQ(wheel->FindBool("phased"), true);
   EXPECT_EQ(wheel->FindInt("lifts"), 3);
+  EXPECT_EQ(wheel->FindInt("touches"), 4);
+}
+
+// A neighbour in another profile carries its sidebar's rows under spacePreviews, with that profile's id, and
+// never in the window's own tabs, favorites or space lists.
+TEST(CluStateBuilderTest, PublishesTheOtherProfilesNeighbourAsAPreviewOnly) {
+  constexpr char kOtherProfile[] = "00000000-0000-4000-8000-000200000002";
+  constexpr char kOtherSpace[] = "00000000-0000-4000-8000-000300000002";
+  constexpr char kFavorite[] = "00000000-0000-4000-8000-000400000001";
+  constexpr char kToday[] = "00000000-0000-4000-8000-000400000002";
+  WindowSnapshot s = Window();
+  s.has_model = true;
+  SpaceSnapshot own;
+  own.id = kSpace;
+  SpaceSnapshot other;
+  other.id = kOtherSpace;
+  other.name = "Work";
+  other.profile_id = kOtherProfile;
+  s.spaces = {own, other};
+  SpacePreviewSnapshot preview;
+  preview.space_id = kOtherSpace;
+  preview.profile_id = kOtherProfile;
+  preview.favorites = {kFavorite};
+  preview.today = {kToday};
+  preview.active_tab_id = kToday;
+  TabSnapshot favorite = Tab(kFavorite, "https://calendar.test/");
+  favorite.section = "favorite";
+  favorite.live = false;
+  TabSnapshot today = Tab(kToday, "https://notes.test/");
+  today.space_id = kOtherSpace;
+  today.live = false;
+  preview.tabs = {favorite, today};
+  TabGroup trip;
+  trip.id = "00000000-0000-4000-8000-000500000001";
+  trip.space_id = kOtherSpace;
+  trip.name = "Trip";
+  trip.color = "green";
+  preview.groups = {trip};
+  s.space_previews = {preview};
+
+  const base::DictValue state = BuildCluState(s);
+  const base::DictValue* p =
+      state.FindDict("spacePreviews")->FindDict(kOtherSpace);
+  ASSERT_TRUE(p);
+  EXPECT_EQ(*p->FindString("profileId"), kOtherProfile);
+  EXPECT_EQ((*p->FindList("favorites"))[0].GetString(), kFavorite);
+  EXPECT_EQ((*p->FindList("today"))[0].GetString(), kToday);
+  EXPECT_EQ(*p->FindString("activeTabId"), kToday);
+  const base::DictValue* row = p->FindDict("tabs")->FindDict(kToday);
+  ASSERT_TRUE(row);
+  EXPECT_EQ(*row->FindString("profileId"), kOtherProfile);
+  EXPECT_EQ(*row->FindString("spaceId"), kOtherSpace);
+  EXPECT_EQ(*row->FindString("lifecycle"), "unloaded");
+  EXPECT_TRUE(p->FindDict("tabs")->FindDict(kFavorite)->Find("spaceId")->is_none());
+  const base::DictValue* group = p->FindDict("groups")->FindDict(trip.id);
+  ASSERT_TRUE(group);
+  EXPECT_EQ(*group->FindString("name"), "Trip");
+  EXPECT_TRUE(state.FindDict("groups")->empty());
+  // Nothing of the preview in the window's own collections.
+  EXPECT_FALSE(state.FindDict("tabs")->contains(kToday));
+  EXPECT_FALSE(state.FindDict("favorites")->contains(kOtherProfile));
+  EXPECT_TRUE(state.FindDict("spaces")->FindDict(kOtherSpace)->FindList("today")->empty());
+  // A window with no neighbour in another profile publishes an empty map.
+  EXPECT_TRUE(BuildCluState(Window()).FindDict("spacePreviews")->empty());
+}
+
+TEST(CluStateBuilderTest, PublishesGroupsAndContainers) {
+  constexpr char kGroup[] = "00000000-0000-4000-8000-000600000001";
+  constexpr char kWork[] = "00000000-0000-4000-8000-000700000001";
+  WindowSnapshot s = Window();
+  s.has_model = true;
+  SpaceSnapshot own;
+  own.id = kSpace;
+  own.name = "Home";
+  own.today = {kTabA, kTabB};
+  own.container_id = kWork;
+  s.spaces = {own};
+  s.tabs[0].group_id = kGroup;
+  s.tabs[1].container_id = kWork;
+  TabGroup group;
+  group.id = kGroup;
+  group.space_id = kSpace;
+  group.name = "Trip";
+  group.color = "purple";
+  group.collapsed = true;
+  s.groups = {group};
+  ProfileContainersSnapshot containers;
+  containers.profile_id = kProfile;
+  containers.containers = {{.id = kWork, .name = "Work", .color = "orange"}};
+  containers.sites = {{.host = "shop.test", .container_id = kWork}};
+  s.containers = {containers};
+
+  const base::DictValue state = BuildCluState(s);
+  const base::DictValue& tabs = *state.FindDict("tabs");
+  EXPECT_EQ(*tabs.FindDict(kTabA)->FindString("groupId"), kGroup);
+  EXPECT_TRUE(tabs.FindDict(kTabA)->Find("containerId")->is_none());
+  EXPECT_TRUE(tabs.FindDict(kTabB)->Find("groupId")->is_none());
+  EXPECT_EQ(*tabs.FindDict(kTabB)->FindString("containerId"), kWork);
+  EXPECT_EQ(
+      *state.FindDict("spaces")->FindDict(kSpace)->FindString("containerId"),
+      kWork);
+  const base::DictValue* trip = state.FindDict("groups")->FindDict(kGroup);
+  ASSERT_TRUE(trip);
+  EXPECT_EQ(*trip->FindString("spaceId"), kSpace);
+  EXPECT_EQ(*trip->FindString("name"), "Trip");
+  EXPECT_EQ(*trip->FindString("color"), "purple");
+  EXPECT_EQ(trip->FindBool("collapsed"), true);
+  const base::ListValue* list = state.FindDict("containers")->FindList(kProfile);
+  ASSERT_TRUE(list);
+  ASSERT_EQ(list->size(), 1u);
+  EXPECT_EQ(*(*list)[0].GetDict().FindString("name"), "Work");
+  const base::ListValue* sites =
+      state.FindDict("containerSites")->FindList(kProfile);
+  ASSERT_TRUE(sites);
+  ASSERT_EQ(sites->size(), 1u);
+  EXPECT_EQ(*(*sites)[0].GetDict().FindString("host"), "shop.test");
 }
 
 TEST(CluStateBuilderTest, APrivateWindowShowsOneUnsavedPrivateSpace) {
@@ -475,7 +735,22 @@ TEST(CluStateBuilderTest, APrivateWindowShowsOneUnsavedPrivateSpace) {
       state.FindDict("windows")->FindDict(kWindow)->Find("swipe")->is_none());
 }
 
-// M12: app.update is the updater's status, the version it found and when it last checked.
+// A Blank Window: one unsaved space of its own on a saved profile, not private.
+TEST(CluStateBuilderTest, ABlankWindowShowsOneSpaceOfItsOwn) {
+  WindowSnapshot s = Window();
+  s.blank = true;
+  const base::DictValue state = BuildCluState(s);
+  const base::DictValue* space = state.FindDict("spaces")->FindDict(kSpace);
+  EXPECT_EQ(*space->FindString("name"), "Blank Window");
+  EXPECT_EQ(space->FindBool("ephemeral"), true);
+  EXPECT_EQ(state.FindDict("profiles")->FindDict(kProfile)->FindBool("ephemeral"),
+            false);
+  const base::DictValue* window = state.FindDict("windows")->FindDict(kWindow);
+  EXPECT_EQ(window->FindBool("blank"), true);
+  EXPECT_EQ(window->FindBool("private"), false);
+}
+
+// app.update is the updater's status, the version it found and when it last checked.
 TEST(CluStateBuilderTest, CarriesTheUpdateStatus) {
   WindowSnapshot s = Window();
   const base::DictValue before = BuildCluState(s);
@@ -485,11 +760,13 @@ TEST(CluStateBuilderTest, CarriesTheUpdateStatus) {
   EXPECT_TRUE(update->Find("version")->is_none());
   EXPECT_TRUE(update->Find("checkedAt")->is_none());
   EXPECT_EQ(update->FindBool("dismissed"), false);
+  EXPECT_EQ(update->FindBool("installing"), false);
 
   s.update.status = UpdateStatus::kReady;
   s.update.version = "158.0.8127.19";
   s.update.checked_at = 1'800'000'000'000.0;
   s.update.dismissed = true;
+  s.update.installing = true;
   const base::DictValue state = BuildCluState(s);
   update = state.FindDict("app")->FindDict("update");
   EXPECT_EQ(*update->FindString("status"), "ready");
@@ -497,6 +774,8 @@ TEST(CluStateBuilderTest, CarriesTheUpdateStatus) {
   EXPECT_EQ(update->FindDouble("checkedAt"), 1'800'000'000'000.0);
   // The user closed the update card for this version.
   EXPECT_EQ(update->FindBool("dismissed"), true);
+  // Restart to update quits into it; a cancelled quit clears it.
+  EXPECT_EQ(update->FindBool("installing"), true);
 }
 
 // app.defaultBrowser carries CluDefaultBrowser's answer; it was always "unavailable" before the fix pass.
@@ -509,6 +788,15 @@ TEST(CluStateBuilderTest, CarriesTheDefaultBrowserState) {
     EXPECT_EQ(*BuildCluState(s).FindStringByDottedPath("app.defaultBrowser"),
               value);
   }
+}
+
+TEST(CluStateBuilderTest, CarriesTheOpenAtLoginState) {
+  WindowSnapshot s = Window();
+  EXPECT_EQ(*BuildCluState(s).FindStringByDottedPath("app.openAtLogin"),
+            "unavailable");
+  s.open_at_login = "needs-approval";
+  EXPECT_EQ(*BuildCluState(s).FindStringByDottedPath("app.openAtLogin"),
+            "needs-approval");
 }
 
 TEST(CluStateBuilderTest, DownloadsCarryTheWindowsProfileAndSkipJunk) {
@@ -533,7 +821,7 @@ TEST(CluStateBuilderTest, DownloadsCarryTheWindowsProfileAndSkipJunk) {
   EXPECT_TRUE(BuildCluState(Window()).FindList("downloads")->empty());
 }
 
-// M8: appearance, onboarding, settings.global, space themes and accents, import progress, the rio:// alias.
+// Appearance, onboarding, settings.global, space themes and accents, import progress, the rio:// alias.
 TEST(CluStateBuilderTest, AppFieldsComeFromTheSettings) {
   WindowSnapshot s = Window();
   s.appearance_mode = "dark";
@@ -541,7 +829,7 @@ TEST(CluStateBuilderTest, AppFieldsComeFromTheSettings) {
   s.reduce_transparency = true;
   s.onboarding_show = true;
   s.import_progress = ImportProgressSnapshot{
-      .source = "chrome", .phase = "history", .done = 3, .total = 9, .skipped = 1};
+      .source = "chrome", .phase = "history", .done = 3, .total = 9, .skipped = 1, .steps = {{.id = "history", .state = "working", .count = 3}}};
   s.global_settings = GlobalSettingsSnapshot(
       base::DictValue().Set("appearance.mode", "dark").Set("shell.lastSidebarWidth", 300));
   const base::DictValue state = BuildCluState(s);
@@ -551,6 +839,9 @@ TEST(CluStateBuilderTest, AppFieldsComeFromTheSettings) {
   EXPECT_EQ(state.FindBoolByDottedPath("app.onboarding.show"), true);
   EXPECT_EQ(*state.FindStringByDottedPath("app.import.phase"), "history");
   EXPECT_EQ(state.FindIntByDottedPath("app.import.total"), 9);
+  const base::ListValue* steps = state.FindListByDottedPath("app.import.steps");
+  ASSERT_TRUE(steps && steps->size() == 1);
+  EXPECT_EQ((*steps)[0], base::Value(base::DictValue().Set("id", "history").Set("state", "working").Set("count", 3)));
   EXPECT_EQ(state.FindDict("settings")->FindDict("global")->FindInt("shell.lastSidebarWidth"), 300);
   // The copy keeps the dict.
   const WindowSnapshot copy = s;
@@ -599,7 +890,7 @@ TEST(CluStateBuilderTest, CluPagesShowAsCluUrls) {
             "rio://settings/autofill");
 }
 
-// M6 (docs/chromium/m6.md): the split row and the split on screen, the drop
+// The split row and the split on screen, the drop
 // preview, the media card tab, the Peek and the Mini window, in the shapes of
 // src/shared/state/split.ts and multitask.ts.
 TEST(CluStateBuilderTest, SplitPeekMediaAndMiniReachState) {
@@ -619,9 +910,13 @@ TEST(CluStateBuilderTest, SplitPeekMediaAndMiniReachState) {
   s.split_view = view;
   s.tabs[0].media_playing = true;
   s.tabs[0].pip = "auto";
+  s.tabs[0].media_position = TabSnapshot::MediaPosition{
+      .position_ms = 61000, .duration_ms = 180000, .rate = 1, .at = 5000};
+  s.tabs[0].media_actions = {"next", "pip"};
   s.tabs[0].icon_color = "#f9cb35";
   s.tabs[0].unread_badge = false;
   s.media_tab_id = kTabA;
+  s.media_behind = {kTabB};
   PeekSnapshot peek;
   peek.seq = 3;
   peek.url = "https://c.test/";
@@ -651,6 +946,7 @@ TEST(CluStateBuilderTest, SplitPeekMediaAndMiniReachState) {
   EXPECT_EQ((*panes)[1].GetDict().FindIntByDottedPath("bar.height"), 0);
   EXPECT_TRUE(window->FindListByDottedPath("splitView.dividers")->empty());
   EXPECT_EQ(*window->FindString("mediaTabId"), kTabA);
+  EXPECT_EQ(*window->FindList("mediaBehind"), base::ListValue().Append(kTabB));
   EXPECT_EQ(window->FindIntByDottedPath("peek.seq"), 3);
   EXPECT_EQ(*window->FindStringByDottedPath("peek.host"), "c.test");
   // The row that opened the Peek shows its icon.
@@ -661,6 +957,16 @@ TEST(CluStateBuilderTest, SplitPeekMediaAndMiniReachState) {
   EXPECT_EQ(tab->FindBool("mediaPlaying"), true);
   EXPECT_EQ(*tab->FindString("pip"), "auto");
   EXPECT_TRUE(state.FindDict("tabs")->FindDict(kTabB)->Find("pip")->is_none());
+  const base::DictValue* position = tab->FindDict("mediaPosition");
+  ASSERT_TRUE(position);
+  EXPECT_EQ(position->FindDouble("positionMs"), 61000);
+  EXPECT_EQ(position->FindDouble("durationMs"), 180000);
+  EXPECT_EQ(position->FindDouble("rate"), 1);
+  EXPECT_EQ(position->FindDouble("at"), 5000);
+  EXPECT_TRUE(state.FindDict("tabs")
+                  ->FindDict(kTabB)
+                  ->Find("mediaPosition")
+                  ->is_none());
   // The selected favorite's ring color; a tab without a live icon has none.
   EXPECT_EQ(*tab->FindString("iconColor"), "#f9cb35");
   // Show Unread Badge turned off on a favorite; on everywhere else.
@@ -682,6 +988,7 @@ TEST(CluStateBuilderTest, AMiniWindowShowsItsPageAndTarget) {
   mini.target_space_name = "Work";
   mini.profile_mismatch = true;
   mini.confirming = true;
+  mini.moving = true;
   mini.url = "https://a.test/";
   mini.title = u"A";
   mini.loading = true;
@@ -693,6 +1000,7 @@ TEST(CluStateBuilderTest, AMiniWindowShowsItsPageAndTarget) {
   EXPECT_EQ(*window->FindStringByDottedPath("mini.targetSpaceName"), "Work");
   EXPECT_EQ(window->FindBoolByDottedPath("mini.profileMismatch"), true);
   EXPECT_EQ(window->FindBoolByDottedPath("mini.confirming"), true);
+  EXPECT_EQ(window->FindBoolByDottedPath("mini.moving"), true);
   EXPECT_EQ(window->FindDoubleByDottedPath("mini.progress"), 0.5);
   EXPECT_TRUE(window->FindByDottedPath("mini.favicon")->is_none());
   EXPECT_TRUE(state.FindDict("tabs")->empty());

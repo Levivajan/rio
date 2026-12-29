@@ -219,7 +219,7 @@ struct TidySource : public base::SupportsUserData::Data {
   GURL url;
 };
 
-// The app settings AI tab's Tidy Downloads switch (docs/chromium/parity-settings.md section 1): on unless stored as
+// The app settings AI tab's Tidy Downloads switch: on unless stored as
 // false.
 bool TidyDownloadsOn() {
   CluAppSettings* settings = CluAppSettings::Get();

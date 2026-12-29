@@ -16,10 +16,11 @@ namespace base {
 class TickClock;
 }  // namespace base
 
-// The Ctrl+Tab recent-tab switcher of one window (02-tabs F13). Ctrl+Tab moves the selection to the next most recent
+// The Ctrl+Tab recent-tab switcher of one window. Ctrl+Tab moves the selection to the next most recent
 // tab and shows nothing; a Ctrl release within 180 ms commits it. Still held at 180 ms, the overlay shows the 5 most
-// recent tabs; Ctrl+Tab and Ctrl+Shift+Tab step through them with wrap, and the Ctrl release commits. Esc and window
-// blur cancel; a key event without Ctrl commits (it covers a lost key-up).
+// recent tabs; Ctrl+Tab and Ctrl+Shift+Tab step through them with wrap, and the Ctrl release commits. The pointer selects
+// the card it moves over, and the keys go on from the card they were on. Closing the selected card's tab keeps the
+// switcher up. Esc and window blur cancel; a key event without Ctrl commits (it covers a lost key-up).
 namespace clu {
 
 inline constexpr base::TimeDelta kSwitcherHold = base::Milliseconds(180);
@@ -47,6 +48,8 @@ class CluSwitcher {
     virtual void ShowSwitcher(const SwitcherView& view) = 0;
     virtual void HideSwitcher() = 0;
     virtual void CommitSwitch(const std::string& tab_id) = 0;
+    // Closes a card's tab as Close Tab does. A "Leave site?" prompt may keep the page.
+    virtual void CloseTab(const std::string& tab_id) = 0;
   };
 
   // `tick_clock` drives the 180 ms hold; null means the default clock.
@@ -57,6 +60,13 @@ class CluSwitcher {
 
   // Ctrl+Tab (1) or Ctrl+Shift+Tab (-1). A second call while a session runs steps it.
   void Start(int direction);
+  // The arrows and ` while a session runs: one card on or back, with wrap. Nothing without a session.
+  void Move(int direction);
+  // Closes the selected card's tab. The card after it takes its place, the next recent tab fills the row, and with no
+  // other tab left the session ends.
+  void CloseSelected();
+  // The pointer moved over a card.
+  void Point(std::string_view tab_id);
   // Switches at once without a session (a menu pick, where no Ctrl key-up follows).
   void Jump(int direction);
   // The Control key went up, or a key arrived without Control held: commits.
@@ -85,6 +95,10 @@ class CluSwitcher {
     std::string current;
     std::vector<std::string> tab_ids;
     int selected = 0;
+    // The card the keys last chose; the pointer moves only `selected`.
+    int keys = 0;
+    // Tabs closed from their cards: not offered again while their pages unload.
+    std::vector<std::string> closed;
     bool shown = false;
   };
 

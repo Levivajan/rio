@@ -8,7 +8,7 @@
 #include <string_view>
 #include <vector>
 
-// Back and forward history kept on Today rows and archive rows (src/shared/navState.ts, PLAN decision 16): at most 50
+// Back and forward history kept on Today rows and archive rows (src/shared/navState.ts): at most 50
 // entries around the current one and 256 KiB of JSON, URLs the tab policy allows only. The JSON keeps the TS shape,
 // {index, entries: [{url, title, pageState?}]}; pageState is Chromium's encoded page state in base64.
 namespace clu {

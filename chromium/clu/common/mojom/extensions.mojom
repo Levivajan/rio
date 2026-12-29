@@ -23,15 +23,38 @@ struct SiteControlsSetDevModeInput {
   bool on;
 };
 
+struct SiteControlsSetIgnoreCacheInput {
+  string tab_id;  // UUID v4
+  bool on;
+};
+
 enum SiteControlsDevToolInputTool {
-  kConsole = 0,  // "console"
-  kDevtools = 1,  // "devtools"
-  kInspect = 2,  // "inspect"
-  kHardReload = 3,  // "hardReload"
+  kCapture = 0,  // "capture"
+  kConsole = 1,  // "console"
+  kNetwork = 2,  // "network"
+  kInspect = 3,  // "inspect"
 };
 
 struct SiteControlsDevToolInput {
   SiteControlsDevToolInputTool tool;
+};
+
+struct SiteControlsOpenPopupsInput {
+  string tab_id;  // UUID v4
+  Rect anchor;
+};
+
+struct SiteControlsShowPopupsInput {
+  string tab_id;  // UUID v4
+  int32? popup_id;  // [0, 2147483647]
+};
+
+struct SiteControlsAllowPopupsInput {
+  string tab_id;  // UUID v4
+};
+
+struct SiteControlsShowCertificateInput {
+  string tab_id;  // UUID v4
 };
 
 struct ExtensionsListInput {
@@ -68,6 +91,12 @@ struct ExtensionsRunActionInput {
   Rect anchor;
 };
 
+struct ExtensionsOpenActionMenuInput {
+  string id;  // <= 64 chars, matches /^[a-p]{32}$/
+  Rect anchor;
+  bool light;
+};
+
 struct ExtensionsSetPinnedInput {
   string id;  // <= 64 chars, matches /^[a-p]{32}$/
   bool pinned;
@@ -80,6 +109,12 @@ struct ExtensionsOpenMenuInput {
 interface BlockingHandler {
   // blocking.setSiteEnabled; allow: ui, overlay.
   SetSiteEnabled(BlockingSetSiteEnabledInput input) => (CallResult result);
+
+  // blocking.listStatus; allow: internal:settings.
+  ListStatus() => (CallResult result);
+
+  // blocking.updateLists; allow: internal:settings.
+  UpdateLists() => (CallResult result);
 };
 
 interface SiteControlsHandler {
@@ -89,14 +124,29 @@ interface SiteControlsHandler {
   // siteControls.share; allow: overlay.
   Share(SiteControlsShareInput input) => (CallResult result);
 
-  // siteControls.screenshot; allow: overlay, ui.
+  // siteControls.screenshot; allow: overlay, ui, mini-ui.
   Screenshot() => (CallResult result);
 
   // siteControls.setDevMode; allow: overlay.
   SetDevMode(SiteControlsSetDevModeInput input) => (CallResult result);
 
-  // siteControls.devTool; allow: ui.
+  // siteControls.setIgnoreCache; allow: overlay.
+  SetIgnoreCache(SiteControlsSetIgnoreCacheInput input) => (CallResult result);
+
+  // siteControls.devTool; allow: ui, mini-ui.
   DevTool(SiteControlsDevToolInput input) => (CallResult result);
+
+  // siteControls.openPopups; allow: ui, overlay.
+  OpenPopups(SiteControlsOpenPopupsInput input) => (CallResult result);
+
+  // siteControls.showPopups; allow: overlay.
+  ShowPopups(SiteControlsShowPopupsInput input) => (CallResult result);
+
+  // siteControls.allowPopups; allow: overlay.
+  AllowPopups(SiteControlsAllowPopupsInput input) => (CallResult result);
+
+  // siteControls.showCertificate; allow: overlay.
+  ShowCertificate(SiteControlsShowCertificateInput input) => (CallResult result);
 
   // siteControls.captureText; allow: overlay.
   CaptureText() => (CallResult result);
@@ -129,6 +179,9 @@ interface ExtensionsHandler {
 
   // extensions.runAction; allow: ui, overlay, mini-ui.
   RunAction(ExtensionsRunActionInput input) => (CallResult result);
+
+  // extensions.openActionMenu; allow: ui, overlay.
+  OpenActionMenu(ExtensionsOpenActionMenuInput input) => (CallResult result);
 
   // extensions.setPinned; allow: ui, overlay.
   SetPinned(ExtensionsSetPinnedInput input) => (CallResult result);

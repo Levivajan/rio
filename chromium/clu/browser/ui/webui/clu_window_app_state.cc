@@ -4,9 +4,14 @@
 
 #include <string>
 
+#include "build/build_config.h"
 #include "chrome/browser/profiles/profile.h"
 #include "clu/browser/theme/clu_theme_math.h"
+#if BUILDFLAG(IS_MAC)
+#include "clu/browser/notch/clu_notch_controller.h"
+#endif
 #include "clu/browser/ui/views/frame/clu_shell.h"
+#include "clu/browser/ui/webui/clu_space_history_guard.h"
 #include "clu/browser/ui/webui/clu_state_builder.h"
 #include "clu/browser/ui/webui/clu_window_state.h"
 #include "ui/views/controls/webview/webview.h"
@@ -25,6 +30,11 @@ CluWindowAppState::CluWindowAppState(CluWindowState& window, Profile* profile)
     settings->ApplyWarnBeforeQuit();
     settings->ApplyAutoUpdate();
     settings->ApplyAutoPictureInPicture(profile);
+    settings->ApplyRestoreWindows(profile);
+#if BUILDFLAG(IS_MAC)
+    // The notch's beta switches (beta.notchCommandBar, beta.notchNowPlaying); off, it registers and watches nothing.
+    CluNotchController::EnsureCreated();
+#endif
   }
   if (CluImportService* import = CluImportService::Get()) {
     import_observation_.Observe(import);
@@ -58,6 +68,13 @@ void CluWindowAppState::Fill(WindowSnapshot& s) {
                                                .done = p.done,
                                                .total = p.total,
                                                .skipped = p.skipped};
+    for (const ImportStep& step : p.steps) {
+      const char* state = step.state == ImportStep::State::kWaiting   ? "waiting"
+                          : step.state == ImportStep::State::kWorking ? "working"
+                          : step.state == ImportStep::State::kDone    ? "done"
+                                                                      : "failed";
+      s.import_progress->steps.push_back({.id = step.id, .state = state, .count = step.count});
+    }
   }
 }
 
@@ -110,6 +127,8 @@ void CluWindowAppState::Apply(const WindowSnapshot& s) {
 }
 
 void CluWindowAppState::OnAppSettingsChanged() {
+  // beta.spacePrivacy may have turned: tabs already open in a Keep no history space stop or resume recording.
+  CluSpaceHistoryGuard::ApplyToPages(window_->browser());
   // Onboarding may have ended (or, in tests, begun).
   window_->UpdatePageShown();
   window_->MarkDirty();
@@ -120,6 +139,9 @@ void CluWindowAppState::OnImportProgress() {
 }
 
 void CluWindowAppState::OnNativeThemeUpdated(ui::NativeTheme* observed_theme) {
+  if (CluAppSettings* settings = CluAppSettings::Get()) {
+    settings->ApplyDarkWebsites(window_->profile());
+  }
   window_->MarkDirty();
 }
 

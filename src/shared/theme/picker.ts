@@ -3,7 +3,7 @@
 // own, keyboard nudges, the wavy intensity slider whose wave and thumb grow with the value, the grain
 // dial (continuous, keys step 0.05), the preset pages, the popover's place beside the sidebar and the preview throttle.
 import { hexToRgb, hslToRgb, rgbToHex, rgbToHsl, type Rgb } from './space'
-import type { Rect } from '../types'
+import { NOISE_TEXTURES, type Rect } from '../types'
 import type { SpaceTheme, ThemeColor } from './types'
 
 /** The popover, its dotted canvas and their insets (in points). */
@@ -203,12 +203,12 @@ export function wavePath(a: number = waveAmplitude(0.628)): string {
   return parts.join(' ')
 }
 
-/** The dial's scale leaves this many degrees each side of the top. */
+/** The dial's scale starts at the top (12 o'clock, the least grain) and leaves this many degrees before it. */
 export const DIAL_GAP = 15
 
-/** The dial's indicator angle in degrees, clockwise from the top: 0 at DIAL_GAP, 1 at 360 - DIAL_GAP. */
+/** The dial's indicator angle in degrees, clockwise from the top: 0 at the top, 1 at 360 - DIAL_GAP. */
 export function dialAngle(v: number): number {
-  return round(DIAL_GAP + clamp(v, 0, 1) * (360 - 2 * DIAL_GAP), 3)
+  return round(clamp(v, 0, 1) * (360 - DIAL_GAP), 3)
 }
 
 /** The dial value under a pointer at (dx, dy) from the dial's center, continuous as the pointer turns. It
@@ -217,7 +217,7 @@ export function dialValue(dx: number, dy: number, current = 0): number {
   if (!Number.isFinite(dx) || !Number.isFinite(dy) || (dx === 0 && dy === 0)) return round(clamp(current, 0, 1), 3)
   const a = (((Math.atan2(dx, -dy) * 180) / Math.PI) + 360) % 360
   if (a > 360 - DIAL_GAP) return 0
-  return round(clamp((a - DIAL_GAP) / (360 - 2 * DIAL_GAP), 0, 1), 3)
+  return round(clamp(a / (360 - DIAL_GAP), 0, 1), 3)
 }
 
 /** A theme with one more color (at most 3) at the design's starting spot: the complement for the second, then -150 and +150
@@ -237,8 +237,15 @@ export function removeColor(t: SpaceTheme): SpaceTheme {
   return t.colors.length <= 1 ? t : { ...t, colors: t.colors.slice(0, -1) }
 }
 
+/** The dial's center button steps the theme to the next noise texture, after the last back to the first. Junk
+ * reads as the first. */
+export function cycleNoise(noise: number | undefined): number {
+  const n = Number.isInteger(noise) && (noise as number) >= 0 && (noise as number) < NOISE_TEXTURES ? (noise as number) : 0
+  return (n + 1) % NOISE_TEXTURES
+}
+
 export const sameTheme = (a: SpaceTheme, b: SpaceTheme) =>
-  a.intensity === b.intensity && a.grain === b.grain && a.colors.length === b.colors.length && a.colors.every((c, i) => c.h === b.colors[i]?.h && c.s === b.colors[i]?.s)
+  a.intensity === b.intensity && a.grain === b.grain && (a.noise ?? 0) === (b.noise ?? 0) && a.colors.length === b.colors.length && a.colors.every((c, i) => c.h === b.colors[i]?.h && c.s === b.colors[i]?.s)
 
 /**
  * Top-left of the popover: 12 pt right of the sidebar's edge, its top at the anchor's top, kept inside the window.

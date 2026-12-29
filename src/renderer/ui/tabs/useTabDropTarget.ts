@@ -1,4 +1,4 @@
-// Space drop target (02-tabs.md F8): spreads data-space-drop on a space icon so a sidebar drag can drop
+// Space drop target: spreads data-space-drop on a space icon so a sidebar drag can drop
 // there or spring-load into the space after 500 ms; data-drop-hover is true while a drag rests on it.
 import { useDrag } from './useSidebarDrag'
 

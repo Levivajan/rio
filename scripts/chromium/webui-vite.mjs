@@ -1,4 +1,4 @@
-// Vite config for the Chromium WebUI bundles (docs/chromium/PLAN.md 2.3 build.sh, M2). Each WebUI is its own static
+// Vite config for the Chromium WebUI bundles (built by build.sh). Each WebUI is its own static
 // bundle: index.html plus hashed assets/, no inline script or style, nothing loaded from the network. `fake` swaps the
 // Mojo boot for the FakeBridge boot (the ui:fake harness); the product bundle never contains the fake.
 import { resolve } from 'node:path'

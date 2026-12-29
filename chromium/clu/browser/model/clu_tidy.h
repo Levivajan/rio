@@ -10,7 +10,7 @@
 
 class GURL;
 
-// The app settings AI tab's tidy rules (docs/chromium/parity-command.md): shorter titles for pinned tabs and
+// The app settings AI tab's tidy rules: shorter titles for pinned tabs and
 // clearer names for downloads. Apple's on-device model (rio-ai, clu_ai_client.h) answers first where the Mac has
 // one; these rules decide what needs tidying and answer when it cannot. Pure, so clu_unittests covers them.
 namespace clu {
@@ -42,6 +42,19 @@ std::optional<std::string> TidyDownloadName(std::string_view file_name,
 // a number and a topic, a number out of range or twice, fewer than two topics, or no topic shared by two tabs).
 std::optional<std::vector<int>> TidyOrderFromModel(std::string_view answer,
                                                    int count);
+
+// One topic of a Tidy Today answer: its name (lower case) and its tabs' indexes (0-based) in the tabs' own order.
+// The tabs the answer left out form a last group with an empty topic.
+struct TidyGroup {
+  std::string topic;
+  std::vector<int> indexes;
+};
+
+// The same answer as topic groups in tidy order, for the sidebar's Tidy Tabs preview (TidyOrderFromModel is these
+// groups' indexes one after another). Nullopt for the same answers.
+std::optional<std::vector<TidyGroup>> TidyGroupsFromModel(
+    std::string_view answer,
+    int count);
 
 }  // namespace clu
 

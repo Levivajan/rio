@@ -1,6 +1,6 @@
 # Copyright 2026 The Rio Authors. All rights reserved.
 
-# The built-in blocker and Site tweaks (docs/chromium/m7.md). `:core` is pure logic (site keys, tweak rules, the
+# The built-in blocker and Site tweaks. `:core` is pure logic (site keys, tweak rules, the
 # blocker's data), `:store` its SQLite rows, `:service` the profile's rows in memory, `:site` the browser side (the
 # component extension, its rules, the page helper and the navigation throttle). Upstream reaches it only through
 # `:hooks`, a header with no deps, from //chrome/browser:core; //clu/browser/ui/webui links the implementation.
@@ -13,8 +13,14 @@ source_set("core") {
   sources = [
     "clu_blocker_rules.cc",
     "clu_blocker_rules.h",
+    "clu_cookie_banners.cc",
+    "clu_cookie_banners.h",
+    "clu_filter_compiler.cc",
+    "clu_filter_compiler.h",
     "clu_instant_link.cc",
     "clu_instant_link.h",
+    "clu_page_watch_rules.cc",
+    "clu_page_watch_rules.h",
     "clu_site_extension.h",
     "clu_site_key.cc",
     "clu_site_key.h",
@@ -22,7 +28,12 @@ source_set("core") {
     "clu_tweak_rules.h",
   ]
   public_deps = [ "//base" ]
-  deps = [ "//url" ]
+  deps = [
+    "//base:i18n",
+    "//net",
+    "//third_party/re2",
+    "//url",
+  ]
 }
 
 source_set("store") {
@@ -50,10 +61,25 @@ source_set("service") {
   ]
 }
 
+# Developer Mode of a site: Local State for regular windows, the private profile's memory for private ones.
+source_set("dev_mode") {
+  sources = [
+    "clu_dev_mode.cc",
+    "clu_dev_mode.h",
+  ]
+  public_deps = [ "//base" ]
+  deps = [
+    ":core",
+    "//components/prefs",
+  ]
+}
+
 source_set("site") {
   sources = [
     "clu_blocker.cc",
     "clu_blocker.h",
+    "clu_filter_lists.cc",
+    "clu_filter_lists.h",
     "clu_site_hooks.cc",
     "clu_site_page.cc",
     "clu_site_page.h",
@@ -66,18 +92,25 @@ source_set("site") {
     ":service",
     "//base",
     "//chrome/browser/extensions",
+    "//clu/browser/settings:service",
     "//content/public/browser",
     "//extensions/browser",
   ]
   deps = [
+    "//chrome/browser:browser_process",
+    "//chrome/browser/net",
     "//chrome/browser/profiles:profile",
-    "//clu/browser/settings:service",
+    "//chrome/common:constants",
+    "//clu/browser/settings:registry",
     "//clu/resources",
     "//components/sessions",
     "//extensions/browser/api/declarative_net_request",
     "//extensions/common",
     "//extensions/common:mojom",
     "//extensions/common/api",
+    "//net",
+    "//services/network/public/cpp",
+    "//services/network/public/mojom",
     "//third_party/blink/public/mojom:script_type_mojo_bindings",
     "//ui/base",
     "//url",
@@ -88,7 +121,10 @@ source_set("unit_tests") {
   testonly = true
   sources = [
     "clu_blocker_rules_unittest.cc",
+    "clu_dev_mode_unittest.cc",
+    "clu_filter_compiler_unittest.cc",
     "clu_instant_link_unittest.cc",
+    "clu_page_watch_rules_unittest.cc",
     "clu_site_key_unittest.cc",
     "clu_site_service_unittest.cc",
     "clu_site_store_unittest.cc",
@@ -97,11 +133,13 @@ source_set("unit_tests") {
   data = [ "//clu/test/data/blocker/" ]
   deps = [
     ":core",
+    ":dev_mode",
     ":service",
     ":store",
     "//base",
     "//base/test:test_support",
     "//components/crx_file",
+    "//components/prefs:test_support",
     "//sql",
     "//sql:test_support",
     "//testing/gtest",

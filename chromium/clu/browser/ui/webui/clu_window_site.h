@@ -4,6 +4,7 @@
 #define CLU_BROWSER_UI_WEBUI_CLU_WINDOW_SITE_H_
 
 #include <map>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -23,13 +24,19 @@
 #include "url/gurl.h"
 #include "ui/gfx/geometry/rect.h"
 
+class Profile;
+
 namespace content {
 class WebContents;
 }  // namespace content
 
-// One window's share of M7 (docs/chromium/m7.md): the site, blocker and Site tweaks fields of its tabs, its action row
-// and its profile's extensions in state, the Site controls popover, the extensions menu and the tweak editor in its
-// top overlay, the command table's blocking and tweaks commands, and the anchor its extension popups hang from.
+namespace views {
+class MenuRunner;
+}  // namespace views
+
+// One window's site features: the site, blocker and Site tweaks fields of its tabs, its action row and its profile's
+// extensions in state, the Site controls popover, the extensions menu and the tweak editor in its top overlay, the
+// command table's blocking and tweaks commands, and the anchor its extension popups hang from.
 namespace clu {
 
 class CluSitePage;
@@ -44,10 +51,11 @@ class CluWindowSite : public CluSiteService::Observer,
   CluWindowSite& operator=(const CluWindowSite&) = delete;
   ~CluWindowSite() override;
 
-  // Adds the M7 fields to the window's snapshot.
+  // Adds the site fields to the window's snapshot.
   void Fill(WindowSnapshot& s);
 
-  // blocking.turnOff, blocking.turnOn, tweaks.open, tweaks.zap and tweaks.toggle on the page the window shows.
+  // blocking.turnOff, blocking.turnOn, tweaks.open, tweaks.zap, tweaks.toggle and devMode.toggle on the page the
+  // window shows.
   // nullopt for any other id; false when the command cannot run now (no site, a private window).
   std::optional<bool> DispatchCommand(std::string_view id, bool run);
 
@@ -69,10 +77,17 @@ class CluWindowSite : public CluSiteService::Observer,
   bool HasRow(const std::string& tab_id);
   // Closes every prompt of the top overlay (zap mode needs the page clickable).
   void ClosePrompts();
-  // Developer Mode of `site`: the user's choice, else on for local sites. SetDevMode stores the choice, and
-  // every window publishes it.
+  // Developer Mode of `site` in regular windows: the user's choice, else on for local sites. SetDevMode stores the
+  // choice, and every window publishes it.
   static bool IsDevMode(const std::string& site);
   static void SetDevMode(const std::string& site, bool on);
+  // The same for this window: a private window keeps its choices in memory (clu_dev_mode.h).
+  bool DevModeHere(const std::string& site);
+  void SetDevModeHere(const std::string& site, bool on);
+  // Refresh Without Cache: whether `site`, or the page in `contents`, reloads from the network here.
+  bool ReloadsWithoutCacheHere(const std::string& site);
+  bool ReloadsWithoutCache(content::WebContents* contents);
+  void SetReloadsWithoutCacheHere(const std::string& site, bool on);
 
   // ---- surfaces ---------------------------------------------------------------------------------------------------
 
@@ -80,12 +95,40 @@ class CluWindowSite : public CluSiteService::Observer,
   void OpenSiteControls(const gfx::Rect& anchor);
   // extensions.openMenu: the extensions menu under its button.
   void OpenExtensionsMenu(const gfx::Rect& anchor);
+  // Any other light-dismiss popover of the top overlay under `anchor` (Reader's look, the Translate panel).
+  void OpenPopover(const std::string& surface, const gfx::Rect& anchor);
   // tweaks.openEditor: the editor docked right over the page card, for row `tab_id` (shown first when it is not the
   // window's front row). The IpcError reason on failure: "not-found", "no-site", "private-window".
   base::expected<void, std::string> OpenTweakEditor(const std::string& tab_id);
 
-  // extensions.runAction: the popup of extension `id` hangs from `anchor`. False for an unknown extension.
+  // extensions.openActionMenu: Chromium's own menu for the action of extension `id`, at `anchor` (`light` as
+  // ScopedMenuAppearance takes it). False for an unknown extension.
+  bool OpenActionMenu(const std::string& id,
+                      const gfx::Rect& anchor,
+                      std::optional<bool> light);
+  // extensions.runAction: the popup of extension `id` hangs from `anchor`; an action that does nothing on this page
+  // opens its menu there, as Chromium's button does. False for an unknown extension.
   bool RunAction(const std::string& id, const gfx::Rect& anchor);
+
+  // The menu bar's Extensions menu: the extensions as the last published action row lists them, and a pick of one,
+  // which runs its action as Chromium's keyboard shortcut for it does. False when `id` cannot run on this page.
+  const std::optional<ActionRowSnapshot>& action_row() const {
+    return action_row_;
+  }
+  bool RunActionFromMenuBar(const std::string& id);
+  // Extensions ▸ Pin Extensions ▸: pins the extension to the URL field, or unpins it. False when nothing changed.
+  bool TogglePinFromMenuBar(const std::string& id);
+
+  // ---- blocked pop-ups --------------------------------------------------------------------------------------------
+
+  // siteControls.openPopups: the list of row `tab_id`'s blocked pop-ups at `anchor`. False without the row's page.
+  bool OpenBlockedPopups(const std::string& tab_id, const gfx::Rect& anchor);
+  // siteControls.showPopups: opens the blocked pop-up `popup_id` of the page, or all of them, in the page's order and
+  // as the page asked. False when there is none to open.
+  bool ShowBlockedPopups(const std::string& tab_id, std::optional<int> popup_id);
+  // siteControls.allowPopups and popups.alwaysAllow: Chromium's pop-up setting for the page's site, then its blocked
+  // ones open. The IpcError reason on failure: "not-found", "no-site", "managed".
+  base::expected<void, std::string> AllowPopups(const std::string& tab_id);
 
   // ToolbarActionsModel::Observer:
   void OnToolbarActionAdded(const ToolbarActionsModel::ActionId& id) override;
@@ -101,6 +144,16 @@ class CluWindowSite : public CluSiteService::Observer,
   void OnTweakChanged(const std::string& site) override;
 
  private:
+  class PopupWatch;
+
+  // The window's off-the-record profile, or null in a regular window.
+  Profile* private_profile();
+
+  // The page's blocked pop-ups for its row; from then on a new one publishes.
+  // The page the blocked pop-ups of row `tab_id` are about: the open Peek's while it covers the row, else the row's.
+  content::WebContents* PopupPageOf(const std::string& tab_id);
+  std::vector<BlockedPopupSnapshot> BlockedPopupsOf(
+      content::WebContents* contents);
   // A popover or panel in the top overlay; `done` runs when it closes, however it closes.
   std::string OpenSurface(const std::string& surface,
                           const gfx::Rect& rect,
@@ -127,6 +180,9 @@ class CluWindowSite : public CluSiteService::Observer,
   std::vector<ExtensionInfoSnapshot> extensions_;
   raw_ptr<content::WebContents> actions_contents_ = nullptr;
   GURL actions_url_;
+  std::unique_ptr<views::MenuRunner> action_menu_runner_;
+  // By the blocker's list of each page the window has filled a row from.
+  std::map<const void*, std::unique_ptr<PopupWatch>> popup_watches_;
   std::map<std::string, base::CallbackListSubscription> icon_subscriptions_;
   std::vector<base::CallbackListSubscription> subscriptions_;
   PrefChangeRegistrar dev_mode_prefs_;

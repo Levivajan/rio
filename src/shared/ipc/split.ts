@@ -46,5 +46,11 @@ export const splitIpc = {
   /** The media bar's previous and next track buttons: the page's media session handles them, as the system keys do. */
   'media.previous': defineCommand({ input: z.object({ tabId: id() }).strict() }),
   'media.next': defineCommand({ input: z.object({ tabId: id() }).strict() }),
-  'media.focus': defineCommand({ input: z.object({ tabId: id() }).strict() })
+  /** The media bar's ✕: pauses the tab's media and puts the bar away until it plays again. */
+  'media.dismiss': defineCommand({ input: z.object({ tabId: id() }).strict() }),
+  'media.focus': defineCommand({ input: z.object({ tabId: id() }).strict() }),
+  /** The notch's now playing card: the page's media session sends its video to picture in picture. */
+  'media.pictureInPicture': defineCommand({ input: z.object({ tabId: id() }).strict() }),
+  /** The notch card's scrubber: the page's media session seeks to `positionMs` (at most a week in). */
+  'media.seek': defineCommand({ input: z.object({ tabId: id(), positionMs: int(0, 604_800_000) }).strict() })
 } as const

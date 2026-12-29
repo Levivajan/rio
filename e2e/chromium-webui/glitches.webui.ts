@@ -1,5 +1,5 @@
 // Placement glitches, checked at three sidebar widths: the favorites'
-// unread dot on the favicon's top right corner, the pill's magnifier whole at its inset, and the toast with its
+// unread dot at its tile's lower right corner, the pill's magnifier whole at its inset, and the toast with its
 // shadow inside its view. Shots go to $CLU_SHOTS_DIR/glitches.
 import { mkdirSync } from 'node:fs'
 import { join, resolve } from 'node:path'
@@ -28,22 +28,22 @@ async function rect(ui: Harness, selector: string) {
   return r
 }
 
-test('the unread dot sits on the favicon\'s top right corner at every width, hovered or not', async ({ ui }) => {
+test('the unread dot keeps 10 pt from the tile\'s lower right corner at every width, hovered or not', async ({ ui }) => {
   await host(ui, ['tabs', tab(1), 'title'], '(3) Inbox')
   const dot = '.clu-favorite-unread'
   await expect(ui.frame.locator(dot)).toHaveCount(1)
   const tile = ui.frame.locator('.clu-favorite').filter({ has: ui.frame.locator(dot) })
-  const iconSel = '.clu-favorite:has(.clu-favorite-unread) .clu-favorite-icon > :not(.clu-favorite-unread)'
   for (const w of WIDTHS) {
     await setWidth(ui, w)
     for (const hovered of [false, true]) {
       if (hovered) await tile.hover()
-      const icon = await rect(ui, iconSel)
+      const t = await rect(ui, '.clu-favorite-tile:has(> .clu-favorite-unread)')
+      const icon = await rect(ui, '.clu-favorite-tile:has(> .clu-favorite-unread) .clu-favorite-icon')
       const d = await rect(ui, dot)
-      expect(icon.width, `favicon at ${w}`).toBe(16)
-      // Centered half a point inside the corner: 3 of its 5 points over the icon, 2 past it, at every width.
-      expect(d.x + d.width / 2 - (icon.x + icon.width), `dot x at ${w}`).toBeCloseTo(-0.5, 1)
-      expect(d.y + d.height / 2 - icon.y, `dot y at ${w}`).toBeCloseTo(0.5, 1)
+      expect(d.width, `dot at ${w}`).toBe(5)
+      expect(t.x + t.width - (d.x + d.width / 2), `dot x at ${w}`).toBeCloseTo(10, 1)
+      expect(t.y + t.height - (d.y + d.height / 2), `dot y at ${w}`).toBeCloseTo(10, 1)
+      expect(d.x, `clear of the favicon at ${w}`).toBeGreaterThanOrEqual(icon.x + icon.width)
     }
     await shot(ui, `b49-unread-${w}`)
     await ui.page.mouse.move(900, 400)

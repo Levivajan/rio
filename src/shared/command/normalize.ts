@@ -1,4 +1,4 @@
-// URL display for the command bar (04-command F12): IDNA hosts shown in Unicode unless the label could spoof another
+// URL display for the command bar: IDNA hosts shown in Unicode unless the label could spoof another
 // host. Dedupe keys and the tracking strip are the scaffold's one policy in src/shared/url.ts (normalizeForDedupe,
 // stripTracking); this file does not repeat them.
 

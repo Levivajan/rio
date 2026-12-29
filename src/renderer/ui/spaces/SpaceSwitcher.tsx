@@ -1,4 +1,4 @@
-// Space switcher row (docs/plan/03-spaces.md "Switcher row"): left-aligned after the
+// Space switcher row: left-aligned after the
 // archive button, a 32 box per space holding its emoji, or an 8 pt dot for a space without one (no
 // letter discs); inactive glyphs take the sidebar's tint, the active one shows in full (a dot goes dark), and the
 // tooltip has the profile chip and the ⌃N keycaps. The boxes shrink evenly; past their minimums inactive spaces become
@@ -15,6 +15,7 @@ import { openMenuAt, openSpaceMenu, RENAME_SPACE_EVENT } from '../tabs/renaming'
 import { useTabDropTarget } from '../tabs/useTabDropTarget'
 import { DRAG_THRESHOLD, dropGap, reorderTarget, type IconSlot } from './reorderDrag'
 import { switcherLayout } from './switcherLayout'
+import { getSwipeBlend, subscribeSwipeBlend } from '../theme/swipeBlend'
 import './spaces.css'
 import { clu } from '../../common/clu'
 
@@ -76,6 +77,22 @@ function SpaceButton({ spaceId, index, active, dot, dragDx, drop, onDragStart }:
   )
 }
 
+/** During a swipe the active look passes from the space it leaves to its neighbour with the strip (spaces.css
+ *  `data-ink`): written on each blend change, no render. */
+export function inkIcons(row: HTMLElement | null): void {
+  const blend = getSwipeBlend()
+  for (const el of row?.querySelectorAll<HTMLElement>('.clu-space-icon') ?? []) {
+    const ink = !blend ? null : el.dataset.spaceId === blend.targetSpaceId ? blend.fraction : el.getAttribute('aria-pressed') === 'true' ? 1 - blend.fraction : null
+    if (ink === null) {
+      el.style.removeProperty('--swipe-ink')
+      delete el.dataset.ink
+    } else {
+      el.style.setProperty('--swipe-ink', String(ink))
+      el.dataset.ink = ''
+    }
+  }
+}
+
 /** While the window's New Space panel is open, the bar marks where the new space will go and drops the "+". */
 export function SpaceSwitcher({ creating = false }: { creating?: boolean }) {
   const windowId = useWindowId() ?? ''
@@ -93,6 +110,12 @@ export function SpaceSwitcher({ creating = false }: { creating?: boolean }) {
     ro.observe(el)
     return () => ro.disconnect()
   }, [])
+
+  useLayoutEffect(() => {
+    // Again when the switch lands: the blend then runs from the space it left.
+    inkIcons(row.current)
+    return subscribeSwipeBlend(() => inkIcons(row.current))
+  }, [active])
 
   const [drag, setDrag] = useState<Drag | null>(null)
   const dragRef = useRef<Drag | null>(null)

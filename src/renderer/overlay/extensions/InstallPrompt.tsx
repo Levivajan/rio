@@ -1,4 +1,4 @@
-// Install prompt (docs/plan/08-extensions.md F3): the store's install waits on this answer. Cancel is
+// Install prompt: the store's install waits on this answer. Cancel is
 // the first focus, so Enter and Esc both say no.
 import { Dialog } from '../../common/Dialog'
 import { invoke } from '../../common/invoke'

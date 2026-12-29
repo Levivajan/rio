@@ -109,7 +109,7 @@ describe('TweakEditor', () => {
     expect([editor.style.left, editor.style.top, editor.style.width, editor.style.height]).toEqual(['880px', '12px', '380px', '776px'])
   })
 
-  // docs/chromium/fixes.md: the browser shrinks the top overlay to the editor so the page beside it takes clicks; the
+  // The browser shrinks the top overlay to the editor so the page beside it takes clicks; the
   // editor then fills that smaller document instead of drawing off its edge.
   it('draws from the top overlay\'s own origin while it covers only the editor', () => {
     const WIN = '00000000-0000-4000-8000-000000000009'

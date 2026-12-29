@@ -7,16 +7,21 @@
 #include <memory>
 #include <string>
 
+#include "base/functional/callback_forward.h"
 #include "base/memory/weak_ptr.h"
 #include "clu/browser/ui/webui/bridge/bridge_handlers.h"
 
-// The M7 commands (docs/chromium/m7.md): blocking.*, siteControls.*, extensions.* and tweaks.*. The generated guard
+class Profile;
+
+// The site commands: blocking.*, siteControls.*, extensions.* and tweaks.*. The generated guard
 // has checked the surface and the caps; these check what the caps cannot: rows that exist in the calling window, sites
 // a URL really has, extensions the profile really holds, the profile a payload names being the window's own. Site and
-// profile always come from the window and its rows, never from the payload. A private window reads the profile's
-// blocker and tweaks but writes nothing ("private-window").
+// profile come from the window and its rows, never from the payload, but for the three commands Settings runs on the
+// saved profile picked there (tweaks.list, setEnabledForSite, deleteForSite). A private window reads the profile's
+// blocker and tweaks but writes nothing about its pages ("private-window").
 namespace clu {
 
+class CluPageWatch;
 class CluWindowState;
 
 class CluBlockingHandler : public DefaultBlockingHandler {
@@ -27,6 +32,9 @@ class CluBlockingHandler : public DefaultBlockingHandler {
   // mojom::BlockingHandler:
   void SetSiteEnabled(mojom::BlockingSetSiteEnabledInputPtr input,
                       SetSiteEnabledCallback callback) override;
+  // The filter lists the user added (clu_filter_lists.h): how each does, and Update Now.
+  void ListStatus(ListStatusCallback callback) override;
+  void UpdateLists(UpdateListsCallback callback) override;
 
  private:
   base::WeakPtr<CluWindowState> window_;
@@ -45,8 +53,18 @@ class CluSiteControlsHandler : public DefaultSiteControlsHandler {
   void Screenshot(ScreenshotCallback callback) override;
   void SetDevMode(mojom::SiteControlsSetDevModeInputPtr input,
                   SetDevModeCallback callback) override;
+  void SetIgnoreCache(mojom::SiteControlsSetIgnoreCacheInputPtr input,
+                      SetIgnoreCacheCallback callback) override;
   void DevTool(mojom::SiteControlsDevToolInputPtr input,
                DevToolCallback callback) override;
+  void OpenPopups(mojom::SiteControlsOpenPopupsInputPtr input,
+                  OpenPopupsCallback callback) override;
+  void ShowPopups(mojom::SiteControlsShowPopupsInputPtr input,
+                  ShowPopupsCallback callback) override;
+  void AllowPopups(mojom::SiteControlsAllowPopupsInputPtr input,
+                   AllowPopupsCallback callback) override;
+  void ShowCertificate(mojom::SiteControlsShowCertificateInputPtr input,
+                       ShowCertificateCallback callback) override;
   void CaptureText(CaptureTextCallback callback) override;
 
  private:
@@ -74,6 +92,8 @@ class CluExtensionsHandler : public DefaultExtensionsHandler {
                   SetEnabledCallback callback) override;
   void RunAction(mojom::ExtensionsRunActionInputPtr input,
                  RunActionCallback callback) override;
+  void OpenActionMenu(mojom::ExtensionsOpenActionMenuInputPtr input,
+                      OpenActionMenuCallback callback) override;
   void SetPinned(mojom::ExtensionsSetPinnedInputPtr input,
                  SetPinnedCallback callback) override;
   void OpenMenu(mojom::ExtensionsOpenMenuInputPtr input,
@@ -125,6 +145,50 @@ class CluTweaksHandler : public DefaultTweaksHandler {
                      DeleteForSiteCallback callback) override;
 
  private:
+  using ProfileSiteCallback = base::OnceCallback<void(Profile*)>;
+  // Runs `done` with the saved profile `profile_id` once it and its site data are loaded, or null: the three commands
+  // Settings runs on the profile picked there.
+  void WithProfileSite(const std::string& profile_id, ProfileSiteCallback done);
+
+  base::WeakPtr<CluWindowState> window_;
+};
+
+// capture.*: the open Capture with Background dialog (clu_framed_capture.h).
+class CluCaptureHandler : public DefaultCaptureHandler {
+ public:
+  explicit CluCaptureHandler(base::WeakPtr<CluWindowState> window);
+  ~CluCaptureHandler() override;
+
+  // mojom::CaptureHandler:
+  void Preview(mojom::CapturePreviewInputPtr input,
+               PreviewCallback callback) override;
+  void Copy(mojom::CaptureCopyInputPtr input, CopyCallback callback) override;
+
+ private:
+  base::WeakPtr<CluWindowState> window_;
+};
+
+// watches.*: the pages a profile watches for changes (clu_page_watch.h), for Settings' list.
+class CluWatchesHandler : public DefaultWatchesHandler {
+ public:
+  explicit CluWatchesHandler(base::WeakPtr<CluWindowState> window);
+  ~CluWatchesHandler() override;
+
+  // mojom::WatchesHandler:
+  void List(mojom::WatchesListInputPtr input, ListCallback callback) override;
+  void Update(mojom::WatchesUpdateInputPtr input,
+              UpdateCallback callback) override;
+  void Remove(mojom::WatchesRemoveInputPtr input,
+              RemoveCallback callback) override;
+
+ private:
+  // Runs `run` with the watches of the saved profile `profile_id`, loaded first when it is not in use; kNotFound
+  // without them.
+  void WithWatches(
+      const std::string& profile_id,
+      base::OnceCallback<mojom::CallResultPtr(Profile*, CluPageWatch*)> run,
+      base::OnceCallback<void(mojom::CallResultPtr)> callback);
+
   base::WeakPtr<CluWindowState> window_;
 };
 

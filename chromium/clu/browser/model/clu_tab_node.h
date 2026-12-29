@@ -3,12 +3,13 @@
 #ifndef CLU_BROWSER_MODEL_CLU_TAB_NODE_H_
 #define CLU_BROWSER_MODEL_CLU_TAB_NODE_H_
 
+#include <array>
 #include <cstdint>
 #include <optional>
 #include <string>
 #include <string_view>
 
-// One sidebar row of a profile's tab tree (docs/plan/02-tabs.md "Model", PLAN 7.2 tab_nodes). A tab row is a tab
+// One sidebar row of a profile's tab tree (tab_nodes). A tab row is a tab
 // whether or not a page exists for it: a row without a live WebContents is unloaded. Each Clu profile is one
 // Chromium profile with its own model, so rows carry no profile id; the model's profile is theirs.
 namespace clu {
@@ -22,6 +23,11 @@ inline constexpr size_t kMaxFolderName = 200;
 // The cap on a stored page title (UTF-8 bytes; the state cap is 1,024 UTF-16 units on top).
 inline constexpr size_t kMaxNodeTitle = 4096;
 inline constexpr char kDefaultFolderName[] = "Untitled";
+// GROUP_COLORS in src/shared/groups.ts: Chromium's tab_groups::TabGroupColorId in its order. MAX_GROUP_NAME there is
+// kMaxFolderName, where CleanName() cuts.
+inline constexpr std::array<std::string_view, 9> kGroupColors = {
+    "grey", "blue", "red", "yellow", "green", "pink", "purple", "cyan",
+    "orange"};
 
 enum class Section { kFavorite, kPinned, kToday };
 enum class NodeKind { kTab, kFolder };
@@ -41,7 +47,7 @@ struct TabNode {
 
   bool is_tab() const { return kind == NodeKind::kTab; }
   bool is_folder() const { return kind == NodeKind::kFolder; }
-  // Favorites and pinned tabs: they have a pinned URL and reset to it on close (F9).
+  // Favorites and pinned tabs: they have a pinned URL and reset to it on close.
   bool anchored() const { return section != Section::kToday; }
 
   std::string id;
@@ -71,7 +77,32 @@ struct TabNode {
   int64_t created_at = 0;
   // One emoji grapheme on a folder or a pinned row.
   std::optional<std::string> custom_icon;
+  // The tab group the row is in, or empty. Pinned and Today tabs only; the members
+  // of a group are neighbours in one list.
+  std::string group_id;
+  // The container whose cookies and site data the row's page uses, or empty for the profile's own.
+  std::string container_id;
 };
+
+// A named, colored, collapsible run of neighbouring tab rows in one list of one space. A group without rows does not
+// exist: CluTabTree drops it with its last row.
+struct TabGroup {
+  TabGroup();
+  TabGroup(const TabGroup&);
+  TabGroup& operator=(const TabGroup&);
+  TabGroup(TabGroup&&);
+  TabGroup& operator=(TabGroup&&);
+  ~TabGroup();
+
+  std::string id;
+  std::string space_id;
+  std::string name;
+  // One of kGroupColors.
+  std::string color = "blue";
+  bool collapsed = false;
+};
+
+bool IsGroupColor(std::string_view color);
 
 // Where a structural change puts a node (DropTarget in src/shared/tabs.ts). `index` counts the target list without
 // the node being moved.
@@ -93,6 +124,9 @@ struct DropTarget {
   // Pinned only: the folder, or empty for the pinned root.
   std::string parent_id;
   int index = 0;
+  // The tab group a dropped tab joins at an edge of it. Between two rows of one group a tab always joins, and without
+  // this it stays out at the edges.
+  std::string group_id;
 };
 
 // Why the tree refused a change (MoveRejection in src/shared/tabs.ts, plus a URL the tab policy refuses).

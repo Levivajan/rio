@@ -7,6 +7,7 @@
 #include "base/strings/strcat.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/string_split.h"
+#include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
 
 namespace clu {
@@ -234,6 +235,73 @@ std::vector<MenuItem> ShareItems(const RowMenuInput& input, bool has_link) {
 
 }  // namespace
 
+MenuItem GroupSubmenu(const RowMenuInput& input) {
+  std::vector<MenuItem> items;
+  items.push_back(MenuItem::Item(kMenuGroupNew, "New Group"));
+  if (!input.groups.empty()) {
+    items.push_back(MenuItem::Separator());
+    for (const auto& [id, name] : input.groups) {
+      items.push_back(MenuItem::Check(base::StrCat({kMenuGroupPick, id}),
+                                      Label(name), id == input.node.group_id));
+    }
+  }
+  if (!input.node.group_id.empty()) {
+    items.push_back(MenuItem::Separator());
+    items.push_back(MenuItem::Item(kMenuGroupLeave, "Remove from Group"));
+  }
+  return MenuItem::Submenu(kMenuGroup, "Tab Group", std::move(items));
+}
+
+MenuItem ContainerSubmenu(const MenuChoices& containers,
+                          const std::optional<std::string>& current) {
+  std::vector<MenuItem> items;
+  items.push_back(
+      MenuItem::Check(kMenuContainerNone, "None", current && current->empty()));
+  for (const auto& [id, name] : containers) {
+    items.push_back(MenuItem::Check(base::StrCat({kMenuContainerPick, id}),
+                                    Label(name), current == id));
+  }
+  items.push_back(MenuItem::Separator());
+  items.push_back(MenuItem::Item(kMenuContainerNew, "New Container"));
+  return MenuItem::Submenu(kMenuContainer, "Container", std::move(items));
+}
+
+std::vector<MenuItem> GroupMenuItems(const TabGroup& group) {
+  std::vector<MenuItem> colors;
+  for (std::string_view color : kGroupColors) {
+    std::string label(color);
+    label[0] = base::ToUpperASCII(label[0]);
+    colors.push_back(MenuItem::Check(base::StrCat({kMenuGroupColorPick, color}),
+                                     std::move(label), color == group.color));
+  }
+  std::vector<MenuItem> items;
+  items.push_back(MenuItem::Item(kMenuGroupRename, "Rename…"));
+  items.push_back(
+      MenuItem::Submenu(kMenuGroupColor, "Color", std::move(colors)));
+  items.push_back(MenuItem::Separator());
+  items.push_back(MenuItem::Item(kMenuGroupNewTab, "New Tab in Group"));
+  items.push_back(MenuItem::Separator());
+  items.push_back(MenuItem::Item(kMenuGroupUngroup, "Ungroup"));
+  items.push_back(MenuItem::Item(kMenuGroupClose, "Close Group"));
+  return items;
+}
+
+std::vector<MenuItem> SpaceContainerItems(const MenuChoices& containers,
+                                          const std::string& current) {
+  if (containers.empty()) {
+    return {};
+  }
+  std::vector<MenuItem> items;
+  items.push_back(
+      MenuItem::Check(kMenuSpaceContainerNone, "None", current.empty()));
+  for (const auto& [id, name] : containers) {
+    items.push_back(MenuItem::Check(base::StrCat({kMenuSpaceContainerPick, id}),
+                                    Label(name), id == current));
+  }
+  return {MenuItem::Submenu(kMenuSpaceContainer, "Default Container",
+                            std::move(items))};
+}
+
 std::vector<MenuItem> RowMenuItems(const RowMenuInput& input) {
   const TabNode& tab = input.node;
   const bool pinned = tab.section == Section::kPinned;
@@ -277,6 +345,19 @@ std::vector<MenuItem> RowMenuItems(const RowMenuInput& input) {
   items.push_back(MenuItem::Item(kMenuDuplicate, "Duplicate"));
   items.push_back(MenuItem::Submenu(kMenuMoveTo, "Move to",
                                     RowMoveToItems(tab, input.spaces)));
+  if (!favorite) {
+    items.push_back(GroupSubmenu(input));
+  }
+  MenuItem container = ContainerSubmenu(input.containers, tab.container_id);
+  if (!input.site.empty() && !input.site_container.empty()) {
+    container.submenu.insert(
+        container.submenu.end() - 1,
+        MenuItem::Check(kMenuContainerSite,
+                        base::StrCat({"Always Open ", Label(input.site), " in ",
+                                      Label(input.site_container)}),
+                        input.site_ruled));
+  }
+  items.push_back(std::move(container));
   items.push_back(MenuItem::Separator());
   if (pinned) {
     items.push_back(MenuItem::Item(kMenuPin, "Remove Pin"));
@@ -296,7 +377,28 @@ std::vector<MenuItem> RowMenuItems(const RowMenuInput& input) {
   return items;
 }
 
-std::vector<MenuItem> PrivateRowMenuItems(const std::string& url, bool muted) {
+namespace {
+
+// A Blank Window's Move to: the top of a space's Today.
+std::vector<MenuItem> BlankMoveToItems(const std::vector<MoveToSpace>& spaces,
+                                       std::string_view prefix) {
+  std::vector<MenuItem> items;
+  for (const MoveToSpace& space : spaces) {
+    items.push_back(MenuItem::Item(
+        MoveToId({.kind = MoveToPick::Kind::kToday, .space_id = space.id},
+                 prefix),
+        Label(space.name)));
+  }
+  return items;
+}
+
+}  // namespace
+
+std::vector<MenuItem> PrivateRowMenuItems(
+    const std::string& url,
+    bool muted,
+    const std::vector<MoveToSpace>& spaces,
+    size_t count) {
   std::vector<MenuItem> items;
   items.push_back(MenuItem::Item(kMenuCopyLink, "Copy Link",
                                  !url.empty() && url != "about:blank"));
@@ -304,6 +406,15 @@ std::vector<MenuItem> PrivateRowMenuItems(const std::string& url, bool muted) {
   items.push_back(MenuItem::Item(kMenuRename, "Rename…"));
   items.push_back(MenuItem::Item(kMenuDuplicate, "Duplicate"));
   items.push_back(MenuItem::Item(kMenuMute, muted ? "Unmute" : "Mute"));
+  if (!spaces.empty()) {
+    items.push_back(MenuItem::Submenu(kMenuMoveTo, "Move to",
+                                      BlankMoveToItems(spaces, kMenuMoveTo)));
+    if (count > 1) {
+      items.push_back(
+          MenuItem::Submenu(kMenuBulkMoveTo, "Move All Tabs to",
+                            BlankMoveToItems(spaces, kMenuBulkMoveTo)));
+    }
+  }
   items.push_back(MenuItem::Separator());
   items.push_back(MenuItem::Item(kMenuClose, "Close"));
   return items;
@@ -312,7 +423,9 @@ std::vector<MenuItem> PrivateRowMenuItems(const std::string& url, bool muted) {
 std::vector<MenuItem> MultiMenuItems(size_t count,
                                      const std::vector<MoveToSpace>& spaces,
                                      bool favorites_full,
-                                     bool can_split) {
+                                     bool can_split,
+                                     bool can_group,
+                                     const MenuChoices& containers) {
   std::vector<MenuItem> items;
   items.push_back(
       MenuItem::Item(kMenuBulkArchive, CountLabel("Archive", count, "")));
@@ -322,6 +435,9 @@ std::vector<MenuItem> MultiMenuItems(size_t count,
   items.push_back(MenuItem::Item(
       kMenuBulkSplit, "Add to Split View",
       can_split && count >= 2 && count <= kMaxSplitTabs));
+  items.push_back(MenuItem::Item(
+      kMenuBulkGroup, CountLabel("New Group with", count, ""), can_group));
+  items.push_back(ContainerSubmenu(containers, std::nullopt));
   items.push_back(MenuItem::Separator());
   items.push_back(MenuItem::Item(kMenuBulkCopy, "Copy URLs"));
   items.push_back(MenuItem::Item(kMenuBulkCopyMarkdown, "Copy URLs as Markdown"));
@@ -378,17 +494,92 @@ std::vector<MenuItem> NewMenuItems() {
   items.push_back(MenuItem::Item(kMenuNewSpace, "New Space"));
   items.push_back(MenuItem::Item(kMenuNewFolder, "New Folder"));
   items.push_back(MenuItem::Separator());
+  // Both rows dimmed (the popover draws New Canvas's ⌃⇧E). Site tweaks open from the address menu and the command
+  // bar.
+  items.push_back(MenuItem::Item(kMenuNewCanvas, "New Canvas", false));
+  items.push_back(MenuItem::Item(kMenuNewSiteTweak, "New Site Tweak", false));
+  items.push_back(MenuItem::Separator());
   items.push_back(MenuItem::Keyed(kMenuNewSplit, "New Split", "split.add"));
   items.push_back(
       MenuItem::Keyed(kMenuNewTab, "New Tab", "commandbar.newTab"));
   return items;
 }
 
-std::vector<MenuItem> MoreMenuItems() {
+std::vector<MenuItem> MoreMenuItems(bool loading) {
   std::vector<MenuItem> items;
-  items.push_back(MenuItem::Keyed(kMenuReload, "Reload", "nav.reload"));
+  items.push_back(loading ? MenuItem::Keyed(kMenuStop, "Stop", "nav.stop")
+                          : MenuItem::Keyed(kMenuReload, "Reload",
+                                            "nav.reload"));
   items.push_back(MenuItem::Keyed(kMenuToggleSidebar, "Toggle Sidebar",
                                   "sidebar.toggle"));
+  return items;
+}
+
+std::vector<MenuItem> ReloadMenuItems(bool has_site, bool no_cache) {
+  std::vector<MenuItem> items;
+  items.push_back(MenuItem::Keyed(kMenuReload, "Reload", "nav.reload"));
+  items.push_back(
+      MenuItem::Keyed(kMenuHardReload, "Hard Reload", "nav.hardReload"));
+  items.push_back(MenuItem::Check(kMenuNoCache, "Refresh Without Cache",
+                                  no_cache, has_site));
+  items.push_back(MenuItem::Separator());
+  items.push_back(
+      MenuItem::Item(kMenuClearCache, "Clear Cache and Refresh", has_site));
+  items.push_back(
+      MenuItem::Item(kMenuClearCookies, "Clear Cookies and Refresh", has_site));
+  return items;
+}
+
+std::vector<MenuItem> AddressMenuItems(bool has_site,
+                                       bool toolbar_shown,
+                                       bool full_url,
+                                       bool can_watch,
+                                       bool watched) {
+  std::vector<MenuItem> items;
+  MenuItem copy = MenuItem::Keyed(kMenuCopyUrl, "Copy URL", "edit.copyUrl");
+  copy.enabled = has_site;
+  items.push_back(std::move(copy));
+  items.push_back(MenuItem::Item(kMenuCopyUrlMarkdown, "Copy URL as Markdown",
+                                 has_site));
+  items.push_back(MenuItem::Separator());
+  items.push_back(MenuItem::Item(kMenuCapture, "Capture…", has_site));
+  items.push_back(
+      MenuItem::Item(kMenuCaptureFullPage, "Capture Full Page", has_site));
+  items.push_back(MenuItem::Item(
+      kMenuWatchPage,
+      watched ? "Stop Notifying Me of Changes" : "Notify Me of Changes",
+      can_watch));
+  items.push_back(MenuItem::Item(kMenuManageExtensions, "Manage Extensions…"));
+  items.push_back(MenuItem::Separator());
+  if (toolbar_shown) {
+    items.push_back(MenuItem::Item(
+        kMenuFullUrl, full_url ? "Hide Full URL" : "Show Full URL"));
+  }
+  items.push_back(MenuItem::Keyed(
+      kMenuToolbar, toolbar_shown ? "Hide Toolbar" : "Show as Toolbar",
+      "shell.toolbar"));
+  return items;
+}
+
+std::vector<MenuItem> SplitMenuItems(bool side_by_side_shown,
+                                     bool stacked_shown,
+                                     bool can_add) {
+  auto item = [](const char* id, const char* label, const char* icon,
+                 bool enabled) {
+    MenuItem out = MenuItem::Item(id, label, enabled);
+    out.icon = icon;
+    return out;
+  };
+  std::vector<MenuItem> items;
+  items.push_back(item(kMenuSplitRight, "Add Right Split", kMenuIconSplitRight,
+                       can_add && !stacked_shown));
+  items.push_back(item(kMenuSplitLeft, "Add Left Split", kMenuIconSplitLeft,
+                       can_add && !stacked_shown));
+  items.push_back(MenuItem::Separator());
+  items.push_back(item(kMenuSplitTop, "Add Top Split", kMenuIconSplitTop,
+                       can_add && !side_by_side_shown));
+  items.push_back(item(kMenuSplitBottom, "Add Bottom Split",
+                       kMenuIconSplitBottom, can_add && !side_by_side_shown));
   return items;
 }
 
@@ -406,6 +597,10 @@ std::vector<std::string> EnabledLeaves(const std::vector<MenuItem>& items) {
     }
   }
   return out;
+}
+
+bool FocusPageAfterMenu(bool renaming, bool overlay_open) {
+  return !renaming && !overlay_open;
 }
 
 }  // namespace clu

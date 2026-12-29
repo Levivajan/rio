@@ -32,7 +32,7 @@ describe('paletteRows', () => {
     expect(paletteRows(registry([]), table)).toEqual([])
   })
 
-  // 04-command F8 rows and where each comes from now: a table entry (any lane's module) or a provider.
+  // Command bar action rows and where each comes from: a table entry (any module's) or a provider.
   const F8: Record<string, string> = {
     'sidebar.toggle': 'sidebar.toggle',
     'tab.copyUrl': 'edit.copyUrl',
@@ -48,9 +48,9 @@ describe('paletteRows', () => {
     'window.new': 'window.new'
   }
 
-  it('the F8 rows are command table entries', () => {
+  it('the action rows are command table entries', () => {
     expect(Object.keys(F8).length + 1).toBe(13)
-    // spaces.newSpace is added by the spaces lane's own table module, which merges separately.
+    // spaces.newSpace is added by the spaces module's own table module.
     const pending = commandEntry('spaces.newSpace') ? [] : ['space.create']
     for (const [row, id] of Object.entries(F8)) {
       if (pending.includes(row)) continue
@@ -107,6 +107,7 @@ describe('matchActions', () => {
   it('marks a row whose title or alias is the whole query as exact and puts it first', () => {
     expect(matchActions(rows, 'toggle sidebar')[0]).toEqual({ ...rows[0], exact: true })
     expect(matchActions(rows, 'Settings…')[0]).toMatchObject({ id: 'settings.open', exact: true })
+    expect(matchActions(rows, 'settings')[0]).toMatchObject({ id: 'settings.open', exact: true })
     expect(matchActions(rows, 'PREFERENCES')[0]).toMatchObject({ id: 'settings.open', exact: true })
     expect(matchActions(rows, 'toggle')[0]?.exact).toBeUndefined()
   })

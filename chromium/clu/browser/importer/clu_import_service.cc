@@ -3,6 +3,7 @@
 #include "clu/browser/importer/clu_import_service.h"
 
 #include <algorithm>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <optional>
@@ -20,6 +21,7 @@
 #include "base/logging.h"
 #include "base/no_destructor.h"
 #include "base/path_service.h"
+#include "base/scoped_observation.h"
 #include "base/strings/strcat.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/string_util.h"
@@ -36,18 +38,36 @@
 #include "chrome/browser/history/history_service_factory.h"
 #include "chrome/browser/password_manager/factories/profile_password_store_factory.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/profiles/profile_observer.h"
 #include "chrome/browser/search_engines/template_url_service_factory.h"
 #include "chrome/common/chrome_paths.h"
 #include "clu/browser/importer/clu_arc_keychain.h"
+#include "clu/browser/importer/clu_bookmark_tree.h"
+#include "clu/browser/importer/clu_browser_export.h"
 #include "clu/browser/importer/clu_chrome_bookmarks.h"
 #include "clu/browser/importer/clu_chrome_history.h"
+#include "clu/browser/importer/clu_firefox_files.h"
+#include "clu/browser/importer/clu_firefox_logins.h"
 #include "clu/browser/importer/clu_import_plan.h"
 #include "clu/browser/importer/clu_import_rules.h"
+#include "clu/browser/importer/clu_import_sources.h"
+#include "clu/browser/importer/clu_native_messaging.h"
+#include "clu/browser/importer/clu_session_file.h"
 #include "clu/browser/importer/clu_site_data.h"
+#include "clu/browser/importer/clu_site_storage.h"
+#include "clu/browser/importer/clu_sidebar_tweaks.h"
+#include "clu/browser/importer/clu_space_files.h"
+#include "clu/browser/model/clu_archive_rules.h"
+#include "clu/browser/model/clu_container_partitions.h"
+#include "clu/browser/model/clu_containers.h"
 #include "clu/browser/model/clu_model_service.h"
+#include "clu/browser/model/clu_store.h"
 #include "clu/browser/multitask/clu_split_rules.h"
 #include "clu/browser/settings/clu_app_settings.h"
 #include "clu/browser/settings/clu_settings_prefs.h"
+#include "clu/browser/settings/clu_settings_registry.h"
+#include "clu/browser/site/clu_site_profile.h"
+#include "clu/browser/site/clu_site_service.h"
 #include "clu/browser/spaces/clu_space_rules.h"
 #include "clu/browser/spaces/clu_spaces_service.h"
 #include "components/autofill/core/browser/data_manager/addresses/address_data_manager.h"
@@ -64,6 +84,7 @@
 #include "components/history/core/browser/url_row.h"
 #include "components/keyed_service/core/service_access_type.h"
 #include "components/password_manager/core/browser/password_form.h"
+#include "components/password_manager/core/browser/password_store/password_store_consumer.h"
 #include "components/password_manager/core/browser/password_store/password_store_interface.h"
 #include "components/password_manager/core/browser/password_store/stored_credential.h"
 #include "components/password_manager/core/browser/password_string.h"
@@ -94,6 +115,9 @@ namespace {
 constexpr char kChromeSource[] = "chrome";
 constexpr char kChromeHistorySource[] = "chrome-history";
 constexpr char kSidebarSource[] = "sidebar";
+// The spaces of the other browsers with one (clu_space_files.h): apart from the sidebar file's, so replacing that import
+// forgets none of them.
+constexpr char kBrowserSpacesSource[] = "browser-spaces";
 constexpr char kSidebarHistorySource[] = "sidebar-history";
 constexpr char kNoProfile[] = "no such Chrome profile";
 constexpr char kCannotFinish[] = "The import couldn’t finish.";
@@ -104,8 +128,6 @@ constexpr char kTooManyProfiles[] =
 
 // Hidden checks point the import at the fixture folder with this switch; the keychain is then never asked.
 constexpr char kImportRootSwitch[] = "rio-import-root";
-// The pinned folder a source profile's bookmarks land in.
-constexpr char kSidebarBookmarksTitle[] = "Imported bookmarks";
 // Extensions past this count are not listed.
 constexpr size_t kMaxExtensions = 500;
 
@@ -127,59 +149,217 @@ std::vector<std::string> KeysOf(const std::vector<ImportNode>& nodes) {
 }
 
 // Local State's import map: {"sidebar|profile:<key>": profile id, "sidebar|space:<key>": space id}.
-std::string MapKey(std::string_view key) {
-  return base::StrCat({kSidebarSource, "|", key});
+std::string MapKey(std::string_view key, std::string_view source = kSidebarSource) {
+  return base::StrCat({source, "|", key});
 }
 
-std::optional<std::string> MappedId(std::string_view key) {
+std::optional<std::string> MappedId(std::string_view key, std::string_view source = kSidebarSource) {
   PrefService* local_state =
       g_browser_process ? g_browser_process->local_state() : nullptr;
   const std::string* id =
-      local_state ? local_state->GetDict(kCluImportMapPref).FindString(MapKey(key))
+      local_state ? local_state->GetDict(kCluImportMapPref).FindString(MapKey(key, source))
                   : nullptr;
   return id ? std::optional<std::string>(*id) : std::nullopt;
 }
 
-void Remember(std::string_view key, const std::string& id) {
+void Remember(std::string_view key, const std::string& id, std::string_view source = kSidebarSource) {
   if (PrefService* local_state =
           g_browser_process ? g_browser_process->local_state() : nullptr) {
     ScopedDictPrefUpdate update(local_state, kCluImportMapPref);
-    update->Set(MapKey(key), id);
+    update->Set(MapKey(key, source), id);
   }
 }
 
-struct BookmarksRead {
+// A Chromium profile's bookmarks: the ones on this Mac, then the account's ("AccountBookmarks", which a browser signed in
+// without sync keeps apart), in one folder. An error only when neither file reads.
+BookmarksResult ReadChromiumBookmarks(const base::FilePath& profile, const std::string& key_profile) {
+  BookmarksResult all;
+  all.error = kBookmarksDamaged;
+  for (const char* name : {"Bookmarks", "AccountBookmarks"}) {
+    const base::FilePath file = profile.Append(name);
+    std::string text;
+    if (!base::PathExists(file) || base::IsLink(file) ||
+        !base::ReadFileToStringWithMaxSize(file, &text, kMaxBookmarksBytes)) {
+      continue;
+    }
+    // Both files give their roots the same names, so the account's get keys of their own.
+    const bool account = !all.error;
+    BookmarksResult read = ParseChromeBookmarks(
+        text, name == std::string_view("Bookmarks") ? key_profile : base::StrCat({key_profile, "/account"}));
+    if (read.error) {
+      continue;
+    }
+    if (!account || all.nodes.empty()) {
+      read.skipped += all.skipped;
+      AppendSkippedItems(read.skipped_items, std::move(all.skipped_items));
+      all = std::move(read);
+      continue;
+    }
+    if (read.nodes.empty()) {
+      continue;
+    }
+    // Its folders join the first file's top folder.
+    const std::string top = all.nodes.front().key;
+    const std::string own = read.nodes.front().key;
+    for (size_t i = 1; i < read.nodes.size(); ++i) {
+      if (read.nodes[i].parent_key == own) {
+        read.nodes[i].parent_key = top;
+      }
+      all.nodes.push_back(std::move(read.nodes[i]));
+    }
+    all.bookmarks += read.bookmarks;
+    all.folders += read.folders;
+    all.skipped += read.skipped;
+    AppendSkippedItems(all.skipped_items, std::move(read.skipped_items));
+  }
+  return all;
+}
+
+// How a source's profile files are laid out.
+enum class ProfileLayout { kChromium, kFirefox, kSystem, kFile };
+
+ProfileLayout LayoutOf(const ChromeImportRequest& request) {
+  switch (request.origin) {
+    case ImportOrigin::kChrome:
+      return ProfileLayout::kChromium;
+    case ImportOrigin::kBrowser:
+      return FindImportSource(request.browser)->engine == ImportEngine::kFirefox ? ProfileLayout::kFirefox
+                                                                                 : ProfileLayout::kChromium;
+    case ImportOrigin::kFile:
+      return ProfileLayout::kFile;
+    case ImportOrigin::kSystem:
+      return ProfileLayout::kSystem;
+  }
+}
+
+// The profile part of the import's map keys.
+std::string KeyProfileOf(const ChromeImportRequest& request) {
+  switch (request.origin) {
+    case ImportOrigin::kChrome:
+      return ChromeImportKeyProfile(request.channel, request.profile_dir);
+    case ImportOrigin::kBrowser:
+      return ImportSourceKeyProfile(*FindImportSource(request.browser), request.profile_dir);
+    case ImportOrigin::kFile:
+      return "file::";
+    case ImportOrigin::kSystem:
+      return "system::";
+  }
+}
+
+struct ProfileRead {
   bool found = false;
   base::FilePath dir;
-  BookmarksResult parsed;
+  BookmarksResult bookmarks;
+  OpenTabsResult tabs;
+  // kFile: everything the file holds.
+  BrowserExport exported;
+  // The browser's own spaces, when they were asked for.
+  SidebarPlan spaces;
+  // The containers `tabs` uses; those of `spaces` are in there.
+  std::vector<SidebarContainerPlan> containers;
 };
 
-BookmarksRead ReadBookmarks(base::FilePath root,
-                            std::string profile_dir,
-                            bool parse) {
-  BookmarksRead read;
-  const std::optional<base::FilePath> dir = ChromeProfilePath(root, profile_dir);
+ProfileRead ReadProfile(base::FilePath root,
+                        ChromeImportRequest request,
+                        int64_t now_ms,
+                        base::FilePath temp_root) {
+  ProfileRead read;
+  const std::string key_profile = KeyProfileOf(request);
+  const ProfileLayout layout = LayoutOf(request);
+  if (layout == ProfileLayout::kFile) {
+    read.found = true;
+    read.exported = ReadBrowserExport(request.file, key_profile, now_ms);
+    read.bookmarks = std::move(read.exported.bookmarks);
+    return read;
+  }
+  if (layout == ProfileLayout::kSystem) {
+    read.found = CheckSystemBrowser(root) == SystemBrowserAccess::kReadable;
+    read.dir = SystemBrowserDir(root);
+    if (read.found && request.bookmarks) {
+      read.bookmarks = ReadSystemBrowserBookmarks(read.dir, key_profile);
+    }
+    return read;
+  }
+  const std::optional<base::FilePath> dir =
+      request.origin == ImportOrigin::kChrome
+          ? ChromeProfilePath(root, request.profile_dir, request.channel)
+          : ImportSourceProfilePath(root, *FindImportSource(request.browser), request.profile_dir);
   if (!dir) {
     return read;
   }
   read.found = true;
   read.dir = *dir;
-  if (!parse) {
-    return read;
+  const bool firefox = layout == ProfileLayout::kFirefox;
+  if (request.bookmarks) {
+    read.bookmarks = firefox ? ReadFirefoxBookmarks(*dir, key_profile, temp_root) : ReadChromiumBookmarks(*dir, key_profile);
+    if (request.origin != ImportOrigin::kChrome && !read.bookmarks.nodes.empty()) {
+      read.bookmarks.nodes.front().title = kImportedBookmarksTitle;
+    }
   }
-  std::string text;
-  if (!base::ReadFileToStringWithMaxSize(dir->Append("Bookmarks"), &text,
-                                         kMaxBookmarksBytes)) {
-    read.parsed.error = kBookmarksDamaged;
-    return read;
+  bool holds_tabs = false;
+  if (request.spaces) {
+    const ImportSource& source = *FindImportSource(request.browser);
+    read.spaces = ReadBrowserSpaces(root, source, *dir, key_profile, temp_root);
+    LimitArchive(read.spaces.archive, now_ms, kArchiveRetentionMs, kArchiveMaxRows, read.spaces.skipped.archive,
+                 read.spaces.skipped_items);
+    holds_tabs = !read.spaces.error && SpacesHoldOpenTabs(source);
   }
-  read.parsed = ParseChromeBookmarks(text, profile_dir);
+  // The open tabs are the spaces' Today tabs already.
+  if (request.tabs && !holds_tabs) {
+    read.tabs = firefox ? ReadFirefoxTabs(*dir, key_profile) : ReadOpenTabs(*dir, key_profile);
+    if (firefox && !read.tabs.tabs.empty()) {
+      read.containers = ReadFirefoxContainers(*dir);
+      std::erase_if(read.containers, [&](const SidebarContainerPlan& c) {
+        return !std::ranges::contains(read.tabs.tabs, c.id, &ImportNode::source_container);
+      });
+    }
+  }
+  return read;
+}
+
+HistoryReadResult ReadProfileHistory(ProfileLayout layout,
+                                     base::FilePath dir,
+                                     int64_t now_ms,
+                                     base::FilePath temp_root) {
+  switch (layout) {
+    case ProfileLayout::kFirefox:
+      return ReadFirefoxHistory(dir, now_ms, temp_root);
+    case ProfileLayout::kSystem:
+      return ReadSystemBrowserHistory(dir, now_ms, temp_root);
+    case ProfileLayout::kChromium:
+    case ProfileLayout::kFile:
+      return ReadChromeHistory(dir.Append("History"), now_ms, temp_root);
+  }
+}
+
+// Firefox keeps its cookies in the open; its passwords open with a key of the profile's own.
+struct FirefoxSecrets {
+  ProfileSecrets secrets;
+  bool locked = false;
+};
+
+FirefoxSecrets ReadFirefoxSecrets(base::FilePath dir,
+                                  bool passwords,
+                                  bool cookies,
+                                  int64_t now_ms,
+                                  base::FilePath temp_root) {
+  FirefoxSecrets read;
+  if (passwords) {
+    FirefoxLogins found = ReadFirefoxLogins(dir, temp_root, &read.secrets.skips);
+    read.secrets.logins = std::move(found.logins);
+    read.locked = found.locked;
+  }
+  if (cookies) {
+    read.secrets.cookies = ReadFirefoxCookies(dir, now_ms, temp_root, &read.secrets.skips);
+  }
   return read;
 }
 
 struct SidebarRead {
   bool found = false;
   SidebarPlan plan;
+  SidebarArchive archive;
+  SidebarSettings settings;
 };
 
 // Local State in the other browser's User Data keeps each profile folder's name (profile.info_cache.<dir>.name):
@@ -213,7 +393,40 @@ void ReadSourceProfileNames(const base::FilePath& root, SidebarPlan& plan) {
   }
 }
 
-SidebarRead ReadSidebar(base::FilePath root) {
+// StorableArchiveItems.json beside the sidebar file; a browser that never archived a tab has none.
+SidebarArchive ReadArchive(const base::FilePath& root, int64_t now_ms) {
+  SidebarArchive archive;
+  const base::FilePath file = SidebarFilePath(root).DirName().Append("StorableArchiveItems.json");
+  if (!base::PathExists(file) || base::IsLink(file)) {
+    return archive;
+  }
+  std::string text;
+  if (!base::ReadFileToStringWithMaxSize(file, &text, kMaxSidebarBytes)) {
+    archive.unreadable = true;
+    return archive;
+  }
+  return ParseSidebarArchive(text, now_ms, kArchiveRetentionMs, kArchiveMaxRows);
+}
+
+// The source's own settings that Rio has too: its preferences in the home folder's Library, and StorableWindows.json
+// beside the sidebar file. A missing or odd file gives none.
+SidebarSettings ReadSidebarSettings(const base::FilePath& root) {
+  constexpr size_t kMaxPreferences = 8 * 1024 * 1024;
+  std::string preferences;
+  const base::FilePath plist =
+      root.Append("Library").Append("Preferences").Append("company.thebrowser.Browser.plist");
+  if (base::IsLink(plist) || !base::ReadFileToStringWithMaxSize(plist, &preferences, kMaxPreferences)) {
+    preferences.clear();
+  }
+  std::string windows;
+  const base::FilePath file = SidebarFilePath(root).DirName().Append("StorableWindows.json");
+  if (base::IsLink(file) || !base::ReadFileToStringWithMaxSize(file, &windows, kMaxSidebarBytes)) {
+    windows.clear();
+  }
+  return ParseSidebarSettings(base::as_byte_span(preferences), windows);
+}
+
+SidebarRead ReadSidebar(base::FilePath root, bool archive, int64_t now_ms) {
   SidebarRead read;
   if (!HasSidebarFile(root)) {
     return read;
@@ -238,14 +451,101 @@ SidebarRead ReadSidebar(base::FilePath root) {
   read.plan = ParseSidebarFile(text);
   if (!read.plan.error) {
     ReadSourceProfileNames(root, read.plan);
+    read.settings = ReadSidebarSettings(root);
+    if (archive) {
+      read.archive = ReadArchive(root, now_ms);
+    }
   }
   return read;
 }
 
-ImportDetection DetectAll(base::FilePath root) {
+// The first rows of a list as the sidebar shows them; what is in a closed folder stays out of sight.
+std::vector<SidebarSpacePreview::Row> PreviewRows(const std::vector<ImportNode>& nodes) {
+  constexpr size_t kMaxRows = 40;
+  std::vector<SidebarSpacePreview::Row> rows;
+  // An open folder's depth, by its key.
+  std::map<std::string, int> open;
+  for (const ImportNode& n : nodes) {
+    int depth = 0;
+    if (!n.parent_key.empty()) {
+      const auto it = open.find(n.parent_key);
+      if (it == open.end()) {
+        continue;
+      }
+      depth = it->second + 1;
+    }
+    if (rows.size() >= kMaxRows) {
+      break;
+    }
+    if (n.folder && !n.collapsed) {
+      open.emplace(n.key, depth);
+    }
+    rows.push_back({.title = n.title_override.value_or(n.title), .folder = n.folder, .depth = depth, .icon = n.icon});
+  }
+  return rows;
+}
+
+SidebarPreview ReadPreview(base::FilePath root) {
+  SidebarPreview preview;
+  const SidebarRead read = ReadSidebar(root, /*archive=*/false, /*now_ms=*/0);
+  if (!read.found) {
+    preview.error = kSidebarUnreadable;
+    return preview;
+  }
+  preview.error = read.plan.error;
+  for (const SidebarSpacePlan& s : read.plan.spaces) {
+    SidebarSpacePreview space;
+    space.key = s.key;
+    space.name = s.name;
+    space.emoji = s.emoji;
+    space.pinned = static_cast<int>(std::ranges::count_if(s.pinned, [](const ImportNode& n) { return !n.folder; }));
+    space.today = static_cast<int>(s.today.size());
+    space.profile_key = s.profile_key;
+    space.theme = s.theme;
+    space.pinned_rows = PreviewRows(s.pinned);
+    space.today_rows = PreviewRows(s.today);
+    preview.spaces.push_back(std::move(space));
+  }
+  for (const SidebarProfilePlan& p : read.plan.profiles) {
+    SidebarProfilePreview profile{.key = p.key, .name = p.name};
+    for (const ImportNode& n : p.favorites) {
+      if (profile.favorites.size() < static_cast<size_t>(kMaxFavorites)) {
+        profile.favorites.push_back(n.title_override.value_or(n.title));
+      }
+    }
+    preview.profiles.push_back(std::move(profile));
+  }
+  return preview;
+}
+
+// `ask_apps`: LaunchServices is asked which Chrome channels are installed (only against the real home folder).
+ImportDetection DetectAll(base::FilePath root, bool ask_apps) {
   ImportDetection detection;
-  detection.chrome = DetectChrome(root);
+  detection.chrome = DetectChrome(
+      root, ask_apps ? InstalledChromeApps() : std::vector<ChromeChannel>());
+  detection.sources = DetectImportSources(root);
+  detection.system = CheckSystemBrowser(root);
   detection.sidebar = HasSidebarFile(root);
+  detection.chrome_seen = !detection.chrome.profiles.empty();
+  for (const ImportSourceDetection& source : detection.sources) {
+    detection.browsers_seen.push_back(source.key);
+  }
+  detection.system_seen = detection.system != SystemBrowserAccess::kNone;
+  detection.other_seen = !detection.browsers_seen.empty() || detection.system_seen;
+  return detection;
+}
+
+// Opens nothing in another browser's folder: only whether the folders, and the sidebar file, are there.
+ImportDetection DetectFolders(base::FilePath root) {
+  ImportDetection detection;
+  if (root.empty()) {
+    return detection;
+  }
+  detection.sidebar = HasSidebarFile(root);
+  detection.chrome_seen = base::DirectoryExists(ChromeDataDir(root));
+  detection.browsers_seen = ImportSourcesSeen(root);
+  detection.system_seen = base::DirectoryExists(SystemBrowserDir(root));
+  detection.other_seen = !detection.browsers_seen.empty() || detection.system_seen;
   return detection;
 }
 
@@ -261,11 +561,7 @@ base::FilePath TempRoot() {
 // Reads of Chrome's History run here, in order after the sweep. Shutdown waits for a read that started, so its copy
 // is always removed.
 scoped_refptr<base::SequencedTaskRunner> HistoryRunner() {
-  static base::NoDestructor<scoped_refptr<base::SequencedTaskRunner>> runner(
-      base::ThreadPool::CreateSequencedTaskRunner(
-          {base::MayBlock(), base::TaskPriority::USER_VISIBLE,
-           base::TaskShutdownBehavior::SKIP_ON_SHUTDOWN}));
-  return *runner;
+  return ImportFileRunner();
 }
 
 // A sidebar profile's History, found and read off the UI thread; nullopt when the profile has no History file.
@@ -287,6 +583,7 @@ struct SidebarExtrasRead {
   BookmarksResult bookmarks;
   std::optional<SidebarSearchEngine> search_engine;
   std::vector<SidebarExtension> extensions;
+  std::vector<SiteTweak> tweaks;
 };
 
 // A Web Store id: 32 letters a to p.
@@ -373,20 +670,22 @@ void ReadExtensions(const base::FilePath& profile, const base::DictValue& prefs,
 
 SidebarExtrasRead ReadSidebarExtras(const base::FilePath& root,
                                     const std::string& key,
-                                    SidebarImportOptions options) {
+                                    SidebarImportOptions options,
+                                    const base::FilePath& temp_root) {
   SidebarExtrasRead read;
+  if (options.tweaks) {
+    read.tweaks = ReadSidebarTweaks(root, temp_root);
+  }
   const std::optional<base::FilePath> dir = SidebarProfileDir(root, key);
   if (!dir || !base::DirectoryExists(*dir)) {
     return read;
   }
   if (options.bookmarks) {
-    std::string text;
-    const base::FilePath file = dir->Append("Bookmarks");
-    if (base::PathExists(file) && !base::IsLink(file) &&
-        base::ReadFileToStringWithMaxSize(file, &text, kMaxBookmarksBytes)) {
-      read.bookmarks = ParseChromeBookmarks(text, "sidebar-bookmarks:" + key);
+    // A profile with no bookmarks file has none to bring, and no error.
+    if (BookmarksResult found = ReadChromiumBookmarks(*dir, "sidebar-bookmarks:" + key); !found.error) {
+      read.bookmarks = std::move(found);
       if (!read.bookmarks.nodes.empty()) {
-        read.bookmarks.nodes.front().title = kSidebarBookmarksTitle;
+        read.bookmarks.nodes.front().title = kImportedBookmarksTitle;
       }
     }
   }
@@ -414,7 +713,7 @@ SidebarExtrasRead ReadSidebarExtras(const base::FilePath& root,
 // its files are only read).
 ProfileSecrets ReadSidebarSecrets(const base::FilePath& root,
                                   const std::string& key,
-                                  SafeStorageKey aes_key,
+                                  const SafeStorageKey& aes_key,
                                   SidebarImportOptions options,
                                   int64_t now_ms,
                                   const base::FilePath& temp_root) {
@@ -469,31 +768,124 @@ password_manager::StoredCredential ToCredential(SidebarLogin& login) {
   return form;
 }
 
-// Writes the logins to the profile's password store and clears their plaintext; how many went in. The store merges a
-// login it already has (same realm, url, username and fields), so a re-import adds nothing.
-int AddLogins(Profile* profile, std::vector<SidebarLogin>& logins) {
-  if (logins.empty()) {
-    return 0;
+password_manager::PasswordStoreInterface* g_password_store_for_testing = nullptr;
+
+// What AddLogins did with the logins it was given.
+struct AddedLogins {
+  int added = 0;
+  // The store couldn't say what it holds, so these didn't go in.
+  int dropped = 0;
+  // The profile is going away before the store answered; the import can't go on.
+  bool profile_gone = false;
+};
+
+// Adds the forms whose primary key (realm, url, username and fields) the store doesn't hold yet. LoginDatabase
+// replaces a login it already has, so adding those would put the other browser's older password over Rio's. A store
+// that shuts down never answers, so the profile going away answers instead. `done` is posted, never run inside the
+// store's reply or the profile's notification, so its owner may delete the adder from it.
+class LoginsAdder : public password_manager::PasswordStoreConsumer, public ProfileObserver {
+ public:
+  LoginsAdder(Profile* profile,
+              scoped_refptr<password_manager::PasswordStoreInterface> store,
+              std::vector<password_manager::StoredCredential> forms,
+              base::OnceCallback<void(AddedLogins)> done)
+      : store_(std::move(store)), forms_(std::move(forms)), done_(std::move(done)) {
+    profile_observation_.Observe(profile);
   }
-  scoped_refptr<password_manager::PasswordStoreInterface> store =
-      ProfilePasswordStoreFactory::GetForProfile(profile, ServiceAccessType::EXPLICIT_ACCESS);
+  LoginsAdder(const LoginsAdder&) = delete;
+  LoginsAdder& operator=(const LoginsAdder&) = delete;
+  ~LoginsAdder() override = default;
+
+  void Start() { store_->GetAllLogins(weak_factory_.GetWeakPtr()); }
+
+  // password_manager::PasswordStoreConsumer:
+  void OnGetPasswordStoreResultsOrErrorFrom(
+      password_manager::PasswordStoreInterface* store,
+      base::expected<std::vector<password_manager::StoredCredential>, password_manager::PasswordStoreBackendError>
+          results_or_error) override {
+    using Key = std::tuple<std::string, GURL, std::u16string, std::u16string, std::u16string>;
+    const auto key_of = [](const password_manager::StoredCredential& form) {
+      return Key(form.signon_realm, form.url, form.username_element, form.username_value, form.password_element);
+    };
+    // A store that can't say what it holds gets nothing, so none of the user's logins is overwritten; they count as
+    // dropped.
+    if (!results_or_error.has_value()) {
+      Answer(AddedLogins{.dropped = static_cast<int>(forms_.size())});
+      return;
+    }
+    std::vector<password_manager::StoredCredential> add;
+    std::set<Key> have;
+    for (const password_manager::StoredCredential& form : *results_or_error) {
+      have.insert(key_of(form));
+    }
+    for (password_manager::StoredCredential& form : forms_) {
+      if (have.insert(key_of(form)).second) {
+        add.push_back(std::move(form));
+      }
+    }
+    const int added = static_cast<int>(add.size());
+    if (!add.empty()) {
+      store_->AddLogins(std::move(add));
+    }
+    Answer(AddedLogins{.added = added});
+  }
+
+  // ProfileObserver:
+  void OnProfileWillBeDestroyed(Profile* profile) override { Answer(AddedLogins{.profile_gone = true}); }
+
+ private:
+  void Answer(AddedLogins added) {
+    if (!done_) {
+      return;
+    }
+    // A late reply from the store or the profile finds nothing to do.
+    weak_factory_.InvalidateWeakPtrs();
+    profile_observation_.Reset();
+    forms_.clear();
+    store_.reset();
+    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(FROM_HERE,
+                                                             base::BindOnce(std::move(done_), added));
+  }
+
+  scoped_refptr<password_manager::PasswordStoreInterface> store_;
+  std::vector<password_manager::StoredCredential> forms_;
+  base::OnceCallback<void(AddedLogins)> done_;
+  base::ScopedObservation<Profile, ProfileObserver> profile_observation_{this};
+  base::WeakPtrFactory<LoginsAdder> weak_factory_{this};
+};
+
+// Writes the logins the profile's password store doesn't have yet and clears their plaintext; `done` gets how many
+// went in. A login the store already has keeps Rio's copy, so a re-import adds nothing. `done` is always posted. The
+// caller holds the adder (null when there is nothing to add) until `done` runs; dropping it drops `done`.
+std::unique_ptr<LoginsAdder> AddLogins(Profile* profile,
+                                       std::vector<SidebarLogin>& logins,
+                                       base::OnceCallback<void(AddedLogins)> done) {
   std::vector<password_manager::StoredCredential> forms;
   forms.reserve(logins.size());
   for (SidebarLogin& login : logins) {
     forms.push_back(ToCredential(login));
   }
+  scoped_refptr<password_manager::PasswordStoreInterface> store =
+      forms.empty() ? nullptr
+      : g_password_store_for_testing
+          ? base::WrapRefCounted(g_password_store_for_testing)
+          : ProfilePasswordStoreFactory::GetForProfile(profile, ServiceAccessType::EXPLICIT_ACCESS);
   if (!store) {
-    return 0;
+    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(FROM_HERE,
+                                                             base::BindOnce(std::move(done), AddedLogins{}));
+    return nullptr;
   }
-  const int added = static_cast<int>(forms.size());
-  store->AddLogins(std::move(forms));
-  return added;
+  auto adder = std::make_unique<LoginsAdder>(profile, std::move(store), std::move(forms), std::move(done));
+  adder->Start();
+  return adder;
 }
 
 network::mojom::CookieManager* g_cookie_manager_for_testing = nullptr;
 
-// Sets the cookies in the profile's cookie jar; `done` gets how many were set and how many were junk or refused.
+// Sets the cookies in the cookie jar of `container_id`, or the profile's own for an empty one; `done` gets how many were
+// set and how many were junk or refused.
 void SetCookies(Profile* profile,
+                const std::string& container_id,
                 const std::vector<SidebarCookie>& rows,
                 base::OnceCallback<void(int set, int bad)> done) {
   int bad = 0;
@@ -540,7 +932,8 @@ void SetCookies(Profile* profile,
   network::mojom::CookieManager* cookies =
       g_cookie_manager_for_testing
           ? g_cookie_manager_for_testing
-          : profile->GetDefaultStoragePartition()->GetCookieManagerForBrowserProcess();
+          : profile->GetStoragePartition(ContainerPartitionConfig(profile, container_id))
+                ->GetCookieManagerForBrowserProcess();
   const net::CookieOptions options = net::CookieOptions::MakeAllInclusive();
   // A reply the pipe drops (the network service restarting) counts as refused, so the barrier always finishes.
   net::CookieInclusionStatus dropped;
@@ -556,12 +949,152 @@ void SetCookies(Profile* profile,
   }
 }
 
+struct ArchiveRows {
+  std::vector<CluModelService::ImportedArchive> rows;
+  std::vector<std::pair<std::string, std::string>> mapped;
+};
+
+// Archived tabs for the archive of a space. One an earlier run brought is never brought again, so one the user deleted
+// stays deleted.
+ArchiveRows PlanArchiveRows(std::vector<SidebarArchiveItem> items,
+                            const std::string& space_id,
+                            const std::map<std::string, std::string>& import_map) {
+  ArchiveRows out;
+  for (SidebarArchiveItem& item : items) {
+    if (import_map.contains(item.key)) {
+      continue;
+    }
+    CluModelService::ImportedArchive row;
+    row.snapshot.archive_id = NewId();
+    row.snapshot.space_id = space_id;
+    row.snapshot.title = std::move(item.title);
+    row.snapshot.url = std::move(item.url);
+    row.reason = item.automatic ? ArchiveReason::kAuto : ArchiveReason::kClose;
+    row.archived_at = item.archived_at;
+    out.mapped.emplace_back(std::move(item.key), row.snapshot.archive_id);
+    out.rows.push_back(std::move(row));
+  }
+  return out;
+}
+
+// A Rio space on `profile_id` for an imported one: the one an earlier import made while it is still in that profile,
+// else a new one with its name, icon and theme.
+struct MadeSpace {
+  std::string id;
+  bool created = false;
+};
+base::expected<MadeSpace, SpacesError> MakeSpace(const SidebarSpacePlan& s,
+                                                 const std::string& profile_id,
+                                                 std::string_view source) {
+  CluSpacesService* spaces = CluSpacesService::Get();
+  const std::optional<std::string> mapped = MappedId(s.key, source);
+  const SpaceEntry* kept = mapped ? spaces->list().FindSpace(*mapped) : nullptr;
+  if (kept && kept->profile_id == profile_id) {
+    return MadeSpace{.id = kept->id};
+  }
+  const std::optional<std::string> name = s.name.empty() ? std::nullopt : std::optional<std::string>(s.name);
+  const std::optional<std::string> color(ImportSpaceColor(spaces->list().spaces().size()));
+  std::optional<SpaceIconInput> icon;
+  if (s.emoji) {
+    icon = SpaceIconInput{.emoji = true, .value = *s.emoji};
+  } else if (s.symbol) {
+    icon = SpaceIconInput{.value = *s.symbol, .symbol = true};
+  }
+  base::expected<std::string, SpacesError> created = spaces->CreateSpace(name, icon, color, profile_id);
+  if (!created.has_value() && icon) {
+    // An emoji or symbol Clu's rules refuse becomes the letter icon.
+    created = spaces->CreateSpace(name, std::nullopt, color, profile_id);
+  }
+  if (!created.has_value()) {
+    return base::unexpected(created.error());
+  }
+  Remember(s.key, created.value(), source);
+  if (s.theme) {
+    if (CluAppSettings* settings = CluAppSettings::Get()) {
+      settings->SetSpaceTheme(created.value(), *s.theme);
+    }
+  }
+  return MadeSpace{.id = created.value(), .created = true};
+}
+
 }  // namespace
+
+// Progress tiles ---------------------------------------------------------------
+
+std::vector<ImportStep> SidebarImportSteps(const SidebarImportOptions& options,
+                                           const SidebarImportResult& result,
+                                           std::string_view phase,
+                                           size_t profile,
+                                           size_t profiles) {
+  // Every profile goes through the phases in this order; "keychain" waits for "secrets".
+  constexpr std::string_view kPhases[] = {"reading", "writing", "history", "extras", "secrets", "site data"};
+  const auto rank = [&](std::string_view p) {
+    return std::ranges::find(kPhases, p == "keychain" ? "secrets" : p) - std::begin(kPhases);
+  };
+  std::vector<ImportStep> steps;
+  const auto add = [&](bool wanted, const char* id, std::string_view in, int count, bool failed = false) {
+    if (!wanted) {
+      return;
+    }
+    using State = ImportStep::State;
+    const auto now = rank(phase);
+    const auto own = rank(in);
+    const bool last = profile + 1 >= profiles;
+    const State state = failed                       ? State::kFailed
+                        : now > own && last          ? State::kDone
+                        : now >= own || profile > 0 ? State::kWorking
+                                                     : State::kWaiting;
+    steps.push_back({.id = id, .state = state, .count = count});
+  };
+  add(!options.secrets_only, "spaces", "writing", result.spaces);
+  add(options.pinned, "pinned", "writing", result.pinned);
+  add(options.favorites, "favorites", "writing", result.favorites);
+  add(options.today, "today", "writing", result.today);
+  add(options.archive, "archive", "writing", result.archived);
+  add(options.history, "history", "history", result.history);
+  add(options.bookmarks, "bookmarks", "extras", result.bookmarks);
+  add(options.extensions, "extensions", "extras", static_cast<int>(result.extensions.size()));
+  add(options.tweaks, "tweaks", "extras", result.tweaks);
+  add(options.passwords, "passwords", "secrets", result.passwords, result.secrets_denied);
+  add(options.cookies, "cookies", "secrets", result.cookies, result.secrets_denied);
+  add(options.autofill, "autofill", "site data", result.addresses);
+  return steps;
+}
+
+std::vector<ImportStep> ProfileImportSteps(const ChromeImportRequest& request,
+                                           const ChromeImportResult& result,
+                                           std::string_view phase) {
+  constexpr std::string_view kPhases[] = {"bookmarks", "spaces", "history", "secrets", "site data"};
+  const auto rank = [&](std::string_view p) {
+    return std::ranges::find(kPhases, p == "keychain" ? "secrets" : p) - std::begin(kPhases);
+  };
+  std::vector<ImportStep> steps;
+  const auto add = [&](bool wanted, const char* id, std::string_view in, int count, bool failed = false) {
+    if (!wanted) {
+      return;
+    }
+    using State = ImportStep::State;
+    const auto now = rank(phase);
+    const auto own = rank(in);
+    steps.push_back({.id = id,
+                     .state = failed       ? State::kFailed
+                              : now > own  ? State::kDone
+                              : now == own ? State::kWorking
+                                           : State::kWaiting,
+                     .count = count});
+  };
+  add(request.bookmarks, "bookmarks", "bookmarks", result.bookmarks);
+  add(request.tabs, "tabs", "bookmarks", result.tabs);
+  add(request.spaces, "spaces", "spaces", result.spaces);
+  add(request.history, "history", "history", result.history);
+  add(request.passwords, "passwords", "secrets", result.passwords, result.secrets_denied || result.passwords_locked);
+  add(request.cookies, "cookies", "secrets", result.cookies, result.secrets_denied);
+  add(request.autofill, "autofill", "site data", result.addresses);
+  return steps;
+}
 
 // ChromeJob --------------------------------------------------------------------
 
-// One Chrome import: resolve the profile directory, load the target space's profile, then bookmarks, then history,
-// then the saved passwords and cookies.
 // A source profile's site data, read off the UI thread: Chrome's and each sidebar profile's folder.
 SiteDataRead ReadSidebarSiteData(const base::FilePath& root,
                                  const std::string& key,
@@ -657,6 +1190,8 @@ std::optional<std::string> ApplySearchEngine(TemplateURLService* urls, const Imp
   return engine.name;
 }
 
+// One profile import (Chrome, another browser, a file one exported): resolve what to read, load the target space's
+// profile, then bookmarks, open tabs, history, and the saved passwords and cookies.
 class CluImportService::ChromeJob {
  public:
   ChromeJob(CluImportService* service,
@@ -672,24 +1207,44 @@ class CluImportService::ChromeJob {
   ~ChromeJob() = default;
 
   void Start() {
-    base::ThreadPool::PostTaskAndReplyWithResult(
-        FROM_HERE, kBlocking,
-        base::BindOnce(&ReadBookmarks, service_->Root(), request_.profile_dir,
-                       request_.bookmarks),
+    // After the sweep of old copies, since some sources are read from one.
+    HistoryRunner()->PostTaskAndReplyWithResult(
+        FROM_HERE,
+        base::BindOnce(&ReadProfile, service_->Root(), request_, service_->NowMs(), TempRoot()),
         base::BindOnce(&ChromeJob::OnRead, weak_factory_.GetWeakPtr()));
   }
 
  private:
-  void OnRead(BookmarksRead read) {
+  // The contract's progress source.
+  const char* progress_source() const { return request_.origin == ImportOrigin::kChrome ? "chrome" : "browser"; }
+
+  void Report(const char* phase, int done = 0) {
+    service_->SetProgress(ImportProgress{.source = progress_source(),
+                                         .phase = phase,
+                                         .done = done,
+                                         .total = done,
+                                         .skipped = result_.skipped,
+                                         .steps = ProfileImportSteps(request_, result_, phase)});
+  }
+
+  void OnRead(ProfileRead read) {
     if (!read.found) {
       LOG(WARNING) << "clu: import " << kNoProfile;
       Answer(base::unexpected(ImportStartError::kNotFound));
       return;
     }
+    if (read.exported.error) {
+      // Nothing is written.
+      Stop(*read.exported.error);
+      return;
+    }
     dir_ = read.dir;
-    bookmarks_ = std::move(read.parsed);
-    service_->SetProgress(
-        ImportProgress{.source = "chrome", .phase = "bookmarks"});
+    bookmarks_ = std::move(read.bookmarks);
+    tabs_ = std::move(read.tabs);
+    exported_ = std::move(read.exported);
+    spaces_ = std::move(read.spaces);
+    tab_containers_ = std::move(read.containers);
+    Report("bookmarks");
     CluSpacesService::Get()->LoadProfile(
         profile_id_,
         base::BindOnce(&ChromeJob::OnProfile, weak_factory_.GetWeakPtr()));
@@ -709,16 +1264,20 @@ class CluImportService::ChromeJob {
 
   void ImportBookmarks() {
     if (!request_.bookmarks) {
-      ReadHistory();
+      ImportTabs();
       return;
     }
     if (bookmarks_.error) {
-      Stop(*bookmarks_.error);
+      // A Bookmarks file that doesn't read counts as skipped; the steps after it still run, as in the sidebar import.
+      LOG(WARNING) << "clu: chrome import skipped bookmarks: " << *bookmarks_.error;
+      ++result_.skipped;
+      ImportTabs();
       return;
     }
     result_.skipped += bookmarks_.skipped;
+    AppendSkippedItems(result_.skipped_items, std::move(bookmarks_.skipped_items));
     if (bookmarks_.nodes.empty() || !model_) {
-      ReadHistory();
+      ImportTabs();
       return;
     }
     model_->GetImportMap(
@@ -731,19 +1290,182 @@ class CluImportService::ChromeJob {
       Stop(kCannotFinish);
       return;
     }
-    ImportRows rows = PlanPinnedRows(
+    // Chrome's folder comes over open, as it always did; the others' as one closed folder without the pages the space
+    // already pins.
+    ImportRows rows = (request_.origin == ImportOrigin::kChrome ? &PlanPinnedRows : &PlanBookmarkRows)(
         bookmarks_.nodes, request_.target_space_id, import_map, model_->tree(),
         base::BindRepeating(&NewId), service_->NowMs());
     model_->AddImportedRows(std::move(rows.rows));
     model_->PutImportMap(kChromeSource, std::move(rows.mapped));
     result_.bookmarks = rows.tabs;
-    service_->SetProgress(ImportProgress{
-        .source = "chrome",
-        .phase = "bookmarks",
-        .done = static_cast<int>(bookmarks_.nodes.size()),
-        .total = static_cast<int>(bookmarks_.nodes.size()),
-        .skipped = result_.skipped});
-    ReadHistory();
+    result_.skipped += rows.duplicates + rows.over_cap;
+    Report("bookmarks", static_cast<int>(bookmarks_.nodes.size()));
+    ImportTabs();
+  }
+
+  // The last session's open tabs, at the end of the space's Today tabs.
+  void ImportTabs() {
+    if (tabs_.unreadable) {
+      LOG(WARNING) << "clu: import skipped an unreadable session file";
+      ++result_.skipped;
+    }
+    result_.skipped += tabs_.skipped;
+    AppendSkippedItems(result_.skipped_items, std::move(tabs_.skipped_items));
+    if (tabs_.tabs.empty() || !model_) {
+      ImportSpaces();
+      return;
+    }
+    MakeContainers(tab_containers_);
+    PutInContainers(tabs_.tabs);
+    model_->GetImportMap(kChromeSource, KeysOf(tabs_.tabs),
+                         base::BindOnce(&ChromeJob::OnTabsMap, weak_factory_.GetWeakPtr()));
+  }
+
+  void OnTabsMap(std::map<std::string, std::string> import_map) {
+    if (!model_ || !model_->FindSpace(request_.target_space_id)) {
+      Stop(kCannotFinish);
+      return;
+    }
+    ImportRows rows = PlanTodayRows(tabs_.tabs, request_.target_space_id, import_map, model_->tree(),
+                                    base::BindRepeating(&NewId), service_->NowMs());
+    model_->AddImportedRows(std::move(rows.rows));
+    model_->PutImportMap(kChromeSource, std::move(rows.mapped));
+    result_.tabs = rows.tabs;
+    ImportSpaces();
+  }
+
+  // The browser's own spaces for this profile, after the favorites they share.
+  void ImportSpaces() {
+    if (!request_.spaces) {
+      ReadHistory();
+      return;
+    }
+    if (spaces_.error || !model_) {
+      LOG(WARNING) << "clu: import skipped the spaces";
+      ++result_.skipped;
+      AddSkippedItem(result_.skipped_items, "Spaces", std::string_view(), ImportSkipReason::kUnreadable);
+      ReadHistory();
+      return;
+    }
+    result_.skipped += spaces_.skipped.total();
+    AppendSkippedItems(result_.skipped_items, std::move(spaces_.skipped_items));
+    Report("spaces");
+    MakeContainers(spaces_.containers);
+    PutInContainers(spaces_.profiles.front().favorites);
+    for (SidebarSpacePlan& s : spaces_.spaces) {
+      PutInContainers(s.pinned);
+      PutInContainers(s.today);
+    }
+    model_->GetImportMap(kChromeSource, KeysOf(spaces_.profiles.front().favorites),
+                         base::BindOnce(&ChromeJob::OnFavoritesMap, weak_factory_.GetWeakPtr()));
+  }
+
+  // The Rio container of each: the one an earlier import of this source profile made in this Rio profile, else a new
+  // one. Never one that only has the same name: its sign-ins are another profile's, or the user's own.
+  void MakeContainers(const std::vector<SidebarContainerPlan>& wanted) {
+    for (const SidebarContainerPlan& c : wanted) {
+      const std::string key =
+          base::StrCat({"container:", profile_id_, "/", KeyProfileOf(request_), "/", base::NumberToString(c.id)});
+      std::string id = model_->containers().Known(MappedId(key, kBrowserSpacesSource).value_or(std::string()));
+      if (id.empty()) {
+        id = model_->CreateContainer(model_->containers().FreeName(c.name), c.color);
+        if (id.empty()) {
+          // Rio is full: its tabs come without a container, and its cookies stay behind.
+          ++result_.skipped;
+          AddSkippedItem(result_.skipped_items, c.name, "Container", ImportSkipReason::kLimit);
+          continue;
+        }
+        Remember(key, id, kBrowserSpacesSource);
+      }
+      containers_[c.id] = id;
+    }
+  }
+
+  void PutInContainers(std::vector<ImportNode>& nodes) {
+    for (ImportNode& n : nodes) {
+      n.container_id = ContainerFor(n.source_container);
+    }
+  }
+
+  std::string ContainerFor(int source_container) const {
+    const auto it = containers_.find(source_container);
+    return it == containers_.end() ? std::string() : it->second;
+  }
+
+  void OnFavoritesMap(std::map<std::string, std::string> import_map) {
+    if (!model_) {
+      Stop(kCannotFinish);
+      return;
+    }
+    ImportRows rows = PlanFavoriteRows(spaces_.profiles.front().favorites, import_map, model_->tree(),
+                                       base::BindRepeating(&NewId), service_->NowMs());
+    model_->AddImportedRows(std::move(rows.rows));
+    model_->PutImportMap(kChromeSource, std::move(rows.mapped));
+    result_.favorites = rows.tabs;
+    result_.skipped += rows.duplicates + rows.over_cap;
+    NextSpace();
+  }
+
+  void NextSpace() {
+    if (space_index_ >= spaces_.spaces.size()) {
+      ReadHistory();
+      return;
+    }
+    const SidebarSpacePlan& s = spaces_.spaces[space_index_];
+    const base::expected<MadeSpace, SpacesError> made = MakeSpace(s, profile_id_, kBrowserSpacesSource);
+    if (!made.has_value() || !model_) {
+      if (made.has_value() || made.error() != SpacesError::kMaxSpaces) {
+        Stop(kCannotFinish);
+        return;
+      }
+      // Rio is full: the spaces that don't fit are named, and the rest of the profile still comes over.
+      for (; space_index_ < spaces_.spaces.size(); ++space_index_) {
+        ++result_.skipped;
+        AddSkippedItem(result_.skipped_items, spaces_.spaces[space_index_].name, "Space", ImportSkipReason::kLimit);
+      }
+      ReadHistory();
+      return;
+    }
+    result_.spaces += made->created ? 1 : 0;
+    Report("spaces");
+    std::vector<std::string> keys = KeysOf(s.pinned);
+    std::ranges::move(KeysOf(s.today), std::back_inserter(keys));
+    for (const SidebarArchiveItem& item : spaces_.archive) {
+      if (item.space_key == s.key) {
+        keys.push_back(item.key);
+      }
+    }
+    model_->GetImportMap(kChromeSource, std::move(keys),
+                         base::BindOnce(&ChromeJob::OnSpaceMap, weak_factory_.GetWeakPtr(), *made));
+  }
+
+  void OnSpaceMap(MadeSpace made, std::map<std::string, std::string> import_map) {
+    const std::string& space_id = made.id;
+    if (!model_ || !model_->FindSpace(space_id)) {
+      Stop(kCannotFinish);
+      return;
+    }
+    // A space an earlier import made keeps what the user chose for it since.
+    if (const std::string container = ContainerFor(spaces_.spaces[space_index_].source_container);
+        made.created && !container.empty()) {
+      model_->SetSpaceContainer(space_id, container);
+    }
+    const SidebarSpacePlan& s = spaces_.spaces[space_index_];
+    for (const auto& [plan, nodes] : {std::pair(&PlanPinnedRows, &s.pinned), std::pair(&PlanTodayRows, &s.today)}) {
+      ImportRows rows = plan(*nodes, space_id, import_map, model_->tree(), base::BindRepeating(&NewId), service_->NowMs());
+      model_->AddImportedRows(std::move(rows.rows));
+      model_->PutImportMap(kChromeSource, std::move(rows.mapped));
+      result_.space_tabs += rows.tabs;
+    }
+    std::vector<SidebarArchiveItem> archived;
+    std::ranges::copy_if(spaces_.archive, std::back_inserter(archived),
+                         [&](const SidebarArchiveItem& item) { return item.space_key == s.key; });
+    ArchiveRows rows = PlanArchiveRows(std::move(archived), space_id, import_map);
+    result_.archived += static_cast<int>(rows.rows.size());
+    model_->AddImportedArchive(std::move(rows.rows));
+    model_->PutImportMap(kChromeSource, std::move(rows.mapped));
+    ++space_index_;
+    NextSpace();
   }
 
   void ReadHistory() {
@@ -751,18 +1473,24 @@ class CluImportService::ChromeJob {
       AskKeychain();
       return;
     }
-    service_->SetProgress(ImportProgress{
-        .source = "chrome", .phase = "history", .skipped = result_.skipped});
+    Report("history");
+    if (LayoutOf(request_) == ProfileLayout::kFile) {
+      OnHistory(std::move(exported_.history));
+      return;
+    }
     HistoryRunner()->PostTaskAndReplyWithResult(
         FROM_HERE,
-        base::BindOnce(&ReadChromeHistory, dir_.Append("History"),
+        base::BindOnce(&ReadProfileHistory, LayoutOf(request_), dir_,
                        service_->NowMs(), TempRoot()),
         base::BindOnce(&ChromeJob::OnHistory, weak_factory_.GetWeakPtr()));
   }
 
   void OnHistory(HistoryReadResult read) {
     if (read.error) {
-      Stop(*read.error);
+      // A History file that doesn't read (Chrome kept writing it) counts as skipped; the sign-ins still come over.
+      LOG(WARNING) << "clu: chrome import skipped history: " << *read.error;
+      ++result_.skipped;
+      AskKeychain();
       return;
     }
     if (!model_) {
@@ -770,10 +1498,11 @@ class CluImportService::ChromeJob {
       return;
     }
     result_.skipped += read.skipped;
+    const std::string key_profile = KeyProfileOf(request_);
     std::vector<std::string> keys;
     keys.reserve(read.rows.size());
     for (const ImportedVisit& row : read.rows) {
-      keys.push_back(base::StrCat({request_.profile_dir, "|", row.url, "|",
+      keys.push_back(base::StrCat({key_profile, "|", row.url, "|",
                                    base::NumberToString(row.last_visit_at)}));
     }
     visits_ = std::move(read.rows);
@@ -825,12 +1554,40 @@ class CluImportService::ChromeJob {
       ReadSite();
       return;
     }
-    service_->SetProgress(ImportProgress{
-        .source = "chrome", .phase = "keychain", .skipped = result_.skipped});
+    const ProfileLayout layout = LayoutOf(request_);
+    if (layout == ProfileLayout::kFile) {
+      // The file's passwords are in the open: no key to ask for.
+      ProfileSecrets read;
+      read.logins = std::move(exported_.logins);
+      read.skips.bad_rows = exported_.bad_logins;
+      OnSecrets(std::move(read));
+      return;
+    }
+    if (layout == ProfileLayout::kSystem) {
+      ReadSite();
+      return;
+    }
+    if (layout == ProfileLayout::kFirefox) {
+      Report("secrets");
+      HistoryRunner()->PostTaskAndReplyWithResult(
+          FROM_HERE,
+          base::BindOnce(&ReadFirefoxSecrets, dir_, request_.passwords, request_.cookies, service_->NowMs(), TempRoot()),
+          base::BindOnce(&ChromeJob::OnFirefoxSecrets, weak_factory_.GetWeakPtr()));
+      return;
+    }
+    const ImportSource* source =
+        request_.origin == ImportOrigin::kBrowser ? FindImportSource(request_.browser) : nullptr;
+    Report("keychain");
     base::ThreadPool::PostTaskAndReplyWithResult(
         FROM_HERE, kBlocking,
-        service_->SecretSource(kChromeSafeStorageService, kChromeSafeStorageAccount),
+        service_->SecretSource(source ? source->keychain_service : kChromeSafeStorageService,
+                               source ? source->keychain_account : kChromeSafeStorageAccount),
         base::BindOnce(&ChromeJob::OnSecret, weak_factory_.GetWeakPtr()));
+  }
+
+  void OnFirefoxSecrets(FirefoxSecrets read) {
+    result_.passwords_locked = read.locked;
+    OnSecrets(std::move(read.secrets));
   }
 
   void OnSecret(std::optional<std::string> secret) {
@@ -846,8 +1603,7 @@ class CluImportService::ChromeJob {
       ReadSite();
       return;
     }
-    service_->SetProgress(ImportProgress{
-        .source = "chrome", .phase = "secrets", .skipped = result_.skipped});
+    Report("secrets");
     HistoryRunner()->PostTaskAndReplyWithResult(
         FROM_HERE,
         base::BindOnce(&ReadProfileSecrets, dir_, *key, request_.passwords,
@@ -863,16 +1619,49 @@ class CluImportService::ChromeJob {
     }
     result_.skipped +=
         read.skips.undecryptable + read.skips.bad_rows + read.skips.over_cap;
-    result_.passwords = AddLogins(profile_.get(), read.logins);
-    SetCookies(profile_.get(), read.cookies,
-               base::BindOnce(&ChromeJob::OnCookiesSet,
-                              weak_factory_.GetWeakPtr()));
+    cookies_ = std::move(read.cookies);
+    logins_adder_ = AddLogins(profile_.get(), read.logins,
+                              base::BindOnce(&ChromeJob::OnLoginsAdded, weak_factory_.GetWeakPtr()));
+  }
+
+  void OnLoginsAdded(AddedLogins added) {
+    logins_adder_.reset();
+    result_.passwords = added.added;
+    result_.skipped += added.dropped;
+    if (added.profile_gone || !profile_) {
+      Stop(kCannotFinish);
+      return;
+    }
+    // Every cookie goes into the jar it came from. One of a container that isn't here is left out: in the profile's own
+    // jar it would sign the user in where they never did.
+    for (SidebarCookie& c : std::exchange(cookies_, {})) {
+      const std::string container = ContainerFor(c.source_container);
+      if (c.source_container == 0 || !container.empty()) {
+        jars_[container].push_back(std::move(c));
+      }
+    }
+    NextJar();
+  }
+
+  void NextJar() {
+    if (jars_.empty() || !profile_ || !model_) {
+      ReadSite();
+      return;
+    }
+    const auto jar = jars_.extract(jars_.begin());
+    // The user may have removed the container meanwhile.
+    if (model_->containers().Known(jar.key()) != jar.key()) {
+      NextJar();
+      return;
+    }
+    SetCookies(profile_.get(), jar.key(), jar.mapped(),
+               base::BindOnce(&ChromeJob::OnCookiesSet, weak_factory_.GetWeakPtr()));
   }
 
   void OnCookiesSet(int set, int bad) {
-    result_.cookies = set;
+    result_.cookies += set;
     result_.skipped += bad;
-    ReadSite();
+    NextJar();
   }
 
   // Site storage and permissions come with the sign-ins (the cookies checkbox); addresses and the default search
@@ -882,8 +1671,12 @@ class CluImportService::ChromeJob {
       Stop(kCannotFinish);
       return;
     }
-    service_->SetProgress(ImportProgress{
-        .source = "chrome", .phase = "site data", .skipped = result_.skipped});
+    if (LayoutOf(request_) != ProfileLayout::kChromium) {
+      // Only a Chromium profile keeps these the way Rio does.
+      Answer(result_);
+      return;
+    }
+    Report("site data");
     const SiteDataOptions options{.storage = request_.cookies,
                                   .permissions = request_.cookies,
                                   .addresses = request_.autofill,
@@ -935,7 +1728,7 @@ class CluImportService::ChromeJob {
   }
 
   void Stop(const std::string& error) {
-    LOG(WARNING) << "clu: chrome import stopped: " << error;
+    LOG(WARNING) << "clu: import stopped: " << error;
     result_.error = error;
     Answer(result_);
   }
@@ -943,6 +1736,10 @@ class CluImportService::ChromeJob {
   void Answer(base::expected<ChromeImportResult, ImportStartError> result) {
     ChromeCallback done = std::move(done_);
     CluImportService* service = service_;
+    if (result.has_value() && !result->error && request_.origin != ImportOrigin::kFile &&
+        request_.origin != ImportOrigin::kSystem) {
+      service->RecordSource(request_.origin == ImportOrigin::kChrome ? "chrome" : request_.browser);
+    }
     // Deletes this job.
     service->Finish();
     std::move(done).Run(std::move(result));
@@ -954,7 +1751,18 @@ class CluImportService::ChromeJob {
   ChromeCallback done_;
   base::FilePath dir_;
   BookmarksResult bookmarks_;
+  OpenTabsResult tabs_;
+  BrowserExport exported_;
+  SidebarPlan spaces_;
+  size_t space_index_ = 0;
   std::vector<ImportedVisit> visits_;
+  // The cookies read with the logins, held while the password store answers.
+  std::vector<SidebarCookie> cookies_;
+  // The Rio container of each of the source's (SidebarContainerPlan::id), and the cookies left to set per container.
+  std::vector<SidebarContainerPlan> tab_containers_;
+  std::map<int, std::string> containers_;
+  std::map<std::string, std::vector<SidebarCookie>> jars_;
+  std::unique_ptr<LoginsAdder> logins_adder_;
   base::WeakPtr<Profile> profile_;
   base::WeakPtr<CluModelService> model_;
   std::optional<ImportedSearchEngine> search_engine_;
@@ -970,8 +1778,8 @@ class CluImportService::ChromeJob {
 // bring the source profile's history over from its Chromium History file.
 class CluImportService::SidebarJob {
  public:
-  SidebarJob(CluImportService* service, SidebarImportOptions options, SidebarCallback done)
-      : service_(service), options_(options), done_(std::move(done)) {}
+  SidebarJob(CluImportService* service, SidebarImportOptions options, SidebarReplacer replace, SidebarCallback done)
+      : service_(service), options_(options), replace_(std::move(replace)), done_(std::move(done)) {}
   SidebarJob(const SidebarJob&) = delete;
   SidebarJob& operator=(const SidebarJob&) = delete;
   ~SidebarJob() = default;
@@ -979,7 +1787,8 @@ class CluImportService::SidebarJob {
   void Start() {
     service_->SetProgress(ImportProgress{.source = "arc", .phase = "reading"});
     base::ThreadPool::PostTaskAndReplyWithResult(
-        FROM_HERE, kBlocking, base::BindOnce(&ReadSidebar, service_->Root()),
+        FROM_HERE, kBlocking,
+        base::BindOnce(&ReadSidebar, service_->Root(), options_.archive, service_->NowMs()),
         base::BindOnce(&SidebarJob::OnRead, weak_factory_.GetWeakPtr()));
   }
 
@@ -996,39 +1805,43 @@ class CluImportService::SidebarJob {
       Answer(result_);
       return;
     }
-    result_.skipped = plan_.skipped;
     CluSpacesService* spaces = CluSpacesService::Get();
     const CluSpaceList& list = spaces->list();
-    // The caps first, so a file too big for Clu writes nothing.
-    size_t new_profiles = 0;
-    std::set<std::string> new_profile_keys;
-    for (const SidebarProfilePlan& p : plan_.profiles) {
-      const std::optional<std::string> id = MappedId("profile:" + p.key);
-      if (!id || !list.FindProfile(*id)) {
-        ++new_profiles;
-        new_profile_keys.insert(p.key);
+    if (options_.secrets_only) {
+      // Only the profiles an earlier import made and the user kept.
+      std::erase_if(plan_.profiles, [&](const SidebarProfilePlan& p) {
+        const std::optional<std::string> id = MappedId("profile:" + p.key);
+        return !id || !list.FindProfile(*id);
+      });
+      plan_.spaces.clear();
+      for (SidebarProfilePlan& p : plan_.profiles) {
+        p.favorites.clear();
       }
-    }
-    // NextSpace() reuses a mapped space only while it is in its imported profile; one the user moved to another
-    // profile is made again, so it counts as new here too.
-    size_t new_spaces = 0;
-    for (const SidebarSpacePlan& s : plan_.spaces) {
-      const std::optional<std::string> id = MappedId(s.key);
-      const SpaceEntry* space = id ? list.FindSpace(*id) : nullptr;
-      const std::optional<std::string> profile_id =
-          MappedId("profile:" + s.profile_key);
-      if (!space || new_profile_keys.contains(s.profile_key) ||
-          space->profile_id != profile_id) {
-        ++new_spaces;
-      }
-    }
-    if (list.spaces().size() + new_spaces > kMaxSpaces) {
-      Stop(kTooManySpaces);
+      NextProfile();
       return;
     }
-    if (list.profiles().size() + new_profiles > kMaxProfiles) {
-      Stop(kTooManyProfiles);
-      return;
+    result_.skipped = plan_.skipped;
+    result_.skipped_items = std::move(plan_.skipped_items);
+    settings_ = read.settings;
+    TakeArchive(std::move(read.archive));
+    if (options_.spaces) {
+      KeepSpaces(plan_, *options_.spaces);
+    }
+    // The caps first, so a file too big for Clu writes and removes nothing. After a Replace no key is mapped.
+    // A file without spaces has nothing to put in the earlier import's place.
+    const bool replaces = replace_ && options_.Replaces() && !plan_.spaces.empty();
+    std::vector<std::string> previous =
+        replaces ? service_->PreviousSidebarProfiles() : std::vector<std::string>();
+    switch (RoomForSidebar(plan_, list, std::set<std::string>(previous.begin(), previous.end()),
+                           [&](std::string_view key) { return replaces ? std::nullopt : MappedId(key); })) {
+      case SidebarRoom::kTooManySpaces:
+        Stop(kTooManySpaces);
+        return;
+      case SidebarRoom::kTooManyProfiles:
+        Stop(kTooManyProfiles);
+        return;
+      case SidebarRoom::kFits:
+        break;
     }
     for (const SidebarSpacePlan& s : plan_.spaces) {
       total_ += static_cast<int>(s.pinned.size() + s.today.size());
@@ -1037,7 +1850,32 @@ class CluImportService::SidebarJob {
       total_ += static_cast<int>(p.favorites.size());
     }
     Progress();
+    if (replaces) {
+      // The file is good and fits: only now does the earlier import go, and the map that found it is forgotten.
+      service_->ForgetSidebarImport();
+      std::move(replace_).Run(std::move(previous),
+                              base::BindOnce(&SidebarJob::NextProfile, weak_factory_.GetWeakPtr()));
+      return;
+    }
     NextProfile();
+  }
+
+  // The archived tabs by the space they were in. One whose space is gone goes with the first space that comes over; one
+  // of a space the user left out stays behind with it.
+  void TakeArchive(SidebarArchive archive) {
+    if (archive.unreadable) {
+      ++result_.skipped.archive;
+      AddSkippedItem(result_.skipped_items, "Archived tabs", std::string_view(), ImportSkipReason::kUnreadable);
+    }
+    result_.skipped.archive += archive.skipped;
+    AppendSkippedItems(result_.skipped_items, std::move(archive.skipped_items));
+    std::set<std::string> known;
+    for (const SidebarSpacePlan& s : plan_.spaces) {
+      known.insert(s.key);
+    }
+    for (SidebarArchiveItem& item : archive.items) {
+      archive_[known.contains(item.space_key) ? item.space_key : std::string()].push_back(std::move(item));
+    }
   }
 
   void NextProfile() {
@@ -1089,11 +1927,30 @@ class CluImportService::SidebarJob {
     if (created) {
       Remember("profile:" + p.key, profile_id);
       ++result_.profiles;
+      TakeSettings();
     }
     profile_id_ = profile_id;
+    profile_created_ = created;
     CluSpacesService::Get()->LoadProfile(
         profile_id, base::BindOnce(&SidebarJob::OnProfile,
                                    weak_factory_.GetWeakPtr()));
+  }
+
+  // The source's sidebar width and full addresses, once, and only over Rio's own defaults: what the user already set in
+  // Rio stays.
+  void TakeSettings() {
+    CluAppSettings* app = CluAppSettings::Get();
+    if (!app) {
+      return;
+    }
+    if (settings_.sidebar_width && !app->HasGlobal(kLastSidebarWidthKey)) {
+      app->SetGlobal(kLastSidebarWidthKey, base::Value(*settings_.sidebar_width));
+    }
+    if (settings_.full_url && !app->HasGlobal(kToolbarFullUrlKey)) {
+      app->SetGlobal(kToolbarFullUrlKey, base::Value(*settings_.full_url));
+    }
+    settings_.sidebar_width.reset();
+    settings_.full_url.reset();
   }
 
   void OnProfile(Profile* profile) {
@@ -1114,6 +1971,10 @@ class CluImportService::SidebarJob {
       Stop(kCannotFinish);
       return;
     }
+    // Before any Today tab arrives, so the first sweep already uses it. A profile from an earlier run keeps its own.
+    if (profile_created_ && settings_.archive_after_hours) {
+      model_->SetArchiveAfterHours(*settings_.archive_after_hours);
+    }
     model_->GetImportMap(
         kSidebarSource, KeysOf(p.favorites),
         base::BindOnce(&SidebarJob::OnFavoritesMap, weak_factory_.GetWeakPtr()));
@@ -1126,6 +1987,7 @@ class CluImportService::SidebarJob {
     }
     const SidebarProfilePlan& p = plan_.profiles[profile_index_];
     if (options_.favorites) {
+      KeepIcons(p.favorites);
       ImportRows rows =
           PlanFavoriteRows(p.favorites, import_map, model_->tree(),
                            base::BindRepeating(&NewId), service_->NowMs());
@@ -1153,43 +2015,13 @@ class CluImportService::SidebarJob {
       return;
     }
     const SidebarSpacePlan& s = plan_.spaces[space_index_];
-    CluSpacesService* spaces = CluSpacesService::Get();
-    std::string space_id;
-    const std::optional<std::string> mapped = MappedId(s.key);
-    const SpaceEntry* kept = mapped ? spaces->list().FindSpace(*mapped) : nullptr;
-    if (kept && kept->profile_id == profile_id_) {
-      space_id = kept->id;
-    } else {
-      const std::optional<std::string> name =
-          s.name.empty() ? std::nullopt : std::optional<std::string>(s.name);
-      const std::optional<std::string> color(
-          ImportSpaceColor(spaces->list().spaces().size()));
-      std::optional<SpaceIconInput> icon;
-      if (s.emoji) {
-        icon = SpaceIconInput{.emoji = true, .value = *s.emoji};
-      } else if (s.symbol) {
-        icon = SpaceIconInput{.value = *s.symbol, .symbol = true};
-      }
-      base::expected<std::string, SpacesError> created =
-          spaces->CreateSpace(name, icon, color, profile_id_);
-      if (!created.has_value() && icon) {
-        // An emoji or symbol Clu's rules refuse becomes the letter icon.
-        created = spaces->CreateSpace(name, std::nullopt, color, profile_id_);
-      }
-      if (!created.has_value()) {
-        Stop(created.error() == SpacesError::kMaxSpaces ? kTooManySpaces
-                                                        : kCannotFinish);
-        return;
-      }
-      space_id = created.value();
-      Remember(s.key, space_id);
-      ++result_.spaces;
-      if (s.theme) {
-        if (CluAppSettings* settings = CluAppSettings::Get()) {
-          settings->SetSpaceTheme(space_id, *s.theme);
-        }
-      }
+    const base::expected<MadeSpace, SpacesError> made = MakeSpace(s, profile_id_, kSidebarSource);
+    if (!made.has_value()) {
+      Stop(made.error() == SpacesError::kMaxSpaces ? kTooManySpaces : kCannotFinish);
+      return;
     }
+    const std::string space_id = made->id;
+    result_.spaces += made->created ? 1 : 0;
     if (first_space_id_.empty()) {
       first_space_id_ = space_id;
     }
@@ -1214,6 +2046,7 @@ class CluImportService::SidebarJob {
     }
     const SidebarSpacePlan& s = plan_.spaces[space_index_];
     if (options_.pinned) {
+      KeepIcons(s.pinned);
       ImportRows rows = PlanPinnedRows(s.pinned, space_id, import_map,
                                        model_->tree(), base::BindRepeating(&NewId),
                                        service_->NowMs());
@@ -1238,6 +2071,7 @@ class CluImportService::SidebarJob {
     }
     const SidebarSpacePlan& s = plan_.spaces[space_index_];
     if (options_.today) {
+      KeepIcons(s.today);
       ImportRows rows = PlanTodayRows(s.today, space_id, import_map,
                                       model_->tree(), base::BindRepeating(&NewId),
                                       service_->NowMs());
@@ -1249,8 +2083,48 @@ class CluImportService::SidebarJob {
     ImportSplits(s);
     done_count_ += static_cast<int>(s.today.size());
     Progress();
+    archive_rows_ = std::move(archive_[s.key]);
+    if (std::vector<SidebarArchiveItem>& homeless = archive_[std::string()]; !homeless.empty()) {
+      std::ranges::move(homeless, std::back_inserter(archive_rows_));
+      homeless.clear();
+    }
+    if (archive_rows_.empty()) {
+      ++space_index_;
+      NextSpace();
+      return;
+    }
+    std::vector<std::string> keys;
+    for (const SidebarArchiveItem& item : archive_rows_) {
+      keys.push_back(item.key);
+    }
+    model_->GetImportMap(kSidebarSource, std::move(keys),
+                         base::BindOnce(&SidebarJob::OnArchiveMap, weak_factory_.GetWeakPtr(), std::move(space_id)));
+  }
+
+  void OnArchiveMap(std::string space_id, std::map<std::string, std::string> import_map) {
+    if (!model_ || !model_->FindSpace(space_id)) {
+      Stop(kCannotFinish);
+      return;
+    }
+    for (const SidebarArchiveItem& item : archive_rows_) {
+      if (!import_map.contains(item.key)) {
+        icons_.push_back({item.key, item.url});
+      }
+    }
+    ArchiveRows rows = PlanArchiveRows(std::exchange(archive_rows_, {}), space_id, import_map);
+    result_.archived += static_cast<int>(rows.rows.size());
+    model_->AddImportedArchive(std::move(rows.rows));
+    model_->PutImportMap(kSidebarSource, std::move(rows.mapped));
     ++space_index_;
     NextSpace();
+  }
+
+  void KeepIcons(const std::vector<ImportNode>& nodes) {
+    for (const ImportNode& n : nodes) {
+      if (!n.folder) {
+        icons_.push_back({n.key, n.url});
+      }
+    }
   }
 
   // The rows the space's pinned and Today keys stand for, old (a run before) and new.
@@ -1276,9 +2150,24 @@ class CluImportService::SidebarJob {
       if (ids.size() < 2) {
         continue;
       }
+      std::string focused = ids[0];
+      for (size_t i = 0; i < std::min(ids.size(), kMaxSplitPanes); ++i) {
+        if (split.keys[i] == split.focused_key) {
+          focused = ids[i];
+        }
+      }
+      // More panes than Rio's splits hold: the shares are of a split that isn't there.
+      const bool sized = split.sizes.size() == ids.size() && ids.size() <= kMaxSplitPanes;
       ids.resize(std::min(ids.size(), kMaxSplitPanes));
-      std::ignore = model_->CreateSplit(
-          ids, split.stacked ? SplitDir::kCol : SplitDir::kRow, ids[0]);
+      const base::expected<std::string, std::string> id =
+          model_->CreateSplit(ids, split.stacked ? SplitDir::kCol : SplitDir::kRow, focused);
+      if (id.has_value() && sized) {
+        if (ids.size() == 2) {
+          model_->SetSplitRatio(id.value(), split.sizes[0]);
+        } else {
+          model_->SetSplitSizes(id.value(), split.sizes);
+        }
+      }
     }
     space_rows_.clear();
   }
@@ -1286,16 +2175,14 @@ class CluImportService::SidebarJob {
   // The source profile's History file, read with Chrome's reader (it is the same Chromium format). A profile with no
   // file has no history to bring; a file that can't be read is counted and the import goes on.
   void ReadHistory() {
+    // The profile's rows are all in: their icons follow on their own.
+    service_->sidebar_icons_.Add(profile_, service_->Root(), std::exchange(icons_, {}));
     if (!options_.history) {
       NextProfileAfterHistory();
       return;
     }
     const SidebarProfilePlan& p = plan_.profiles[profile_index_];
-    service_->SetProgress(ImportProgress{.source = "arc",
-                                         .phase = "history",
-                                         .done = done_count_,
-                                         .total = total_,
-                                         .skipped = result_.skipped.total()});
+    Report("history");
     HistoryRunner()->PostTaskAndReplyWithResult(
         FROM_HERE,
         base::BindOnce(&ReadSidebarHistory, service_->Root(), p.key,
@@ -1372,19 +2259,15 @@ class CluImportService::SidebarJob {
 
   // Bookmarks, the default search engine and the extension list, between history and the keychain.
   void NextProfileAfterHistory() {
-    if (!options_.bookmarks && !options_.search_engine && !options_.extensions) {
+    if (!options_.bookmarks && !options_.search_engine && !options_.extensions && !options_.tweaks) {
       NextProfileAfterExtras();
       return;
     }
-    service_->SetProgress(ImportProgress{.source = "arc",
-                                         .phase = "extras",
-                                         .done = done_count_,
-                                         .total = total_,
-                                         .skipped = result_.skipped.total()});
+    Report("extras");
     base::ThreadPool::PostTaskAndReplyWithResult(
         FROM_HERE, kBlocking,
         base::BindOnce(&ReadSidebarExtras, service_->Root(),
-                       plan_.profiles[profile_index_].key, options_),
+                       plan_.profiles[profile_index_].key, options_, TempRoot()),
         base::BindOnce(&SidebarJob::OnExtras, weak_factory_.GetWeakPtr()));
   }
 
@@ -1397,7 +2280,9 @@ class CluImportService::SidebarJob {
         result_.extensions.push_back(std::move(e));
       }
     }
+    tweaks_ = std::move(read.tweaks);
     result_.skipped.bad_urls += read.bookmarks.skipped;
+    AppendSkippedItems(result_.skipped_items, std::move(read.bookmarks.skipped_items));
     bookmarks_ = std::move(read.bookmarks.nodes);
     TemplateURLService* urls =
         read.search_engine && profile_
@@ -1448,9 +2333,9 @@ class CluImportService::SidebarJob {
       Stop(kCannotFinish);
       return;
     }
-    ImportRows rows = PlanPinnedRows(bookmarks_, first_space_id_, import_map,
-                                     model_->tree(), base::BindRepeating(&NewId),
-                                     service_->NowMs());
+    ImportRows rows = PlanBookmarkRows(bookmarks_, first_space_id_, import_map,
+                                       model_->tree(), base::BindRepeating(&NewId),
+                                       service_->NowMs());
     model_->AddImportedRows(std::move(rows.rows));
     model_->PutImportMap(kSidebarSource, std::move(rows.mapped));
     result_.bookmarks += rows.tabs;
@@ -1460,8 +2345,24 @@ class CluImportService::SidebarJob {
     NextProfileAfterExtras();
   }
 
+  // The tweaks go to every profile that came over: the other browser has one set for all of its own.
+  void AddTweaks() {
+    CluSiteService* sites = profile_ ? GetCluSiteService(profile_.get()) : nullptr;
+    int added = 0;
+    for (SiteTweak& tweak : std::exchange(tweaks_, {})) {
+      added += sites && sites->AddImportedTweak(std::move(tweak)) ? 1 : 0;
+    }
+    result_.tweaks = std::max(result_.tweaks, added);
+    NextProfileAfterExtras();
+  }
+
   void NextProfileAfterExtras() {
-    if (!options_.passwords && !options_.cookies) {
+    CluSiteService* sites = tweaks_.empty() || !profile_ ? nullptr : GetCluSiteService(profile_.get());
+    if (sites) {
+      sites->WhenLoaded(base::BindOnce(&SidebarJob::AddTweaks, weak_factory_.GetWeakPtr()));
+      return;
+    }
+    if (!WantsSecrets()) {
       NextProfileAfterSecrets();
       return;
     }
@@ -1474,11 +2375,7 @@ class CluImportService::SidebarJob {
       return;
     }
     // The keychain is asked once per import; macOS shows its own Allow prompt, which blocks this read.
-    service_->SetProgress(ImportProgress{.source = "arc",
-                                         .phase = "keychain",
-                                         .done = done_count_,
-                                         .total = total_,
-                                         .skipped = result_.skipped.total()});
+    Report("keychain");
     base::ThreadPool::PostTaskAndReplyWithResult(
         FROM_HERE, kBlocking, service_->SecretSource(kSidebarSafeStorageService, kSidebarSafeStorageAccount),
         base::BindOnce(&SidebarJob::OnSecret, weak_factory_.GetWeakPtr()));
@@ -1499,11 +2396,7 @@ class CluImportService::SidebarJob {
 
   void ReadSecrets() {
     const SidebarProfilePlan& p = plan_.profiles[profile_index_];
-    service_->SetProgress(ImportProgress{.source = "arc",
-                                         .phase = "secrets",
-                                         .done = done_count_,
-                                         .total = total_,
-                                         .skipped = result_.skipped.total()});
+    Report("secrets");
     HistoryRunner()->PostTaskAndReplyWithResult(
         FROM_HERE,
         base::BindOnce(&ReadSidebarSecrets, service_->Root(), p.key, *aes_key_,
@@ -1519,8 +2412,22 @@ class CluImportService::SidebarJob {
     result_.secrets_skipped.undecryptable += read.skips.undecryptable;
     result_.secrets_skipped.bad_rows += read.skips.bad_rows;
     result_.secrets_skipped.over_cap += read.skips.over_cap;
-    result_.passwords += AddLogins(profile_.get(), read.logins);
-    SetCookies(profile_.get(), read.cookies,
+    cookies_ = std::move(read.cookies);
+    logins_adder_ = AddLogins(profile_.get(), read.logins,
+                              base::BindOnce(&SidebarJob::OnLoginsAdded, weak_factory_.GetWeakPtr()));
+  }
+
+  void OnLoginsAdded(AddedLogins added) {
+    logins_adder_.reset();
+    result_.passwords += added.added;
+    result_.secrets_skipped.bad_rows += added.dropped;
+    if (added.profile_gone || !profile_) {
+      Stop(kCannotFinish);
+      return;
+    }
+    const std::vector<SidebarCookie> cookies = std::move(cookies_);
+    cookies_.clear();
+    SetCookies(profile_.get(), std::string(), cookies,
                base::BindOnce(&SidebarJob::OnCookiesSet, weak_factory_.GetWeakPtr()));
   }
 
@@ -1537,13 +2444,11 @@ class CluImportService::SidebarJob {
       return;
     }
     const SidebarProfilePlan& p = plan_.profiles[profile_index_];
-    service_->SetProgress(ImportProgress{.source = "arc",
-                                         .phase = "site data",
-                                         .done = done_count_,
-                                         .total = total_,
-                                         .skipped = result_.skipped.total()});
+    Report("site data");
     const SiteDataOptions options{
-        .storage = options_.cookies, .permissions = options_.cookies, .addresses = options_.autofill};
+        .storage = options_.cookies && WantsSecrets(),
+        .permissions = options_.cookies && WantsSecrets(),
+        .addresses = options_.autofill};
     HistoryRunner()->PostTaskAndReplyWithResult(
         FROM_HERE,
         base::BindOnce(&ReadSidebarSiteData, service_->Root(), p.key, profile_->GetPath(),
@@ -1567,12 +2472,23 @@ class CluImportService::SidebarJob {
     NextProfile();
   }
 
-  void Progress() {
-    service_->SetProgress(ImportProgress{.source = "arc",
-                                         .phase = "writing",
-                                         .done = done_count_,
-                                         .total = total_,
-                                         .skipped = result_.skipped.total()});
+  void Progress() { Report("writing"); }
+
+  void Report(const char* phase) {
+    service_->SetProgress(
+        ImportProgress{.source = "arc",
+                       .phase = phase,
+                       .done = done_count_,
+                       .total = total_,
+                       .skipped = result_.skipped.total(),
+                       .steps = SidebarImportSteps(options_, result_, phase, profile_index_, plan_.profiles.size())});
+  }
+
+  // Whether this profile's passwords and sign-ins come over; the user can leave one out.
+  bool WantsSecrets() const {
+    return (options_.passwords || options_.cookies) &&
+           (!options_.secret_profiles ||
+            std::ranges::contains(*options_.secret_profiles, plan_.profiles[profile_index_].key));
   }
 
   void Stop(const std::string& error) {
@@ -1582,10 +2498,15 @@ class CluImportService::SidebarJob {
   }
 
   void Answer(base::expected<SidebarImportResult, ImportStartError> result) {
+    aes_key_.reset();
     SidebarCallback done = std::move(done_);
     CluImportService* service = service_;
-    if (result.has_value()) {
+    // A second try at the passwords lists no extensions; the first run's stay on offer.
+    if (result.has_value() && !options_.secrets_only) {
       service->imported_extensions_ = result.value().extensions;
+    }
+    if (result.has_value() && !result->error) {
+      service->RecordSource("arc");
     }
     service->Finish();
     std::move(done).Run(std::move(result));
@@ -1593,11 +2514,19 @@ class CluImportService::SidebarJob {
 
   const raw_ptr<CluImportService> service_;
   const SidebarImportOptions options_;
+  SidebarReplacer replace_;
   SidebarCallback done_;
-  // Set once the keychain answered with a usable secret.
+  // Set once the keychain answered with a usable secret; wiped once the last profile's secrets are read.
   std::optional<SafeStorageKey> aes_key_;
+  // The cookies read with a profile's logins, held while the password store answers.
+  std::vector<SidebarCookie> cookies_;
+  std::unique_ptr<LoginsAdder> logins_adder_;
   SidebarPlan plan_;
+  std::vector<SiteTweak> tweaks_;
   SidebarImportResult result_;
+  SidebarSettings settings_;
+  // Whether this run made the current profile.
+  bool profile_created_ = false;
   size_t profile_index_ = 0;
   size_t space_index_ = 0;
   std::string profile_id_;
@@ -1607,6 +2536,11 @@ class CluImportService::SidebarJob {
   // The current source profile's first space, where its bookmarks land, and its bookmarks while they are written.
   std::string first_space_id_;
   std::vector<ImportNode> bookmarks_;
+  // Archived tabs by space key ("" for a space the file no longer has), and the ones being written.
+  std::map<std::string, std::vector<SidebarArchiveItem>> archive_;
+  std::vector<SidebarArchiveItem> archive_rows_;
+  // The current profile's tabs whose icons come along.
+  std::vector<CluSidebarIcons::Item> icons_;
   // The current space's {source key, row id}, for its splits.
   std::map<std::string, std::string> space_rows_;
   std::optional<SidebarSearchEngine> search_engine_;
@@ -1635,6 +2569,8 @@ CluImportService::CluImportService()
         FROM_HERE, base::BindOnce(base::IgnoreResult(&base::DeletePathRecursively),
                                   root));
   }
+  // The links follow apps installed or removed since the last launch.
+  LinkNativeHosts();
 }
 
 CluImportService::~CluImportService() = default;
@@ -1666,13 +2602,23 @@ base::FilePath CluImportService::Root() const {
                                                        : base::FilePath();
 }
 
+bool CluImportService::UsesHomeRoot() const {
+  const base::CommandLine& command_line = *base::CommandLine::ForCurrentProcess();
+  return !root_for_testing_ && !command_line.HasSwitch(kImportRootSwitch) &&
+         !command_line.HasSwitch(switches::kTestType);
+}
+
 int64_t CluImportService::NowMs() const {
   return clock_->Now().InMillisecondsSinceUnixEpoch();
 }
 
-void CluImportService::Detect(base::OnceCallback<void(ImportDetection)> done) {
+void CluImportService::Detect(
+    bool quick,
+    base::OnceCallback<void(ImportDetection)> done) {
   base::ThreadPool::PostTaskAndReplyWithResult(
-      FROM_HERE, kBlocking, base::BindOnce(&DetectAll, Root()),
+      FROM_HERE, kBlocking,
+      quick ? base::BindOnce(&DetectFolders, Root())
+            : base::BindOnce(&DetectAll, Root(), UsesHomeRoot()),
       base::BindOnce(
           [](base::WeakPtr<CluImportService> service,
              base::OnceCallback<void(ImportDetection)> done,
@@ -1739,7 +2685,11 @@ void CluImportService::RunChrome(ChromeImportRequest request,
   }
   const SpaceEntry* space =
       CluSpacesService::Get()->list().FindSpace(request.target_space_id);
-  if (!space || !IsChromeProfileDir(request.profile_dir)) {
+  const bool valid = request.origin == ImportOrigin::kChrome    ? IsChromeProfileDir(request.profile_dir)
+                     : request.origin == ImportOrigin::kBrowser ? FindImportSource(request.browser) != nullptr
+                     : request.origin == ImportOrigin::kFile    ? request.file.IsAbsolute()
+                                                                : true;
+  if (!space || !valid) {
     std::move(done).Run(base::unexpected(ImportStartError::kNotFound));
     return;
   }
@@ -1749,14 +2699,72 @@ void CluImportService::RunChrome(ChromeImportRequest request,
   chrome_job_->Start();
 }
 
-void CluImportService::RunSidebar(SidebarImportOptions options, SidebarCallback done) {
+void CluImportService::RunSidebar(SidebarImportOptions options, SidebarReplacer replace, SidebarCallback done) {
   if (running_) {
     std::move(done).Run(base::unexpected(ImportStartError::kBusy));
     return;
   }
+  if (options.secrets_only) {
+    options = SidebarImportOptions{.passwords = options.passwords,
+                                   .cookies = options.cookies,
+                                   .favorites = false,
+                                   .pinned = false,
+                                   .today = false,
+                                   .history = false,
+                                   .bookmarks = false,
+                                   .search_engine = false,
+                                   .extensions = false,
+                                   .tweaks = false,
+                                   .autofill = false,
+                                   .archive = false,
+                                   .secrets_only = true,
+                                   .secret_profiles = std::move(options.secret_profiles)};
+  }
   running_ = true;
-  sidebar_job_ = std::make_unique<SidebarJob>(this, options, std::move(done));
+  sidebar_job_ = std::make_unique<SidebarJob>(this, std::move(options), std::move(replace), std::move(done));
   sidebar_job_->Start();
+}
+
+void CluImportService::Preview(base::OnceCallback<void(SidebarPreview)> done) {
+  base::ThreadPool::PostTaskAndReplyWithResult(FROM_HERE, kBlocking, base::BindOnce(&ReadPreview, Root()),
+                                               std::move(done));
+}
+
+void CluImportService::RecordSource(const std::string& key) {
+  PrefService* local_state = g_browser_process ? g_browser_process->local_state() : nullptr;
+  if (!local_state) {
+    return;
+  }
+  if (std::ranges::none_of(local_state->GetList(kCluImportedFromPref),
+                           [&](const base::Value& v) { return v.is_string() && v.GetString() == key; })) {
+    ScopedListPrefUpdate update(local_state, kCluImportedFromPref);
+    update->Append(key);
+  }
+  LinkNativeHosts();
+}
+
+void CluImportService::LinkNativeHosts() {
+  PrefService* local_state = g_browser_process ? g_browser_process->local_state() : nullptr;
+  base::FilePath dest;
+  const base::FilePath root = Root();
+  if (!local_state || root.empty() || !base::PathService::Get(chrome::DIR_USER_NATIVE_MESSAGING, &dest)) {
+    return;
+  }
+  std::vector<std::string> imported;
+  for (const base::Value& key : local_state->GetList(kCluImportedFromPref)) {
+    if (key.is_string()) {
+      imported.push_back(key.GetString());
+    }
+  }
+  // The folders all users share count only for the real home, never for a fixture.
+  const bool system = UsesHomeRoot();
+  HistoryRunner()->PostTask(FROM_HERE, base::BindOnce(
+                                           [](base::FilePath dest, base::FilePath root,
+                                              std::vector<std::string> imported, bool system) {
+                                             LinkNativeMessagingHosts(dest,
+                                                                      NativeMessagingFolders(root, imported, system));
+                                           },
+                                           dest, root, std::move(imported), system));
 }
 
 void CluImportService::SetProgress(std::optional<ImportProgress> progress) {
@@ -1768,6 +2776,10 @@ void CluImportService::SetProgress(std::optional<ImportProgress> progress) {
 
 void CluImportService::Finish() {
   running_ = false;
+  // The spaces, the profiles and the import map: a crash after "Import finished" must not lose what the rows need.
+  if (CluSpacesService* spaces = CluSpacesService::Get()) {
+    spaces->FlushRegistry();
+  }
   // The job calls this from its own method and returns right after; it goes once the stack unwinds.
   if (chrome_job_) {
     base::SequencedTaskRunner::GetCurrentDefault()->DeleteSoon(
@@ -1814,6 +2826,11 @@ void CluImportService::SetImportedExtensionsForTesting(std::vector<SidebarExtens
 // static
 void CluImportService::SetCookieManagerForTesting(network::mojom::CookieManager* manager) {
   g_cookie_manager_for_testing = manager;
+}
+
+// static
+void CluImportService::SetPasswordStoreForTesting(password_manager::PasswordStoreInterface* store) {
+  g_password_store_for_testing = store;
 }
 
 void CluImportService::SetClockForTesting(const base::Clock* clock) {

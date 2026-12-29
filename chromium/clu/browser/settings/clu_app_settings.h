@@ -23,7 +23,7 @@ namespace base {
 class Clock;
 }  // namespace base
 
-// Clu's app-wide settings (docs/chromium/m8.md), kept in Local State because they span profiles: the global keys of
+// Clu's app-wide settings, kept in Local State because they span profiles: the global keys of
 // the settings registry (appearance.mode, onboarding.completedAt, shell.lastSidebarWidth), the sidebar's last hidden
 // state, and every space's theme. It applies the appearance mode to Chromium (each profile's ThemeService browser
 // color scheme, which drives Chromium's own UI and the pages' prefers-color-scheme) and decides whether first-run
@@ -49,23 +49,33 @@ class CluAppSettings : public CluSpacesService::Observer {
 
   // settings.global in state: every global key resolved, junk read as its default.
   base::DictValue Global();
-  // settings.set of a global key with a value CheckSetting() accepted. appearance.mode applies to every loaded
-  // profile at once, appearance.appIcon to the Dock at once.
+  // settings.set of a global key with a value CheckSetting() accepted. appearance.mode and pages.darkWebsites apply to every
+  // loaded profile at once, appearance.appIcon to the Dock at once.
   void SetGlobal(std::string_view key, base::Value value);
+  // Whether the user, or anything on their behalf, ever stored a value for `key`; false while it is Rio's default.
+  bool HasGlobal(std::string_view key);
 
   // A global boolean key resolved (junk and missing read as its default); false for a key that is not one. The AI
-  // features and Links switches of the app settings window (docs/chromium/parity-settings.md section 1).
+  // features and Links switches of the app settings window.
   bool GetBool(std::string_view key);
+  // The same for a global integer key; 0 for a key that is not one.
+  int GetInt(std::string_view key);
+  // The same for a global key of any type; none for a key that is not one.
+  base::Value GetValue(std::string_view key);
 
-  // ---- appearance (docs/plan/01-shell.md F10) --------------------------------------------------------------------
+  // ---- appearance --------------------------------------------------------------------
 
   // "auto", "light" or "dark".
   std::string AppearanceMode();
   // The profile's browser color scheme follows the mode (auto is Chromium's system scheme). Windows call it for their
   // profile as they open, so a profile loaded later follows too.
   void ApplyAppearance(Profile* profile);
+  // pages.darkWebsites (off by default) sets Chromium's own switch for drawing light pages dark while Rio looks dark, in
+  // the profile and its private windows. ApplyAppearance does it too; windows call it when the Mac turns light or dark.
+  // The sites that keep their colors opt out page by page (CluSitePage).
+  void ApplyDarkWebsites(Profile* profile);
 
-  // ---- the app icon (docs/chromium/icons.md) ---------------------------------------------------------------------
+  // ---- the app icon ---------------------------------------------------------------------
 
   // appearance.appIcon: "flatWarm" (Flat warm, the bundle's icon) or one of the six alternates.
   std::string AppIcon();
@@ -79,20 +89,24 @@ class CluAppSettings : public CluSpacesService::Observer {
   // call it as they open, which covers every launch.
   void ApplyWarnBeforeQuit();
 
-  // ---- updates (docs/chromium/m12.md) ----------------------------------------------------------------------------
+  // ---- updates ----------------------------------------------------------------------------
 
   // general.autoUpdate (on by default) turns the updater's scheduled checks and silent downloads on or off
   // (CluUpdateService::SetAutomatic); "Check for Updates…" works either way. Windows call it as they open.
   void ApplyAutoUpdate();
 
-  // ---- picture in picture (docs/chromium/m6.md) -------------------------------------------------------------------
+  // ---- picture in picture -------------------------------------------------------------------
 
   // general.autoPictureInPicture (on by default) sets the profile's AUTO_PICTURE_IN_PICTURE default to allow, so
   // Chromium's AutoPictureInPictureTabHelper pops a playing video out with no prompt; off sets it to block. Windows
   // call it for their profile as they open, so a profile loaded later follows too.
   void ApplyAutoPictureInPicture(Profile* profile);
 
-  // ---- onboarding (F12) ------------------------------------------------------------------------------------------
+  // general.restoreWindows (on by default) decides what the next launch does with each profile's session: on, every
+  // window comes back; off, Rio opens one new window.
+  void ApplyRestoreWindows(Profile* profile);
+
+  // ---- onboarding ------------------------------------------------------------------------------------------
 
   // Shows on a fresh install only: onboarding.completedAt is absent (any stored value counts as completed, so a
   // returning user is never trapped) and this is Chromium's first run of the user data directory. Decided once per
@@ -101,7 +115,7 @@ class CluAppSettings : public CluSpacesService::Observer {
   // onboarding.complete: writes completedAt (ISO 8601) and hides it. False when it was not showing.
   bool CompleteOnboarding(bool skipped);
 
-  // ---- the sidebar's last state (F5, F13) ------------------------------------------------------------------------
+  // ---- the sidebar's last state ------------------------------------------------------------------------
 
   // shell.lastSidebarWidth, 164..500, default 214.
   int last_sidebar_width();
@@ -110,7 +124,7 @@ class CluAppSettings : public CluSpacesService::Observer {
   bool last_toolbar();
   void SetLastToolbar(bool shown);
 
-  // ---- space themes (F9) -----------------------------------------------------------------------------------------
+  // ---- space themes -----------------------------------------------------------------------------------------
 
   // What the space shows: a preview, else its theme, else nullopt (its named color).
   std::optional<SpaceTheme> ShownTheme(std::string_view space_id);
@@ -119,6 +133,10 @@ class CluAppSettings : public CluSpacesService::Observer {
   bool ResetSpaceTheme(std::string_view space_id);
   bool PreviewSpaceTheme(const std::string& space_id, const SpaceTheme& theme);
   bool RevertPreview(std::string_view space_id);
+  // CluSpaceThemes::Recolor, saved and published.
+  bool RecolorSpaceTheme(std::string_view space_id,
+                         std::string_view old_color,
+                         std::string_view new_color);
 
   // CluSpacesService::Observer: a deleted space's theme goes.
   void OnSpacesChanged() override;
@@ -139,7 +157,8 @@ class CluAppSettings : public CluSpacesService::Observer {
   void EnsureLoaded();
   void SaveThemes();
   void NotifyChanged();
-  // shortcuts.custom, resolved, to the key table (clu_shortcuts.h); at startup and on every write of the key.
+  // shortcuts.custom, resolved, and shortcuts.priority to the key table (clu_shortcuts.h); at startup and on every
+  // write of either key.
   void ApplyShortcuts();
   std::optional<base::Value> StoredGlobal(std::string_view key);
 

@@ -1,18 +1,21 @@
 import { act, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { defaultState, defaultWindowState } from '../../../shared/state'
 import type { MiniWindowState } from '../../../shared/state/multitask'
 import { stubClu } from '../../../test-utils/stubClu'
+import { stateMirror } from '../../common/store'
+import { STOP_DELAY_MS } from '../../common/useSlowLoad'
 import { MiniToolbar } from './MiniToolbar'
 import { PROGRESS_LINGER_MS } from './useProgressBar'
 
 const base: MiniWindowState = {
-  tabId: 'page-1', targetSpaceId: 's1', targetSpaceName: 'Work', profileMismatch: false, confirming: false,
+  tabId: 'page-1', targetSpaceId: 's1', targetSpaceName: 'Work', profileMismatch: false, confirming: false, moving: false,
   url: 'https://www.example.com/a', title: 'Example', favicon: null, loading: false, progress: 1, canGoBack: false
 }
 
 let stub: ReturnType<typeof stubClu>
 beforeEach(() => {
-  stub = stubClu({ 'mini.back': () => null, 'mini.moveToSpace': () => null, 'mini.pickSpace': () => null, 'window.close': () => null })
+  stub = stubClu({ 'mini.back': () => null, 'mini.moveToSpace': () => null, 'mini.pickSpace': () => null, 'window.close': () => null, 'commands.run': () => null })
   window.clu = stub.clu
 })
 afterEach(() => vi.useRealTimers())
@@ -39,6 +42,27 @@ describe('MiniToolbar', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Close' }))
     expect(stub.calls.map((c) => c.name)).toEqual(['mini.back', 'mini.moveToSpace', 'window.close'])
     expect(stub.calls[1]?.payload).toEqual({})
+  })
+
+  it('Reload reloads the page, becomes Stop on a slow load, and is off without a page', () => {
+    vi.useFakeTimers()
+    stub.calls.length = 0
+    const { rerender } = render(<MiniToolbar mini={base} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Reload' }))
+    rerender(<MiniToolbar mini={{ ...base, loading: true, progress: 0.2 }} />)
+    expect(screen.queryByRole('button', { name: 'Stop' })).toBeNull()
+    act(() => vi.advanceTimersByTime(STOP_DELAY_MS))
+    fireEvent.click(screen.getByRole('button', { name: 'Stop' }))
+    expect(stub.calls.map((c) => [c.name, c.payload])).toEqual([['commands.run', { id: 'nav.reload' }], ['commands.run', { id: 'nav.stop' }]])
+    rerender(<MiniToolbar mini={{ ...base, url: 'about:blank' }} />)
+    expect(screen.getByRole('button', { name: 'Reload' })).toBeDisabled()
+  })
+
+  it('turns Open in off while a move into another profile waits', () => {
+    render(<MiniToolbar mini={{ ...base, moving: true }} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Open in Work' }))
+    expect(screen.getByRole('button', { name: 'Open in Work' })).toBeDisabled()
+    expect(stub.calls).toEqual([])
   })
 
   it('the caret next to Open in sends mini.pickSpace', () => {
@@ -88,5 +112,21 @@ describe('MiniToolbar', () => {
     expect(document.querySelector<HTMLElement>('.clu-traffic-spacer')?.style.flexShrink).toBe('0')
     expect(document.querySelector('[data-mini-open-group]')?.className).not.toContain('overflow-hidden')
     expect(document.querySelector('[data-mini-open-in]')?.className).toContain('truncate')
+  })
+
+  it('shows the blocked pop-ups sign beside Site controls, and opens the list for its page', () => {
+    const PAGE = '00000000-0000-4000-8000-000000000002'
+    const WIN = '00000000-0000-4000-8000-000000000001'
+    stub = stubClu({ 'siteControls.openPopups': () => null })
+    window.clu = { ...stub.clu, windowId: WIN }
+    stateMirror()
+    const mini = { ...base, tabId: PAGE }
+    const win = { ...defaultWindowState({ id: WIN, kind: 'mini', private: false, activeSpaceId: WIN }), mini }
+    render(<MiniToolbar mini={mini} />)
+    expect(screen.queryByRole('button', { name: /blocked/ })).toBeNull()
+    const miniPage = { site: 'example.com', blockedCount: 0, blockingEnabled: true, devMode: false, ignoreCache: false, blockedPopups: [{ id: 1, url: 'https://pay.test/' }] }
+    act(() => stub.push({ kind: 'snapshot', rev: 1, state: { ...defaultState(), rev: 1, windows: { [WIN]: { ...win, miniPage } } } }))
+    fireEvent.click(screen.getByRole('button', { name: 'Pop-up blocked' }))
+    expect(stub.calls.map((c) => [c.name, (c.payload as { tabId: string }).tabId])).toEqual([['siteControls.openPopups', PAGE]])
   })
 })

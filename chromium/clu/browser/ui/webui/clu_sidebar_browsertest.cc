@@ -6,13 +6,16 @@
 #include <utility>
 #include <vector>
 
+#include "base/json/json_reader.h"
 #include "base/run_loop.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/test/bind.h"
 #include "base/test/run_until.h"
 #include "base/test/test_future.h"
 #include "base/time/time.h"
+#include "base/uuid.h"
 #include "base/values.h"
+#include "build/build_config.h"
 #include "chrome/app/chrome_command_ids.h"
 #include "chrome/browser/ui/browser_commands.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
@@ -23,10 +26,13 @@
 #include "clu/browser/commands/clu_command_routes.h"
 #include "clu/browser/spaces/clu_spaces_service.h"
 #include "clu/browser/ui/views/frame/clu_layout.h"
+#include "clu/browser/ui/views/frame/clu_look.h"
+#include "clu/browser/ui/views/frame/clu_look_tokens.h"
 #include "clu/browser/ui/views/frame/clu_shell.h"
 #include "clu/browser/ui/webui/clu_sidebar_peek.h"
 #include "clu/browser/ui/webui/clu_space_actions.h"
 #include "clu/browser/ui/webui/clu_webui.h"
+#include "clu/browser/ui/webui/clu_wheel_lift_watcher.h"
 #include "clu/browser/ui/webui/clu_window_handlers.h"
 #include "clu/browser/ui/webui/clu_window_sidebar_peek.h"
 #include "clu/browser/ui/webui/clu_window_state.h"
@@ -39,6 +45,7 @@
 #include "net/test/embedded_test_server/embedded_test_server.h"
 #include "third_party/blink/public/common/input/web_input_event.h"
 #include "third_party/blink/public/common/input/web_mouse_event.h"
+#include "third_party/blink/public/common/input/web_mouse_wheel_event.h"
 #include "ui/base/page_transition_types.h"
 #include "ui/events/keycodes/dom/dom_code.h"
 #include "ui/events/keycodes/dom/dom_key.h"
@@ -50,9 +57,8 @@
 #include "ui/views/widget/widget.h"
 #include "url/gurl.h"
 
-// The CluSidebar* checks of docs/PLAN.md 12.3 that M2 to M8 left (docs/chromium/sidebar-pip.md): the hover peek
-// against the real frame and overlay WebUIs, its mouse taps on the real widgets' input path, and the sidebar tween
-// with reduced motion. Real pointer and key input is in clu_interactive_uitest.mm.
+// The sidebar: the hover peek against the real frame and overlay WebUIs, its mouse taps on the real widgets' input
+// path, and the sidebar tween with reduced motion. Real pointer and key input is in clu_interactive_uitest.mm.
 namespace clu {
 namespace {
 
@@ -82,7 +88,9 @@ class CluSidebarBrowserTest : public InProcessBrowserTest {
     // The tests simulate the pointer; the system pointer is wherever the host left it, so the peek's leave check
     // takes the simulated pointer's word. CluSidebarPeekRetractStartsWithNoLeaveEvent moves it off.
     peek().set_pointer_on_peek_for_testing(true);
-    browser()->GetWindow()->SetBounds(gfx::Rect(40, 40, 1100, 760));
+    browser()->GetWindow()->SetBounds(
+        gfx::Rect(browser()->GetWindow()->GetBounds().origin(),
+                  gfx::Size(1100, 760)));
     ASSERT_TRUE(base::test::RunUntil([&] {
       views::test::RunScheduledLayout(&browser_view());
       return !shell().layout().content_size.IsEmpty();
@@ -116,10 +124,32 @@ class CluSidebarBrowserTest : public InProcessBrowserTest {
   void OpenPeek() {
     CluShellHandler handler(window().GetWeakPtr());
     CallFuture done;
-    handler.SetSidebarPeek(mojom::ShellSetSidebarPeekInput::New(true),
-                           done.GetCallback());
+    handler.SetSidebarPeek(
+        mojom::ShellSetSidebarPeekInput::New(true, std::nullopt, std::nullopt),
+        done.GetCallback());
     ASSERT_TRUE(IsOk(done.Take()));
     ASSERT_TRUE(peek().is_open());
+  }
+
+  // The peek slides in from off screen (PEEK_SLIDE_IN_MS), so until it rests a point measured in it, or sent to it, is
+  // not where it will be.
+  void WaitForPeekAtRest() {
+    ASSERT_EQ(true, content::EvalJs(peek_contents(), R"(
+        new Promise(resolve => {
+          const check = () => {
+            const el = document.querySelector('[data-shell="sidebar-peek"]');
+            el?.dataset.motion === 'shown' && el.getAnimations().length === 0
+                ? resolve(true) : setTimeout(check, 20);
+          };
+          check();
+        }))"));
+  }
+
+  void Wait(base::TimeDelta delay) {
+    base::RunLoop loop;
+    base::SequencedTaskRunner::GetCurrentDefault()->PostDelayedTask(
+        FROM_HERE, loop.QuitClosure(), delay);
+    loop.Run();
   }
 
   const base::DictValue* WindowState() {
@@ -154,9 +184,13 @@ IN_PROC_BROWSER_TEST_F(CluSidebarBrowserTest,
   content::SimulateMouseEvent(frame, Type::kMouseMove, gfx::Point(40, 3));
   // The reveal zone is x 0 to 5 (x 7 does not reveal).
   ASSERT_EQ(shell().layout().hot_zone->width(), kPeekZoneX + 1);
-  // X 8 and x 7 start nothing.
+  // A pointer resting at x 8 and x 7 starts nothing. Samples closer together than kPeekEdgeSampleGap are a pointer
+  // moving at the edge, which reveals early on purpose (CluSidebarRevealCatchesAFastPointerButNotAHeldButton).
+  const base::TimeDelta rest = kPeekEdgeSampleGap + base::Milliseconds(20);
+  Wait(rest);
   content::SimulateMouseEvent(frame, Type::kMouseMove, gfx::Point(8, 300));
   EXPECT_FALSE(peek().controller().dwell_running_for_testing());
+  Wait(rest);
   content::SimulateMouseEvent(frame, Type::kMouseMove, gfx::Point(7, 300));
   EXPECT_FALSE(peek().controller().dwell_running_for_testing());
   const base::TimeTicks start = base::TimeTicks::Now();
@@ -215,6 +249,223 @@ IN_PROC_BROWSER_TEST_F(CluSidebarBrowserTest,
             false);
   EXPECT_FALSE(Surface("sidebar-peek"));
 }
+
+// The floating sidebar swipes between spaces as the docked one does: its own widget's trackpad phases reach
+// windows[id].wheel, the lift commits, and the page is neither covered nor faded.
+IN_PROC_BROWSER_TEST_F(CluSidebarBrowserTest, CluSidebarPeekSwipesBetweenSpaces) {
+  const std::string one = window().space_id();
+  ASSERT_TRUE(space_actions::CreateSpace(&window(), std::string("Two"),
+                                         std::nullopt, std::nullopt,
+                                         std::nullopt)
+                  .has_value());
+  // A page in the second space too, so the page area shows one before and after the swipe.
+  ASSERT_TRUE(embedded_test_server()->Start());
+  ASSERT_TRUE(AddTabAtIndex(0, embedded_test_server()->GetURL("/title1.html"),
+                            ui::PAGE_TRANSITION_TYPED));
+  ASSERT_TRUE(
+      base::test::RunUntil([&] { return !window().ActiveRowId().empty(); }));
+  ASSERT_TRUE(window().ShowSpace(one));
+  HideSidebar();
+  OpenPeek();
+  // The panel is under the pointer and its strip rests at the first space before the fingers move.
+  WaitForPeekAtRest();
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return content::EvalJs(peek_contents(), content::JsReplace(R"((() => {
+        const peek = document.querySelector('[data-shell="sidebar-peek"]');
+        const panels = peek.querySelectorAll('.clu-space-panel');
+        return panels.length === 1 && panels[0].dataset.spacePanel === $1 &&
+            peek.querySelector('.clu-space-slider').dataset.state === 'idle';
+      })())", one)) == true;
+  }));
+  ASSERT_TRUE(window().peek_wheel_watcher_for_testing());
+  EXPECT_TRUE(window().peek_wheel_watcher_for_testing()->Watches(
+      peek_contents()->GetPrimaryMainFrame()->GetRenderWidgetHost()));
+  const gfx::Point over(100, 300);
+  content::SimulateMouseEvent(peek_contents(), Type::kMouseMove, over);
+  for (int i = 0; i < 12; ++i) {
+    content::SimulateMouseWheelEvent(
+        peek_contents(), over, gfx::Vector2d(-60, 0),
+        i == 0 ? blink::WebMouseWheelEvent::kPhaseBegan
+               : blink::WebMouseWheelEvent::kPhaseChanged);
+  }
+  EXPECT_TRUE(shell().page_shown());
+  content::SimulateMouseWheelEvent(peek_contents(), over, gfx::Vector2d(),
+                                   blink::WebMouseWheelEvent::kPhaseEnded);
+  ASSERT_TRUE(
+      base::test::RunUntil([&] { return window().space_id() != one; }));
+  EXPECT_TRUE(shell().page_shown());
+  EXPECT_TRUE(peek().is_open());
+}
+
+// In the window's own full screen the floating sidebar draws no window buttons: the window has none until
+// macOS slides its bar down at the screen's top, and the buttons it brings are the real ones. They stay shown with
+// the sidebar hidden, so the bar always has a close and an exit button.
+IN_PROC_BROWSER_TEST_F(CluSidebarBrowserTest,
+                       CluSidebarPeekInFullScreenDrawsNoWindowButtons) {
+  ui_test_utils::ToggleFullscreenModeAndWait(browser());
+  ASSERT_TRUE(base::test::RunUntil([&] { return shell().chrome_state().fullscreen; }));
+  HideSidebar();
+  content::SimulateMouseEvent(shell().frame_contents(), Type::kMouseMove,
+                              gfx::Point(3, 300));
+  ASSERT_TRUE(base::test::RunUntil([&] { return peek().is_open(); }));
+  EXPECT_EQ(WindowState()->FindBool("fullscreen"), true);
+  EXPECT_EQ(true, content::EvalJs(peek_contents(),
+                                  content::JsReplace(
+                                      kWaitForSelector,
+                                      "[data-shell=\"sidebar-peek\"]")));
+  EXPECT_EQ(false, content::EvalJs(peek_contents(),
+                                   "!!document.querySelector('[data-shell=\"peek-lights\"]')"));
+#if BUILDFLAG(IS_MAC)
+  views::Widget* widget = views::Widget::GetWidgetForNativeWindow(
+      browser()->GetWindow()->GetNativeWindow());
+  EXPECT_TRUE(WindowButtonsShownForTesting(widget));
+#endif
+  ui_test_utils::ToggleFullscreenModeAndWait(browser());
+  ASSERT_TRUE(base::test::RunUntil([&] { return !shell().chrome_state().fullscreen; }));
+  // Out of full screen the buttons follow the hidden sidebar again.
+#if BUILDFLAG(IS_MAC)
+  EXPECT_FALSE(WindowButtonsShownForTesting(widget));
+#endif
+}
+
+// The floating sidebar's row rises by the panel's inset whenever the full-screen
+// bar shows its window buttons (titlebar_cover above 0), also while the row shift is still 0: under a notch, where
+// full screen places the window below the menu bar (shift 0, cover 48), and at the start and end of AppKit's slide
+// (shift 0, cover 28). Its sidebar toggle, back and forward center on the buttons' line, the menu bar's move plus
+// kTrafficLightCenterY, at every step in and out, and go back under the inset once the bar hides.
+IN_PROC_BROWSER_TEST_F(CluSidebarBrowserTest,
+                       CluSidebarPeekRowSitsOnTheBarButtonsWithNoRowShift) {
+  ui_test_utils::ToggleFullscreenModeAndWait(browser());
+  ASSERT_TRUE(base::test::RunUntil([&] { return shell().chrome_state().fullscreen; }));
+  HideSidebar();
+  OpenPeek();
+  ASSERT_EQ(true, content::EvalJs(peek_contents(),
+                                  content::JsReplace(
+                                      kWaitForSelector,
+                                      "[data-shell=\"sidebar-peek\"] "
+                                      "[data-shell=\"sidebar-toggle\"]")));
+  // The peek's widget starts at the window's top, so its document's y is the window's.
+  ASSERT_EQ(shell().passive_rect_for_testing(kPeekSlot).y(), 0);
+  // The centers of the floating row's toggle, back and forward once the panel's padding reads `cover` and its row
+  // reads `shift`.
+  auto centers = [&](int shift, int cover) {
+    shell().SetTitlebarReveal(shift, cover);
+    EXPECT_EQ(shell().titlebar_reveal(), shift);
+    EXPECT_EQ(shell().titlebar_cover(), cover);
+    EXPECT_TRUE(base::test::RunUntil([&] {
+      return content::EvalJs(peek_contents(), content::JsReplace(R"((() => {
+            const peek = document.querySelector('[data-shell="sidebar-peek"]');
+            const row = peek?.querySelector('[data-surface="top-row"]');
+            const nav = peek?.querySelector('nav.clu-sidebar');
+            return !!row && !!nav &&
+                row.dataset.titlebarReveal === String($1) &&
+                (($2 > 0) === (nav.style.paddingTop !== '')) &&
+                !peek.getAnimations().some(a => a.playState === 'running');
+          })())",
+                                                                 shift, cover))
+          .ExtractBool();
+    }));
+    const content::EvalJsResult result = content::EvalJs(peek_contents(), R"((() => {
+        const row = document.querySelector('[data-shell="sidebar-peek"] [data-surface="top-row"]');
+        return [row.querySelector('[data-shell="sidebar-toggle"]'),
+                row.querySelector('[aria-label="Go back"]'),
+                row.querySelector('[aria-label="Go forward"]')]
+            .filter(Boolean)
+            .map(el => { const r = el.getBoundingClientRect(); return r.top + r.height / 2; });
+      })())");
+    std::vector<double> out;
+    for (const base::Value& v : result.ExtractList()) {
+      out.push_back(v.GetDouble());
+    }
+    EXPECT_EQ(out.size(), 3u);
+    return out;
+  };
+  const std::vector<std::pair<int, int>> steps = {
+      {0, 48}, {0, 28}, {1, 49}, {12, 60}, {24, 72}, {30, 78},
+      {37, 85}, {38, 86}, {24, 72}, {12, 60}, {1, 49}, {0, 28}};
+  for (const auto& [shift, cover] : steps) {
+    for (double center : centers(shift, cover)) {
+      EXPECT_NEAR(center, shift + look::kTrafficLightCenterY, 0.5)
+          << "shift " << shift << " cover " << cover;
+    }
+  }
+  // The bar gone: the row rests under the panel's 5 pt inset again.
+  for (double center : centers(0, 0)) {
+    EXPECT_NEAR(center, 5 + kTopRowCenter, 0.5);
+  }
+  ui_test_utils::ToggleFullscreenModeAndWait(browser());
+  ASSERT_TRUE(base::test::RunUntil([&] { return !shell().chrome_state().fullscreen; }));
+}
+
+// In floating mode the card must not make room for a buttons' row that the floating sidebar's own row already holds
+// (the page would drop 67 pt for a 30 pt bar, a 37 pt band across it). Under the floating sidebar the card moves by
+// the menu bar alone, as the docked card does; the buttons' row above the card comes back when the floating sidebar
+// goes with the bar still out.
+IN_PROC_BROWSER_TEST_F(CluSidebarBrowserTest,
+                       CluSidebarPeekCardMovesByTheMenuBarAloneInFullScreen) {
+  ui_test_utils::ToggleFullscreenModeAndWait(browser());
+  ASSERT_TRUE(base::test::RunUntil([&] { return shell().chrome_state().fullscreen; }));
+  HideSidebar();
+  shell().SetTitlebarReveal(30, 78);
+  // The floating sidebar away: the buttons' row above the card.
+  EXPECT_EQ(shell().layout().page_rect.y(), 78);
+  OpenPeek();
+  ASSERT_TRUE(base::test::RunUntil([&] { return shell().sidebar_peeking(); }));
+  EXPECT_EQ(shell().layout().page_rect.y(), kCardInset + 30);
+  EXPECT_TRUE(peek().is_open());
+  EXPECT_TRUE(shell().layout().hot_zone);
+  // Every step of the slide moves the card with the row, never by the buttons' row.
+  for (const auto& [shift, cover] :
+       std::vector<std::pair<int, int>>{{0, 28}, {12, 60}, {24, 72}, {30, 78}}) {
+    shell().SetTitlebarReveal(shift, cover);
+    EXPECT_EQ(shell().layout().page_rect.y(), kCardInset + shift)
+        << "shift " << shift << " cover " << cover;
+  }
+  // The floating sidebar goes with the bar still out: the buttons' row comes back above the card.
+  peek().Close();
+  ASSERT_TRUE(base::test::RunUntil([&] { return !shell().sidebar_peeking(); }));
+  EXPECT_EQ(shell().layout().page_rect.y(), 78);
+  // The bar hides: the card's inset.
+  shell().SetTitlebarReveal(0, 0);
+  EXPECT_EQ(shell().layout().page_rect.y(), kCardInset);
+}
+
+// During AppKit's slide the floating sidebar slid out to the left and back. The pointer at the
+// screen's top goes to macOS's bar window and the peek's widget hears a leave across its top edge; with the pointer
+// still over the panel's column that leave starts no grace, and the sidebar stays put. A real leave past the panel's
+// right edge still retracts it.
+IN_PROC_BROWSER_TEST_F(CluSidebarBrowserTest,
+                       CluSidebarPeekStaysWhenTheFullScreenBarTakesThePointer) {
+  ui_test_utils::ToggleFullscreenModeAndWait(browser());
+  ASSERT_TRUE(base::test::RunUntil([&] { return shell().chrome_state().fullscreen; }));
+  HideSidebar();
+  OpenPeek();
+  auto leave_at = [&](float x, float y) {
+    blink::WebMouseEvent move(blink::WebInputEvent::Type::kMouseMove,
+                              blink::WebInputEvent::kNoModifiers,
+                              base::TimeTicks::Now());
+    move.SetPositionInWidget(x, 4);
+    peek().OnPeekMouseEvent(move);
+    blink::WebMouseEvent leave(blink::WebInputEvent::Type::kMouseLeave,
+                               blink::WebInputEvent::kNoModifiers,
+                               base::TimeTicks::Now());
+    leave.SetPositionInWidget(x, y);
+    peek().OnPeekMouseEvent(leave);
+  };
+  // Up into the bar over the panel's column: no grace, no slide-out.
+  leave_at(90, -1);
+  EXPECT_TRUE(peek().is_open());
+  EXPECT_FALSE(peek().controller().grace_running_for_testing());
+  shell().SetTitlebarReveal(30, 78);
+  EXPECT_TRUE(peek().is_open());
+  EXPECT_FALSE(peek().controller().grace_running_for_testing());
+  EXPECT_EQ(shell().passive_rect_for_testing(kPeekSlot).x(), 0);
+  // Past the panel's right edge it is a leave: the grace starts.
+  peek().set_pointer_on_peek_for_testing(false);
+  leave_at(static_cast<float>(peek().controller().rect().width()) + 4, 300);
+  EXPECT_TRUE(peek().controller().grace_running_for_testing());
+}
+
 
 // The floating sidebar slides on frames the widget draws: a keyframe slide that starts as the peek mounts, while the
 // passive widget is still hidden, runs out before the widget draws. Every frame the widget draws records
@@ -347,10 +598,14 @@ IN_PROC_BROWSER_TEST_F(CluSidebarBrowserTest,
   // The slide starts about 165 ms after the pointer left, never a frame or two later.
   EXPECT_GE(out.front().first - left_at, kPeekGrace.InMillisecondsF() - 1);
   EXPECT_LE(out.front().first - left_at, kPeekGrace.InMillisecondsF() + 50);
-  // Ease-in: the last step is bigger than the first.
+  // Ease-in: the last step is bigger than the first. The panel rests off the edge for a frame or more until the widget
+  // hides, so the last step is the one that brought it there.
+  size_t landed = out.size() - 1;
+  while (landed > 1 && out[landed - 1].second == out.back().second) {
+    --landed;
+  }
   const double first_step = out[0].second - out[1].second;
-  const double last_step =
-      out[out.size() - 2].second - out[out.size() - 1].second;
+  const double last_step = out[landed - 1].second - out[landed].second;
   EXPECT_GT(last_step, first_step);
   // Its last drawn frame is off the window's edge: the widget hid after the slide finished.
   EXPECT_LE(out.back().second, 0.5);
@@ -529,8 +784,9 @@ IN_PROC_BROWSER_TEST_F(CluSidebarBrowserTest,
   // Under the bar no peek opens.
   CluShellHandler handler(window().GetWeakPtr());
   CallFuture refused;
-  handler.SetSidebarPeek(mojom::ShellSetSidebarPeekInput::New(true),
-                         refused.GetCallback());
+  handler.SetSidebarPeek(
+      mojom::ShellSetSidebarPeekInput::New(true, std::nullopt, std::nullopt),
+      refused.GetCallback());
   ASSERT_TRUE(IsOk(refused.Take()));
   EXPECT_FALSE(peek().is_open());
   window().CloseCommandBar();
@@ -581,7 +837,8 @@ IN_PROC_BROWSER_TEST_F(CluSidebarBrowserTest,
   window().Hover(std::nullopt, std::nullopt);
   ASSERT_TRUE(base::test::RunUntil([&] { return !peek().is_open(); }));
 
-  // The native row menu: open while it runs, then counted as left (it took the pointer).
+  // The native row menu: open while it runs, then left if the system pointer is off the panel once it closes (it took
+  // the pointer).
   OpenPeek();
   peek().MenuOpened();
   content::SimulateMouseEvent(peek_contents(), Type::kMouseLeave,
@@ -591,8 +848,10 @@ IN_PROC_BROWSER_TEST_F(CluSidebarBrowserTest,
     return base::TimeTicks::Now() - menu > kPeekGrace + kPeekSlideOut * 3;
   }));
   EXPECT_TRUE(peek().is_open());
+  peek().set_pointer_on_peek_for_testing(false);
   peek().MenuClosed();
   ASSERT_TRUE(base::test::RunUntil([&] { return !peek().is_open(); }));
+  peek().set_pointer_on_peek_for_testing(true);
 
   // A peek that closes with its card up takes the card along.
   OpenPeek();
@@ -608,8 +867,9 @@ IN_PROC_BROWSER_TEST_F(CluSidebarBrowserTest,
   CluShellHandler handler(window().GetWeakPtr());
   // The sidebar shows: nothing to peek.
   CallFuture shown;
-  handler.SetSidebarPeek(mojom::ShellSetSidebarPeekInput::New(true),
-                         shown.GetCallback());
+  handler.SetSidebarPeek(
+      mojom::ShellSetSidebarPeekInput::New(true, std::nullopt, std::nullopt),
+      shown.GetCallback());
   ASSERT_TRUE(IsOk(shown.Take()));
   EXPECT_FALSE(peek().is_open());
   // Alive and close with nothing open.
@@ -617,8 +877,10 @@ IN_PROC_BROWSER_TEST_F(CluSidebarBrowserTest,
   handler.PointerAlive(alive.GetCallback());
   ASSERT_TRUE(IsOk(alive.Take()));
   CallFuture closed;
-  handler.SetSidebarPeek(mojom::ShellSetSidebarPeekInput::New(false),
-                         closed.GetCallback());
+  handler.SetSidebarPeek(
+      mojom::ShellSetSidebarPeekInput::New(false, std::nullopt,
+                                           std::nullopt),
+      closed.GetCallback());
   ASSERT_TRUE(IsOk(closed.Take()));
   EXPECT_FALSE(shell().IsPassiveVisible(kPeekSlot));
 
@@ -967,6 +1229,7 @@ IN_PROC_BROWSER_TEST_F(CluSidebarBrowserTest,
   ASSERT_GE(shell().layout().sidebar_rect.width(), kLibraryWidth);
 
   // The pointer rests on the Library's Back arrow, which sits over the tabs' panel, and presses it.
+  WaitForPeekAtRest();
   const auto center = [&](const char* axis) {
     return content::EvalJs(
                peek_contents(),
@@ -979,6 +1242,7 @@ IN_PROC_BROWSER_TEST_F(CluSidebarBrowserTest,
   };
   const int back_x = center("x");
   const int back_y = center("y");
+  ASSERT_GT(back_x, 0);
   ASSERT_LT(back_x, narrow);
   content::SimulateMouseEvent(peek_contents(), Type::kMouseMove,
                               gfx::Point(back_x, back_y));
@@ -1068,6 +1332,7 @@ IN_PROC_BROWSER_TEST_F(CluSidebarBrowserTest,
                                     content::JsReplace(kWaitForSelector, back)));
     ASSERT_TRUE(base::test::RunUntil([&] { return peek().held(); }));
     ASSERT_GE(shell().layout().sidebar_rect.width(), kLibraryWidth);
+    WaitForPeekAtRest();
     const auto center = [&](const char* axis) {
       return content::EvalJs(
                  peek_contents(),
@@ -1079,6 +1344,7 @@ IN_PROC_BROWSER_TEST_F(CluSidebarBrowserTest,
           .ExtractInt();
     };
     at = gfx::Point(center("x"), center("y"));
+    ASSERT_GT(at.x(), 0);
     ASSERT_LT(at.x(), narrow);
     content::SimulateMouseEvent(peek_contents(), Type::kMouseMove, at);
   };
@@ -1327,9 +1593,19 @@ IN_PROC_BROWSER_TEST_F(CluSidebarBrowserTest,
 }
 
 // Switching spaces from the floating sidebar in focus mode keeps it open on the new space, with no space toast over the
-// page, since the floating sidebar already shows the space.
+// page, since the floating sidebar already shows the space. While it shows its Library, or retracts after the pointer
+// left it, the switch names the space by toast.
 IN_PROC_BROWSER_TEST_F(CluSidebarBrowserTest,
                        CluSidebarPeekSpaceSwitchInFocusModeKeepsIt) {
+  // The newest toast's id, or empty: a switch that toasts changes it.
+  auto newest_toast = [&]() -> std::string {
+    const base::ListValue* toasts = WindowState()->FindList("toasts");
+    if (!toasts || toasts->empty()) {
+      return std::string();
+    }
+    const std::string* id = toasts->back().GetDict().FindString("id");
+    return id ? *id : std::string();
+  };
   ASSERT_TRUE(space_actions::CreateSpace(&window(), std::string("Two"),
                                          std::nullopt, std::nullopt,
                                          std::nullopt)
@@ -1353,12 +1629,76 @@ IN_PROC_BROWSER_TEST_F(CluSidebarBrowserTest,
   EXPECT_EQ(window().space_id(), order[1]);
   EXPECT_TRUE(peek().is_open());
   EXPECT_FALSE(Surface("toast"));
-  // With the floating sidebar closed, the switch still names the space by toast.
-  peek().controller().Close();
-  ASSERT_FALSE(peek().is_open());
+  // The floating sidebar's Library shows in place of the space: the switch names the space by toast.
+  ASSERT_TRUE(window().RunCommand("archive.open"));
+  ASSERT_TRUE(base::test::RunUntil([&] { return peek().held(); }));
+  std::string before = newest_toast();
   ASSERT_TRUE(window().ShowSpace(order[0]));
   window().Flush();
+  EXPECT_TRUE(peek().is_open());
+  EXPECT_TRUE(window().archive_panel());
+  EXPECT_NE(newest_toast(), before);
   EXPECT_TRUE(Surface("toast"));
+  // The Library's Back with the pointer on the panel: the space shows again, and a switch toasts no more.
+  window().SetArchivePanel(false);
+  window().Flush();
+  base::RunLoop().RunUntilIdle();
+  ASSERT_TRUE(peek().is_open());
+  ASSERT_FALSE(peek().controller().retracting());
+  before = newest_toast();
+  ASSERT_TRUE(window().ShowSpace(order[1]));
+  window().Flush();
+  EXPECT_EQ(newest_toast(), before);
+  // A space card's row in the Library's Spaces view closes the Library before it switches: with the pointer on the
+  // panel the floating sidebar shows the new space, and no toast repeats its name.
+  ASSERT_TRUE(window().RunCommand("archive.open"));
+  ASSERT_TRUE(base::test::RunUntil([&] { return peek().held(); }));
+  before = newest_toast();
+  {
+    CluArchiveHandler archive(window().GetWeakPtr());
+    CallFuture closed;
+    archive.Close(closed.GetCallback());
+    ASSERT_TRUE(IsOk(closed.Take()));
+    CluSpacesHandler spaces_handler(window().GetWeakPtr());
+    CallFuture switched;
+    spaces_handler.Switch(
+        mojom::SpacesSwitchInput::NewSpaceId(
+            mojom::SpacesSwitchInputSpaceId::New(order[0])),
+        switched.GetCallback());
+    ASSERT_TRUE(IsOk(switched.Take()));
+  }
+  window().Flush();
+  base::RunLoop().RunUntilIdle();
+  EXPECT_EQ(window().space_id(), order[0]);
+  EXPECT_FALSE(window().archive_panel());
+  EXPECT_TRUE(peek().is_open());
+  EXPECT_FALSE(peek().controller().retracting());
+  EXPECT_EQ(newest_toast(), before);
+  // With the floating sidebar closed, the switch still names the space by toast. The space's page shows a moment after
+  // the switch, and until it does the floating sidebar is pinned and Close() keeps it.
+  ASSERT_TRUE(base::test::RunUntil([&] { return shell().page_shown(); }));
+  peek().controller().Close();
+  ASSERT_FALSE(peek().is_open());
+  before = newest_toast();
+  ASSERT_TRUE(window().ShowSpace(order[1]));
+  window().Flush();
+  EXPECT_NE(newest_toast(), before);
+  EXPECT_TRUE(Surface("toast"));
+  // A page shows, so the floating sidebar retracts once the pointer leaves it. A switch within the grace names the
+  // space by toast, since the sidebar is about to go.
+  ASSERT_TRUE(embedded_test_server()->Start());
+  ASSERT_TRUE(AddTabAtIndex(0, embedded_test_server()->GetURL("/title1.html"),
+                            ui::PAGE_TRANSITION_TYPED));
+  ASSERT_TRUE(base::test::RunUntil([&] { return shell().page_shown(); }));
+  OpenPeek();
+  peek().set_pointer_on_peek_for_testing(false);
+  peek().controller().PeekPointerLeft();
+  ASSERT_TRUE(peek().controller().retracting());
+  before = newest_toast();
+  ASSERT_TRUE(window().ShowSpace(order[0]));
+  window().Flush();
+  EXPECT_NE(newest_toast(), before);
+  peek().set_pointer_on_peek_for_testing(true);
   shell().ToggleFocusMode();
 }
 
@@ -1396,6 +1736,27 @@ IN_PROC_BROWSER_TEST_F(CluSidebarBrowserTest,
   peek().set_pointer_on_peek_for_testing(true);
 }
 
+// Cmd+Shift+L with the sidebar hidden and the pointer on the page: the floating sidebar opens with the Library, takes
+// the keyboard for it and stays. Its own widget taking the keyboard is no click on the page, which would close both.
+IN_PROC_BROWSER_TEST_F(CluSidebarBrowserTest,
+                       CluSidebarPeekLibraryStaysWithThePointerOnThePage) {
+  HideSidebar();
+  peek().set_pointer_on_peek_for_testing(false);
+  ASSERT_TRUE(window().RunCommand("archive.open"));
+  ASSERT_TRUE(peek().is_open());
+  ASSERT_TRUE(base::test::RunUntil([&] { return peek().held(); }));
+  EXPECT_TRUE(shell().passive_widget(kPeekSlot)->IsActive());
+  Wait((kPeekGrace + kPeekSlideOutHold) * 3);
+  EXPECT_TRUE(peek().is_open());
+  EXPECT_TRUE(peek().held());
+  EXPECT_TRUE(window().archive_panel());
+  // A click on the page gives the window the keyboard back: the Library closes and the floating sidebar goes.
+  shell().passive_widget(kPeekSlot)->parent()->Activate();
+  ASSERT_TRUE(base::test::RunUntil([&] { return !peek().is_open(); }));
+  EXPECT_FALSE(window().archive_panel());
+  peek().set_pointer_on_peek_for_testing(true);
+}
+
 // Tabs ▸ New Folder… from the floating sidebar's Library with the pointer off it: the browser holds the floating
 // sidebar for the rename from the ask on, so it never retracts before the list mounts and the rename starts. The hold
 // ends when the rename is cancelled, and the grace takes it.
@@ -1416,7 +1777,7 @@ IN_PROC_BROWSER_TEST_F(CluSidebarBrowserTest,
   const std::string folder = window().sidebar_request_for_testing()->node_id;
   const std::string renaming_row = content::JsReplace(
       "(() => { const row = [...document.querySelectorAll("
-      "`[data-folder-id=\"${CSS.escape($1)}\"]`)]"
+      "'[data-folder-id=\"' + CSS.escape($1) + '\"]')]"
       ".find((el) => !el.closest('.clu-sidebar-warm'));"
       " return row?.dataset.renaming === 'true'; })()",
       folder);
@@ -1463,7 +1824,7 @@ IN_PROC_BROWSER_TEST_F(CluSidebarBrowserTest,
   const std::string folder = window().sidebar_request_for_testing()->node_id;
   const std::string renaming_row = content::JsReplace(
       "(() => { const row = [...document.querySelectorAll("
-      "`[data-folder-id=\"${CSS.escape($1)}\"]`)]"
+      "'[data-folder-id=\"' + CSS.escape($1) + '\"]')]"
       ".find((el) => !el.closest('.clu-sidebar-warm'));"
       " return row?.dataset.renaming === 'true'; })()",
       folder);
@@ -1489,6 +1850,51 @@ IN_PROC_BROWSER_TEST_F(CluSidebarBrowserTest,
   ASSERT_TRUE(window().RunCommand("tabs.reveal"));
   EXPECT_FALSE(shell().chrome_state().sidebar_hidden);
   EXPECT_FALSE(window().sidebar_request_for_testing()->floating);
+}
+
+// Reveal Tab from a row's native menu in the floating sidebar over a hidden sidebar: the menu's closing sends the
+// peek's widget a leave left of the window while the pointer rests on the panel. That leave is no leave: the reveal's
+// hold keeps the floating sidebar through kPeekRevealSettle, and with the pointer still on it, it stays after. Once
+// the pointer goes, it slides out.
+IN_PROC_BROWSER_TEST_F(CluSidebarBrowserTest,
+                       CluSidebarPeekMenuLeaveKeepsTheRevealHold) {
+  ASSERT_TRUE(embedded_test_server()->Start());
+  ASSERT_TRUE(AddTabAtIndex(0, embedded_test_server()->GetURL("/title1.html"),
+                            ui::PAGE_TRANSITION_TYPED));
+  ASSERT_TRUE(
+      base::test::RunUntil([&] { return !window().ActiveRowId().empty(); }));
+  HideSidebar();
+  OpenPeek();
+  // The row menu opens from the floating sidebar, and its Reveal Tab runs before the menu counts as closed
+  // (CluTabMenu::OnMenuClosed runs the pick, then the menu's done callback).
+  peek().MenuOpened();
+  ASSERT_TRUE(window().RunCommand("tabs.reveal"));
+  ASSERT_TRUE(window().sidebar_request_for_testing());
+  EXPECT_EQ(window().sidebar_request_for_testing()->kind, "reveal");
+  EXPECT_TRUE(window().sidebar_request_for_testing()->floating);
+  EXPECT_TRUE(peek().controller().action_running_for_testing());
+  peek().MenuClosed();
+  EXPECT_TRUE(peek().is_open());
+  content::SimulateMouseEvent(peek_contents(), Type::kMouseLeave,
+                              gfx::Point(-38, 420));
+  const base::TimeTicks left = base::TimeTicks::Now();
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return base::TimeTicks::Now() - left >
+           kPeekRevealSettle + kPeekGrace + kPeekSlideOut * 3;
+  }));
+  EXPECT_TRUE(peek().is_open());
+  EXPECT_TRUE(peek().controller().hovered());
+  EXPECT_FALSE(peek().controller().leaving());
+  EXPECT_FALSE(peek().controller().action_running_for_testing());
+  EXPECT_TRUE(shell().chrome_state().sidebar_hidden);
+  const base::DictValue* surface = Surface("sidebar-peek");
+  ASSERT_TRUE(surface);
+  EXPECT_EQ(surface->FindBoolByDottedPath("props.leaving"), false);
+
+  // The pointer goes: the floating sidebar slides out.
+  peek().set_pointer_on_peek_for_testing(false);
+  ASSERT_TRUE(base::test::RunUntil([&] { return !peek().is_open(); }));
+  peek().set_pointer_on_peek_for_testing(true);
 }
 
 // Focus mode floats the sidebar too: the Library opens in the floating sidebar at its own width, not the docked
@@ -1549,6 +1955,100 @@ IN_PROC_BROWSER_TEST_F(CluSidebarBrowserTest,
   EXPECT_TRUE(peek().has_peek_pointer_for_testing());
   peek().Close();
   ASSERT_FALSE(peek().is_open());
+}
+
+// A flick from the tabs onto the page can cross the shadow strip between two samples, and
+// AppKit sends the widget's leave 100 ms or more later. The panel's last event still says "on the panel" until then,
+// so the leave check asks the system pointer alone; the release decisions keep the panel's word.
+IN_PROC_BROWSER_TEST_F(CluSidebarBrowserTest,
+                       CluSidebarPeekLeaveCheckAsksTheSystemPointer) {
+  HideSidebar();
+  content::WebContents* frame = shell().frame_contents();
+  content::SimulateMouseEvent(frame, Type::kMouseMove, gfx::Point(300, 300));
+  content::SimulateMouseEvent(frame, Type::kMouseMove, gfx::Point(2, 300));
+  ASSERT_TRUE(base::test::RunUntil([&] { return peek().is_open(); }));
+  peek().set_pointer_on_peek_for_testing(std::nullopt);
+  blink::WebMouseEvent move(Type::kMouseMove,
+                            blink::WebInputEvent::kNoModifiers,
+                            base::TimeTicks::Now());
+  move.SetPositionInWidget(40, 300);
+  peek().OnPeekMouseEvent(move);
+  ASSERT_TRUE(peek().has_peek_pointer_for_testing());
+
+  const gfx::Rect& rect = peek().controller().rect();
+  const gfx::Rect panel(rect.x(), rect.y(), rect.width() - kPeekBleed,
+                        rect.height());
+  // The release decisions take the panel's last event; the leave check takes only the system pointer.
+  EXPECT_TRUE(peek().PointerOnPeek(panel));
+  EXPECT_EQ(peek().PointerOnPanel(panel), peek().PointerInside(panel));
+  // The host's pointer is off the panel (it is wherever the host left it): no leave event comes, and the leave check
+  // still sees it go.
+  if (!peek().PointerInside(panel)) {
+    ASSERT_TRUE(
+        base::test::RunUntil([&] { return !peek().controller().hovered(); }));
+    EXPECT_TRUE(peek().has_peek_pointer_for_testing());
+  }
+  peek().Close();
+  ASSERT_FALSE(peek().is_open());
+}
+
+// The overlay's slide-out close can land after the pointer came back onto the panel, or after a
+// newer peek opened. A close for another peek changes nothing, and neither does a slide-out's close while the pointer
+// is on the panel and the peek is not leaving; Escape still closes it. Review of f-ui1243: a close the browser drops
+// answers kept, so the overlay, which already slid its panel out, slides it back in; every other close answers false.
+IN_PROC_BROWSER_TEST_F(CluSidebarBrowserTest,
+                       CluSidebarPeekIgnoresALateOverlayClose) {
+  HideSidebar();
+  OpenPeek();
+  CluShellHandler handler(window().GetWeakPtr());
+  // The close's `kept` answer, nullopt for a failed call or a reply without it.
+  const auto close = [&](const std::string& instance_id,
+                         bool escape) -> std::optional<bool> {
+    CallFuture done;
+    handler.SetSidebarPeek(
+        mojom::ShellSetSidebarPeekInput::New(false, instance_id, escape),
+        done.GetCallback());
+    mojom::CallResultPtr result = done.Take();
+    if (!IsOk(result)) {
+      return std::nullopt;
+    }
+    std::optional<base::Value> value =
+        base::JSONReader::Read(result->get_value_json(), base::JSON_PARSE_RFC);
+    if (!value || !value->is_dict()) {
+      return std::nullopt;
+    }
+    return value->GetDict().FindBool("kept");
+  };
+  const std::string first = peek().instance_id();
+  ASSERT_FALSE(first.empty());
+  peek().controller().PeekPointerAt(40);
+  ASSERT_TRUE(peek().controller().hovered());
+  ASSERT_FALSE(peek().controller().leaving());
+
+  // A close meant for an older peek.
+  EXPECT_EQ(close(base::Uuid::GenerateRandomV4().AsLowercaseString(),
+                  /*escape=*/false),
+            std::optional<bool>(false));
+  EXPECT_TRUE(peek().is_open());
+  // This peek's slide-out close, landing after the pointer came back, or after the overlay's own grace ran out while
+  // the browser still sees the pointer on the panel: kept, and the published surface is unchanged (not leaving).
+  EXPECT_EQ(close(first, /*escape=*/false), std::optional<bool>(true));
+  EXPECT_TRUE(peek().is_open());
+  const base::DictValue* surface = Surface("sidebar-peek");
+  ASSERT_TRUE(surface);
+  EXPECT_EQ(surface->FindBoolByDottedPath("props.leaving"),
+            std::optional<bool>(false));
+  // Escape closes it under the pointer.
+  EXPECT_EQ(close(first, /*escape=*/true), std::optional<bool>(false));
+  EXPECT_FALSE(peek().is_open());
+
+  // With the pointer off the panel, the slide-out's close closes it.
+  OpenPeek();
+  peek().controller().PeekPointerLeft();
+  ASSERT_FALSE(peek().controller().hovered());
+  EXPECT_EQ(close(peek().instance_id(), /*escape=*/false),
+            std::optional<bool>(false));
+  EXPECT_FALSE(peek().is_open());
 }
 
 // A Library left open when the sidebar hides belongs to no peek. It closes, so the next edge
@@ -1617,6 +2117,8 @@ IN_PROC_BROWSER_TEST_F(CluSidebarBrowserTest,
     auto input = mojom::ShellTooltipInput::New();
     if (!label.empty()) {
       input->label = label;
+      input->chip = "Work";
+      input->detail = "A second line";
       input->keys = std::vector<std::string>{"\u2318", "["};
       input->rect = mojom::Rect::New(r.x(), r.y(), r.width(), r.height());
     }
@@ -1641,7 +2143,7 @@ IN_PROC_BROWSER_TEST_F(CluSidebarBrowserTest,
   EXPECT_EQ(true, content::EvalJs(overlay, content::JsReplace(
                                                kWaitForSelector,
                                                "[role=tooltip].clu-tooltip")));
-  EXPECT_EQ("Go back\u2318[",
+  EXPECT_EQ("Go backWork\u2318[A second line",
             content::EvalJs(overlay,
                             "document.querySelector('.clu-tooltip').textContent"));
 
@@ -1655,6 +2157,20 @@ IN_PROC_BROWSER_TEST_F(CluSidebarBrowserTest,
   // No label hides it.
   ASSERT_TRUE(tip("", gfx::Rect()));
   EXPECT_FALSE(shell().IsPassiveVisible(kHoverSlot));
+  EXPECT_FALSE(Surface("tooltip"));
+
+  // The shortcut the pill names takes it away, and the frame's late fade does not bring it back.
+  ASSERT_TRUE(tip("Hide sidebar", over));
+  ASSERT_TRUE(Surface("tooltip"));
+  EXPECT_TRUE(window().RunKeyCommand("sidebar.toggle"));
+  EXPECT_FALSE(Surface("tooltip"));
+  auto fade = mojom::ShellTooltipInput::New();
+  fade->label = "Hide sidebar";
+  fade->rect = mojom::Rect::New(over.x(), over.y(), over.width(), over.height());
+  fade->closing = true;
+  CallFuture faded;
+  handler.Tooltip(std::move(fade), faded.GetCallback());
+  EXPECT_TRUE(IsOk(faded.Take()));
   EXPECT_FALSE(Surface("tooltip"));
 }
 

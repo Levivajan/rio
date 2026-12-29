@@ -21,6 +21,8 @@
 #include "chrome/browser/ui/tabs/tab_enums.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/tabs/tab_strip_model_observer.h"
+#include "clu/browser/capabilities/clu_keep_live.h"
+#include "clu/browser/model/clu_container_partitions.h"
 #include "clu/browser/model/clu_model_service.h"
 #include "clu/browser/model/clu_page_state.h"
 #include "clu/browser/model/clu_tab_rules.h"
@@ -38,8 +40,10 @@
 #include "content/public/browser/media_player_id.h"
 #include "content/public/browser/media_session.h"
 #include "mojo/public/cpp/bindings/receiver.h"
+#include "services/media_session/public/cpp/media_position.h"
 #include "services/media_session/public/mojom/media_session.mojom.h"
 #include "content/public/browser/navigation_controller.h"
+#include "content/public/browser/visibility.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_contents_observer.h"
 #include "ui/base/base_window.h"
@@ -116,6 +120,12 @@ namespace {
 
 constexpr base::TimeDelta kSplitToast = base::Seconds(3);
 
+// The page shows in a window on screen: not minimized, covered or hidden.
+bool OnScreen(content::WebContents* contents) {
+  return contents &&
+         contents->GetVisibility() == content::Visibility::VISIBLE;
+}
+
 void Post(base::WeakPtr<CluWindowMultitask> self,
           base::OnceCallback<void(CluWindowMultitask*)> task) {
   base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
@@ -128,6 +138,9 @@ void Post(base::WeakPtr<CluWindowMultitask> self,
                      },
                      std::move(self), std::move(task)));
 }
+
+// Now-playing cards behind the front one.
+constexpr size_t kMaxMediaBehind = 3;
 
 split_tabs::SplitTabLayout LayoutOf(SplitDir dir) {
   return dir == SplitDir::kRow ? split_tabs::SplitTabLayout::kSideBySide
@@ -153,8 +166,7 @@ std::string_view EdgeName(SplitEdge edge) {
   return "right";
 }
 
-// Half of the target pane toward the edge (05 "The overlay draws a translucent
-// half-pane preview").
+// Half of the target pane toward the edge (the overlay draws a translucent half-pane preview there).
 gfx::Rect HalfToward(const gfx::Rect& pane, SplitEdge edge) {
   switch (edge) {
     case SplitEdge::kLeft:
@@ -187,19 +199,79 @@ std::vector<std::string> RowIdsOf(
   return ids;
 }
 
+// The URL a Mini window's page opens with in another profile: the committed
+// one, else the one still loading (a link whose first navigation has not
+// committed yet).
+GURL MiniPageUrl(content::WebContents* contents) {
+  const GURL& committed = contents->GetLastCommittedURL();
+  return committed.is_empty() ? contents->GetVisibleURL() : committed;
+}
+
 }  // namespace
 
 // One page's media events for the window's media card.
 class CluWindowMultitask::TabMediaObserver
-    : public content::WebContentsObserver {
+    : public content::WebContentsObserver,
+      public media_session::mojom::MediaSessionObserver {
  public:
   TabMediaObserver(CluWindowMultitask& owner, content::WebContents* contents)
       : content::WebContentsObserver(contents), owner_(owner) {}
+
+  // The media session's position (the notch card's scrubber), once the page plays: observing earlier would make a
+  // session for every page.
+  const std::optional<media_session::MediaPosition>& position() const {
+    return position_;
+  }
+  // The session lists the action once the page has a video it can float.
+  bool can_enter_picture_in_picture() const {
+    return std::ranges::contains(actions_, "pip");
+  }
+  // What the session offers of the media card's buttons, as the state names them.
+  const std::vector<std::string>& actions() const { return actions_; }
+
+  // media_session::mojom::MediaSessionObserver:
+  void MediaSessionInfoChanged(
+      media_session::mojom::MediaSessionInfoPtr session_info) override {}
+  void MediaSessionMetadataChanged(
+      const std::optional<media_session::MediaMetadata>& metadata) override {}
+  void MediaSessionActionsChanged(
+      const std::vector<media_session::mojom::MediaSessionAction>& actions)
+      override {
+    using Action = media_session::mojom::MediaSessionAction;
+    std::vector<std::string> offered;
+    for (const auto& [action, name] :
+         {std::pair(Action::kPreviousTrack, "previous"),
+          std::pair(Action::kNextTrack, "next"),
+          std::pair(Action::kEnterPictureInPicture, "pip")}) {
+      if (std::ranges::contains(actions, action)) {
+        offered.emplace_back(name);
+      }
+    }
+    if (offered != actions_) {
+      actions_ = std::move(offered);
+      owner_->OnMediaChanged();
+    }
+  }
+  void MediaSessionImagesChanged(
+      const base::flat_map<media_session::mojom::MediaSessionImageType,
+                           std::vector<media_session::MediaImage>>& images)
+      override {}
+  void MediaSessionPositionChanged(
+      const std::optional<media_session::MediaPosition>& position) override {
+    position_ = position;
+    owner_->OnMediaChanged();
+  }
 
   // content::WebContentsObserver:
   void MediaStartedPlaying(const MediaPlayerInfo& info,
                            const content::MediaPlayerId& id) override {
     players_.insert(id);
+    if (!session_receiver_.is_bound()) {
+      if (content::MediaSession* session =
+              content::MediaSession::Get(web_contents())) {
+        session->AddObserver(session_receiver_.BindNewPipeAndPassRemote());
+      }
+    }
     owner_->media_cards().Started(Row());
     owner_->OnMediaChanged();
   }
@@ -220,6 +292,15 @@ class CluWindowMultitask::TabMediaObserver
     owner_->OnMediaChanged();
   }
   void PrimaryPageChanged(content::Page& page) override { Reset(); }
+  void WasDiscarded() override { owner_->OnPageDiscarded(web_contents()); }
+  // A pane discarded while its window was minimized, covered or hidden loads
+  // as it shows again: a replaced page has no reload pending.
+  void OnVisibilityChanged(content::Visibility visibility) override {
+    if (visibility == content::Visibility::VISIBLE &&
+        web_contents()->WasDiscarded()) {
+      owner_->OnPageDiscarded(web_contents());
+    }
+  }
   void PrimaryMainFrameRenderProcessGone(
       base::TerminationStatus status) override {
     Reset();
@@ -229,12 +310,19 @@ class CluWindowMultitask::TabMediaObserver
   std::string Row() { return CluTabId::Get(web_contents()); }
   void Reset() {
     players_.clear();
+    position_.reset();
+    // actions_ stays: the session belongs to the WebContents and only reports a change, so a next page with the same
+    // actions sends nothing. A page without media has no card to show them on.
     owner_->media_cards().Reset(Row());
     owner_->OnMediaChanged();
   }
 
   const raw_ref<CluWindowMultitask> owner_;
   std::set<content::MediaPlayerId> players_;
+  std::optional<media_session::MediaPosition> position_;
+  std::vector<std::string> actions_;
+  mojo::Receiver<media_session::mojom::MediaSessionObserver> session_receiver_{
+      this};
 };
 
 CluWindowMultitask::Mini::Mini() = default;
@@ -272,7 +360,7 @@ base::expected<std::string, std::string> CluWindowMultitask::CreateSplit(
   }
   for (const std::string& id : tab_ids) {
     const TabNode* node = m->tree().Get(id);
-    // Duplicate ids and ids from another space are refused (05 "Edge cases").
+    // Duplicate ids and ids from another space are refused.
     if (node && node->section != Section::kFavorite &&
         node->space_id != window_->space_id()) {
       return base::unexpected("other-space");
@@ -574,7 +662,8 @@ void CluWindowMultitask::DragState(
 }
 
 base::expected<void, std::string> CluWindowMultitask::OpenUrlInSplit(
-    const GURL& url) {
+    const GURL& url,
+    std::optional<SplitEdge> edge) {
   const std::string shown = window_->ActiveRowId();
   if (!window_->model() || shown.empty()) {
     // Nothing on screen to split with: the page opens as a tab.
@@ -596,15 +685,18 @@ base::expected<void, std::string> CluWindowMultitask::OpenUrlInSplit(
     if (!row.has_value()) {
       return base::unexpected(row.error());
     }
-    return OpenRowInSplit(row.value());
+    return OpenRowInSplit(row.value(), edge);
   }
   base::expected<std::string, std::string> row =
       window_->CreateRow(url, std::nullopt, /*activate=*/false);
   if (!row.has_value()) {
     return base::unexpected(row.error());
   }
+  if (edge) {
+    return OpenRowInSplit(row.value(), edge);
+  }
   // A pane to the right of the focused pane, or below it when that pane is
-  // narrower than two minimum panes (05 "Shortcuts").
+  // narrower than two minimum panes.
   const SplitDir dir =
       window_->shell().layout().page_rect.width() < 2 * kMinPaneWidth
           ? SplitDir::kCol
@@ -618,22 +710,36 @@ base::expected<void, std::string> CluWindowMultitask::OpenUrlInSplit(
 }
 
 base::expected<void, std::string> CluWindowMultitask::OpenRowInSplit(
-    const std::string& row_id) {
+    const std::string& row_id,
+    std::optional<SplitEdge> edge) {
   const std::string shown = window_->ActiveRowId();
   if (shown.empty() || shown == row_id) {
     return window_->ActivateRow(row_id)
                ? base::expected<void, std::string>(base::ok())
                : base::unexpected("not-found");
   }
+  // A row already in the split on screen only takes the focus, whichever side
+  // the split menu picked, as Add Split View does.
+  const SplitRow* on_screen = ShownSplit();
+  if (on_screen && std::ranges::contains(on_screen->tab_ids, row_id)) {
+    return FocusPaneTab(row_id) ? base::expected<void, std::string>(base::ok())
+                                : base::unexpected("not-found");
+  }
+  // A side picked in the split menu: the row lands there as a dropped tab
+  // would (a full split refuses it with the toast).
+  if (edge) {
+    base::expected<std::string, std::string> split =
+        DropTab(row_id, shown, *edge);
+    if (!split.has_value()) {
+      return base::unexpected(split.error());
+    }
+    return base::ok();
+  }
   // On a split already on screen the row joins it as the next pane, up to 4
   // panes.
   std::vector<std::string> panes = {shown, row_id};
   SplitDir dir = SplitDir::kRow;
-  if (const SplitRow* on_screen = ShownSplit()) {
-    if (std::ranges::contains(on_screen->tab_ids, row_id)) {
-      return FocusPaneTab(row_id) ? base::expected<void, std::string>(base::ok())
-                                  : base::unexpected("not-found");
-    }
+  if (on_screen) {
     panes = on_screen->tab_ids;
     panes.push_back(row_id);
     dir = on_screen->dir;
@@ -650,6 +756,29 @@ const SplitRow* CluWindowMultitask::ShownSplit() {
   CluModelService* m = window_->model();
   const std::string shown = window_->ActiveRowId();
   return m && !shown.empty() ? m->SplitOf(shown) : nullptr;
+}
+
+bool CluWindowMultitask::AddSplit(bool run, std::optional<SplitEdge> edge) {
+  const SplitRow* on_screen = ShownSplit();
+  switch (CheckSplitAdd(window_->model() != nullptr,
+                        !window_->ActiveRowId().empty(),
+                        on_screen ? on_screen->tab_ids.size() : 0)) {
+    case SplitAddCheck::kRefused:
+      return false;
+    case SplitAddCheck::kFull:
+      if (run) {
+        window_->ShowToast(kSplitFullToast, std::nullopt, kSplitToast);
+      }
+      return true;
+    case SplitAddCheck::kOpenBar:
+      if (run && edge) {
+        window_->OpenSplitAddBar(*edge);
+      } else if (run) {
+        window_->OpenCommandBar(CommandBarMode::kSplitAdd);
+      }
+      return true;
+  }
+  return false;
 }
 
 std::optional<split_tabs::SplitTabId> CluWindowMultitask::ChromiumSplitOf(
@@ -710,6 +839,14 @@ void CluWindowMultitask::ShowSplitOf(const std::string& row_id) {
   }
   m->SetSplitFocus(split.id, row_id);
   UpdateExtraPanes(split);
+  // A pane asleep (Rio's tab sleep, Memory Saver) loads again as the split
+  // shows: Chromium reloads only the focused page. In a window not on screen it
+  // loads once it shows (OnPageDiscarded).
+  if (tabs::TabInterface* active = window_->ActiveTab();
+      active && OnScreen(active->GetContents()) &&
+      !window_->hidden_by_switch()) {
+    window_->WakeSpacePage();
+  }
   window_->UpdatePageShown();
   window_->MarkDirty();
 }
@@ -771,6 +908,12 @@ void CluWindowMultitask::ClearExtraPanes() {
     extra_pane_subscriptions_.clear();
   }
   window_->shell().ClearExtraPanes();
+  // CluKeepLive holds the hosted panes from Chromium's own discards while they
+  // show: it sets every tab again once this task (UpdateExtraPanes starts here)
+  // is done.
+  if (CluKeepLive* keep_live = CluKeepLive::Get()) {
+    keep_live->Update();
+  }
 }
 
 void CluWindowMultitask::ApplySplitToStrip(const SplitRow& split) {
@@ -875,7 +1018,7 @@ void CluWindowMultitask::OnSplitTabChanged(const SplitTabChange& change) {
       // Every step of a divider drag is stored: the release repeats the last
       // step's ratio, which Chromium drops as no change, so waiting for it
       // would lose the share. SetSplitRatio writes 500 ms after the last step
-      // (05 "Dividers"). A layout change is never intermediate.
+      // A layout change is never intermediate.
       CluModelService* m = window_->model();
       TabStripModel* strip = window_->browser()->GetTabStripModel();
       if (!m || !strip->ContainsSplit(change.split_id)) {
@@ -933,8 +1076,7 @@ void CluWindowMultitask::OnSplitTabChanged(const SplitTabChange& change) {
           window_->browser()->GetTabStripModel()->closing_all()) {
         return;
       }
-      // The user unsplit in Chromium, or closed a pane: the split ends (05
-      // "Ending a split").
+      // The user unsplit in Chromium, or closed a pane: the split ends
       Post(weak_ptr_factory_.GetWeakPtr(),
            base::BindOnce(
                [](std::vector<std::string> ids, CluWindowMultitask* self) {
@@ -1038,6 +1180,8 @@ std::optional<std::string> CluWindowMultitask::AdoptContentsAsRow(
   init.url = IsRestorableTabUrl(url) ? url : std::string("about:blank");
   init.title = base::UTF16ToUTF8(contents->GetTitle());
   init.muted = contents->IsAudioMuted();
+  // The page is what it is: its storage names its row's container.
+  init.container_id = m->containers().Known(ContainerOfPage(contents.get()));
   base::expected<std::string, TreeError> id =
       m->mutable_tree().InsertTab(init, target, m->NowMs());
   if (!id.has_value()) {
@@ -1047,7 +1191,7 @@ std::optional<std::string> CluWindowMultitask::AdoptContentsAsRow(
   CluTabId::Set(contents.get(), id.value());
   TabStripModel* strip = window_->browser()->GetTabStripModel();
   // No reload: the same WebContents, its history and its page state
-  // (docs/chromium/PLAN.md M6).
+  //.
   strip->InsertWebContentsAt(strip->count(), std::move(contents),
                              AddTabTypes::ADD_ACTIVE);
   window_->UpdatePageShown();
@@ -1073,6 +1217,54 @@ void CluWindowMultitask::Unwatch(content::WebContents* contents) {
 }
 
 void CluWindowMultitask::OnMediaChanged() {
+  window_->MarkDirty();
+}
+
+void CluWindowMultitask::OnPageDiscarded(content::WebContents* contents) {
+  // A discard in place (kWebContentsDiscard, which Rio's field trial testing
+  // config turns on for mac) keeps the page's WebContents and only marks it to
+  // reload once it turns visible, and Chromium reloads only the focused page of
+  // a replaced one. A pane on screen is visible already, so a shown page
+  // discarded by chrome://discards or an extension would stay blank: it loads
+  // again once the discard finished (the tab reads asleep by then). A pane of a
+  // minimized or covered window stays asleep until it shows (the observer's
+  // OnVisibilityChanged), or Chromium's own discard under pressure would be
+  // undone at once, over and over.
+  if (!std::ranges::contains(ShownPages(), contents)) {
+    return;
+  }
+  Post(weak_ptr_factory_.GetWeakPtr(),
+       base::BindOnce(
+           [](base::WeakPtr<content::WebContents> contents,
+              CluWindowMultitask* self) {
+             if (contents && OnScreen(contents.get()) &&
+                 !self->window_->hidden_by_switch()) {
+               self->window_->WakeSpacePage();
+             }
+           },
+           contents->GetWeakPtr()));
+}
+
+void CluWindowMultitask::ShowReplacedSplitPage(content::WebContents* contents) {
+  tabs::TabInterface* active = window_->ActiveTab();
+  tabs::TabInterface* tab = tabs::TabInterface::MaybeGetFromContents(contents);
+  if (!active || !tab || tab == active || !active->GetSplit() ||
+      tab->GetSplit() != active->GetSplit()) {
+    return;
+  }
+  const std::vector<tabs::TabInterface*> panes =
+      window_->browser()
+          ->GetTabStripModel()
+          ->GetSplitData(*active->GetSplit())
+          ->ListTabs();
+  const auto pane = std::ranges::find(panes, tab);
+  if (pane == panes.end()) {
+    return;
+  }
+  // The page loads as OnPageDiscarded() has it: at once on screen, in a
+  // minimized window once it is restored.
+  window_->shell().ShowSplitPage(contents,
+                                 static_cast<size_t>(pane - panes.begin()));
   window_->MarkDirty();
 }
 
@@ -1122,8 +1314,76 @@ bool CluWindowMultitask::SkipMedia(const std::string& tab_id, bool next) {
   return true;
 }
 
+bool CluWindowMultitask::TogglePictureInPicture(bool run) {
+  tabs::TabInterface* tab = window_->ActiveTab();
+  content::WebContents* contents = tab ? tab->GetContents() : nullptr;
+  content::MediaSession* session =
+      contents ? content::MediaSession::GetIfExists(contents) : nullptr;
+  if (!session) {
+    return false;
+  }
+  const bool floating = contents->HasPictureInPictureVideo() ||
+                        contents->HasPictureInPictureDocument();
+  const auto it = media_observers_.find(contents);
+  if (!floating && (it == media_observers_.end() ||
+                    !it->second->can_enter_picture_in_picture())) {
+    return false;
+  }
+  if (run) {
+    if (floating) {
+      session->ExitPictureInPicture();
+    } else {
+      session->EnterPictureInPicture();
+    }
+  }
+  return true;
+}
+
+bool CluWindowMultitask::DismissMedia(const std::string& tab_id) {
+  tabs::TabInterface* tab = window_->FindTab(tab_id);
+  if (!tab) {
+    return false;
+  }
+  switch (media_.Dismiss(tab_id)) {
+    case CluMediaCards::DismissAction::kNone:
+      return false;
+    case CluMediaCards::DismissAction::kPause:
+      content::MediaSession::Get(tab->GetContents())
+          ->Suspend(content::MediaSession::SuspendType::kUI);
+      break;
+    case CluMediaCards::DismissAction::kLetGo:
+      break;
+  }
+  window_->MarkDirty();
+  return true;
+}
+
 bool CluWindowMultitask::FocusMedia(const std::string& tab_id) {
   return window_->ActivateRow(tab_id);
+}
+
+std::vector<content::WebContents*> CluWindowMultitask::ShownPages() {
+  std::vector<content::WebContents*> pages;
+  auto add = [&pages](content::WebContents* contents) {
+    if (contents && !std::ranges::contains(pages, contents)) {
+      pages.push_back(contents);
+    }
+  };
+  if (tabs::TabInterface* active = window_->ActiveTab()) {
+    add(active->GetContents());
+  }
+  // The model's split, so a hidden or minimized window counts its panes too.
+  if (const SplitRow* split = ShownSplit()) {
+    for (const std::string& id : split->tab_ids) {
+      if (tabs::TabInterface* tab = window_->FindTab(id)) {
+        add(tab->GetContents());
+      }
+    }
+  }
+  for (const CluShell::PaneRect& pane : window_->shell().SplitPaneRects()) {
+    add(pane.contents);
+  }
+  return pages;
 }
 
 std::vector<std::string> CluWindowMultitask::ShownRows() {
@@ -1150,6 +1410,10 @@ CluPeek& CluWindowMultitask::peek() {
     peek_ = std::make_unique<CluPeek>(*window_);
   }
   return *peek_;
+}
+
+bool CluWindowMultitask::ReopenPeek() {
+  return peek_ && peek_->Reopen();
 }
 
 bool CluWindowMultitask::has_peek() {
@@ -1248,6 +1512,11 @@ base::expected<void, std::string> CluWindowMultitask::MoveToSpace(
   if (!mini_) {
     return base::unexpected("not-mini");
   }
+  // One move at a time: a confirmed move into another profile's space waits
+  // for that profile and its window.
+  if (mini_->move_pending) {
+    return base::unexpected("move-pending");
+  }
   CluSpacesService* spaces = CluSpacesService::Get();
   const std::string target_id = space_id.value_or(mini_->target_space_id);
   const SpaceEntry* target =
@@ -1256,9 +1525,22 @@ base::expected<void, std::string> CluWindowMultitask::MoveToSpace(
   if (!target || !tab) {
     return base::unexpected("not-found");
   }
-  mini_->target_space_id = target->id;
   const bool same_profile =
       target->profile_id == spaces->ProfileIdOf(window_->profile());
+  // A profile forced sign-in locked takes no page: the Mini window keeps it,
+  // and Chromium's Profile Picker opens for the profile.
+  if (!same_profile && spaces->IsProfileLocked(target->profile_id)) {
+    CancelMove();
+    CluSpacesService::ShowLockedProfilePicker();
+    return base::unexpected("profile-locked");
+  }
+  // Another profile opens the page by its URL: a page with none stays here.
+  if (!same_profile && MiniPageUrl(tab->GetContents()).is_empty()) {
+    CancelMove();
+    return base::unexpected("not-found");
+  }
+  // Only a move that can go changes the toolbar's target: a refused one keeps it.
+  mini_->target_space_id = target->id;
   if (!same_profile && !confirm_profile_change) {
     // The confirm strip: "<Space> uses a different profile. Logins and form
     // data won't carry over."
@@ -1267,27 +1549,57 @@ base::expected<void, std::string> CluWindowMultitask::MoveToSpace(
     window_->MarkDirty();
     return base::ok();
   }
-  const GURL url = tab->GetContents()->GetLastCommittedURL();
   const std::string space = target->id;
   mini_->confirming = false;
-  mini_->moved = true;
   if (same_profile) {
-    // The live page moves: no reload, history kept (05 "Moving to a space").
+    // The live page moves: no reload, history kept.
+    // The popup closes by itself once its strip is empty.
+    mini_->moved = true;
     TabStripModel* strip = window_->browser()->GetTabStripModel();
     const int index = strip->GetIndexOfWebContents(tab->GetContents());
     std::unique_ptr<content::WebContents> contents =
         strip->DetachWebContentsAtForInsertion(index);
     mini_windows::AdoptIntoSpace(window_->profile(), space,
                                  std::move(contents));
-  } else {
-    // Another profile: the URL opens fresh there, after the confirmation.
-    mini_windows::OpenUrlInSpace(space, url);
+    if (window_->browser()->GetTabStripModel()->count() > 0) {
+      window_->browser()->GetWindow()->Close();
+    }
+    return base::ok();
   }
-  // The popup closes by itself once its strip is empty; a cross-profile move
-  // closes it here.
-  if (window_->browser()->GetTabStripModel()->count() > 0) {
-    window_->browser()->GetWindow()->Close();
-  }
+  // Another profile: the page's URL as it is once the target window is ready
+  // opens fresh there, after the confirmation. Until then the move is pending:
+  // a second move is refused and closing the Mini window cancels it and
+  // archives the page (OnMiniPageClosing). The Mini window closes once a row
+  // opened; one that could not open keeps the page.
+  mini_->move_pending = true;
+  window_->shell().SetMiniConfirming(false);
+  window_->MarkDirty();
+  mini_windows::MovePageToSpace(
+      space,
+      base::BindOnce(
+          [](base::WeakPtr<CluWindowState> window) {
+            tabs::TabInterface* page = window ? window->ActiveTab() : nullptr;
+            if (!page || !window->multitask().mini_ ||
+                !window->multitask().mini_->move_pending) {
+              return GURL();
+            }
+            return MiniPageUrl(page->GetContents());
+          },
+          window_->GetWeakPtr()),
+      base::BindOnce(
+          [](base::WeakPtr<CluWindowState> window, bool opened) {
+            if (!window || !window->multitask().mini_) {
+              return;
+            }
+            window->multitask().mini_->move_pending = false;
+            if (!opened) {
+              window->MarkDirty();
+              return;
+            }
+            window->multitask().mini_->moved = true;
+            window->browser()->GetWindow()->Close();
+          },
+          window_->GetWeakPtr()));
   return base::ok();
 }
 
@@ -1320,6 +1632,9 @@ void CluWindowMultitask::OnMiniPageClosing(content::WebContents* contents) {
   if (!mini_ || mini_->moved || !contents) {
     return;
   }
+  // A pending move into another profile's space is cancelled: its window opens
+  // nothing, and the page archives here.
+  mini_->move_pending = false;
   CluModelService* model = CluModelService::Get(window_->profile());
   if (!model || !model->loaded()) {
     return;
@@ -1332,12 +1647,20 @@ void CluWindowMultitask::OnMiniPageClosing(content::WebContents* contents) {
 
 std::optional<bool> CluWindowMultitask::Dispatch(std::string_view id,
                                                  bool run) {
-  // A Mini window runs its own variant; Cmd+T, Cmd+L and the rest run in the
-  // most recent main window.
+  // A Mini window runs its own variant (MiniCommandOwnerFor): Cmd+T, Cmd+L and
+  // Cmd+1 to 9 run in the most recent main window, the rest acts on the Mini
+  // window or does nothing.
   if (mini_) {
     if (id == "tabs.close") {
       if (run) {
-        window_->browser()->GetWindow()->Close();
+        // An open bar or prompt over a page closes first, as in a main window
+        // The empty prompt is nothing but its bar: the window closes.
+        tabs::TabInterface* tab = window_->ActiveTab();
+        const GURL url = tab ? MiniPageUrl(tab->GetContents()) : GURL();
+        const bool page = !url.is_empty() && !url.IsAboutBlank();
+        if (!page || !window_->CloseTopOverlay()) {
+          window_->browser()->GetWindow()->Close();
+        }
       }
       return true;
     }
@@ -1363,16 +1686,28 @@ std::optional<bool> CluWindowMultitask::Dispatch(std::string_view id,
     if (id == "nav.back") {
       return run ? MiniBack() : true;
     }
-    if (id.starts_with("nav.") || id.starts_with("edit.copyUrl") ||
-        id.starts_with("zoom.") || id.starts_with("find.")) {
-      // Page commands act on the Mini window's page.
-      return std::nullopt;
+    if (id == "media.pictureInPicture") {
+      return TogglePictureInPicture(run);
+    }
+    switch (MiniCommandOwnerFor(id)) {
+      case MiniCommandOwner::kMiniWindow:
+        // CluWindowState runs it on this window.
+        return std::nullopt;
+      case MiniCommandOwner::kNone:
+        return false;
+      case MiniCommandOwner::kMainWindow:
+        break;
     }
     CluWindowState* main = mini_windows::LastMainWindow();
     if (!main) {
       return false;
     }
-    return run ? main->RunCommand(id) : main->CanRunCommand(id);
+    if (!run) {
+      return main->CanRunCommand(id);
+    }
+    // The bar or the row it opens is in that window, so it comes forward.
+    main->browser()->GetWindow()->Activate();
+    return main->RunCommand(id);
   }
 
   // An open Peek: Cmd+W closes it, Cmd+Shift+O opens it as a tab, page commands
@@ -1397,6 +1732,18 @@ std::optional<bool> CluWindowMultitask::Dispatch(std::string_view id,
     }
     return true;
   }
+  if (id == "peek.close") {
+    if (!has_peek()) {
+      return false;
+    }
+    if (run) {
+      peek_->Close();
+    }
+    return true;
+  }
+  if (id == "media.pictureInPicture") {
+    return TogglePictureInPicture(run);
+  }
   if (id == "mini.new") {
     if (window_->is_private()) {
       return false;
@@ -1416,26 +1763,32 @@ std::optional<bool> CluWindowMultitask::Dispatch(std::string_view id,
   const std::string shown = window_->ActiveRowId();
   if (id == "split.add" || id == "split.addToSplit" ||
       id == "split.openInSplit") {
-    if (shown.empty()) {
-      return false;
-    }
-    if (run) {
-      // A split of 4 on screen is full; else the bar picks the next pane.
-      if (const SplitRow* on_screen = ShownSplit();
-          on_screen && on_screen->tab_ids.size() >= kMaxSplitPanes) {
-        window_->ShowToast(kSplitFullToast, std::nullopt, kSplitToast);
-      } else {
-        window_->OpenCommandBar(CommandBarMode::kSplitAdd);
-      }
-    }
-    return true;
+    return AddSplit(run);
+  }
+  if (id == "split.addRight" || id == "split.addBottom") {
+    const SplitEdge side =
+        id == "split.addRight" ? SplitEdge::kRight : SplitEdge::kBottom;
+    const SplitRow* split = ShownSplit();
+    return (!split || SplitTakesSide(split->dir, side)) && AddSplit(run, side);
   }
   if (!ShownSplit()) {
     return false;
   }
-  if (id == "split.separate") {
+  if (id == "split.separate" || id == "split.closePane") {
     if (run) {
-      std::ignore = RemovePane(shown, /*close=*/false);
+      std::ignore = RemovePane(shown, /*close=*/id == "split.closePane");
+    }
+    return true;
+  }
+  // View ▸ Rotate Split: panes side by side become stacked, and back; the order
+  // and the shares stay.
+  if (id == "split.rotate") {
+    if (run) {
+      const SplitRow split = *ShownSplit();
+      window_->model()->ArrangeSplit(
+          split.id, split.tab_ids,
+          split.dir == SplitDir::kRow ? SplitDir::kCol : SplitDir::kRow);
+      ShowSplitOf(shown);
     }
     return true;
   }
@@ -1473,6 +1826,16 @@ std::optional<bool> CluWindowMultitask::Dispatch(std::string_view id,
   if (id == "split.next" || id == "split.prev") {
     return run ? FocusPaneStep(id == "split.next" ? 1 : -1) : true;
   }
+  if (id == "split.focusLeft" || id == "split.focusRight" ||
+      id == "split.focusUp" || id == "split.focusDown") {
+    const SplitEdge side = id == "split.focusLeft"    ? SplitEdge::kLeft
+                           : id == "split.focusRight" ? SplitEdge::kRight
+                           : id == "split.focusUp"    ? SplitEdge::kTop
+                                                      : SplitEdge::kBottom;
+    const std::optional<std::string> pane = PaneOnSide(
+        ShownSplit()->tab_ids, ShownSplit()->dir, shown, side);
+    return pane && (!run || FocusPaneTab(*pane));
+  }
   if (id.starts_with("split.focus") && id.size() == 12) {
     const int index = id.back() - '0';
     if (index < 1 || index > static_cast<int>(ShownSplit()->tab_ids.size())) {
@@ -1502,12 +1865,40 @@ void CluWindowMultitask::OnTabStripModelChanged(
   } else if (change.type() == TabStripModelChange::kReplaced) {
     Unwatch(change.GetReplace()->old_contents);
     Watch(change.GetReplace()->new_contents);
+    // Where kWebContentsDiscard is off, a discard (Rio's tab sleep, Memory
+    // Saver, chrome://discards, an extension) replaces the page. The shell's
+    // hosted panes hold their pages by pointer, and the old page is deleted
+    // after this: the panes let go of every page now and show the split again,
+    // with the new page woken, once the strip settled. Another pane on screen
+    // loads again too.
+    if (window_->shell().has_extra_panes()) {
+      ClearExtraPanes();
+      Post(weak_ptr_factory_.GetWeakPtr(),
+           base::BindOnce([](CluWindowMultitask* self) {
+             if (self->ShownSplit()) {
+               self->ShowSplitOf(self->window_->ActiveRowId());
+             }
+           }));
+    } else {
+      OnPageDiscarded(change.GetReplace()->new_contents);
+      // The view of the replaced page's pane lets go of it as it is deleted,
+      // after this, and Chromium shows the new page only when it is the active
+      // tab: the other pane of a 2-pane split shows it once the strip settled.
+      Post(weak_ptr_factory_.GetWeakPtr(),
+           base::BindOnce(
+               [](base::WeakPtr<content::WebContents> contents,
+                  CluWindowMultitask* self) {
+                 if (contents) {
+                   self->ShowReplacedSplitPage(contents.get());
+                 }
+               },
+               change.GetReplace()->new_contents->GetWeakPtr()));
+    }
   }
   if (!selection.active_tab_changed() || applying_) {
     return;
   }
-  // Switching tabs or spaces, or closing the source, closes the Peek (05 "Peek
-  // rules").
+  // Switching tabs or spaces, or closing the source, closes the Peek.
   if (has_peek()) {
     content::WebContents* active = selection.new_contents;
     if (!active || !CluTabId::Has(active) ||
@@ -1578,6 +1969,21 @@ void CluWindowMultitask::FillSnapshot(WindowSnapshot& s) {
     }
     content::WebContents* contents = page->GetContents();
     tab.media_playing = media_.IsPlaying(tab.id);
+    if (const auto it = media_observers_.find(contents);
+        it != media_observers_.end() && it->second->position()) {
+      const media_session::MediaPosition& position = *it->second->position();
+      tab.media_position = TabSnapshot::MediaPosition{
+          .position_ms = position.GetPosition().InMilliseconds(),
+          .duration_ms = position.duration().is_max()
+                             ? 0
+                             : position.duration().InMilliseconds(),
+          .rate = position.playback_rate(),
+          .at = base::Time::Now().InMillisecondsFSinceUnixEpochIgnoringNull()};
+    }
+    if (const auto it = media_observers_.find(contents);
+        it != media_observers_.end()) {
+      tab.media_actions = it->second->actions();
+    }
     if (auto* helper = AutoPictureInPictureTabHelper::FromWebContents(contents);
         helper && helper->IsInAutoPictureInPicture()) {
       tab.pip = "auto";
@@ -1586,19 +1992,19 @@ void CluWindowMultitask::FillSnapshot(WindowSnapshot& s) {
       tab.pip = "manual";
     }
   }
-  s.media_tab_id = media_.Card([&s](std::string_view id) {
-    for (const TabSnapshot& tab : s.tabs) {
-      if (tab.id == id) {
-        return tab.muted;
-      }
-    }
-    return false;
+  std::vector<std::string> cards =
+      media_.Cards([&s](std::string_view id) {
+        const auto tab = std::ranges::find(s.tabs, id, &TabSnapshot::id);
+        return tab != s.tabs.end() && tab->muted;
+      });
+  std::erase_if(cards, [&s](const std::string& id) {
+    return !std::ranges::contains(s.tabs, id, &TabSnapshot::id);
   });
-  if (s.media_tab_id &&
-      std::ranges::none_of(s.tabs, [&s](const TabSnapshot& tab) {
-        return tab.id == *s.media_tab_id;
-      })) {
-    s.media_tab_id.reset();
+  if (!cards.empty()) {
+    s.media_tab_id = cards.front();
+    // The bar never grows past a few rows.
+    const size_t end = std::min(cards.size(), kMaxMediaBehind + 1);
+    s.media_behind.assign(cards.begin() + 1, cards.begin() + end);
   }
 
   if (peek_) {
@@ -1642,10 +2048,12 @@ void CluWindowMultitask::FillSnapshot(WindowSnapshot& s) {
           target->profile_id != spaces->ProfileIdOf(window_->profile());
     }
     mini.confirming = mini_->confirming;
+    mini.moving = mini_->move_pending;
     s.mini = std::move(mini);
     s.tabs.clear();
     s.active_tab_id.reset();
     s.media_tab_id.reset();
+    s.media_behind.clear();
   }
 }
 

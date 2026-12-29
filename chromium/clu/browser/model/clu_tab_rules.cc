@@ -2,7 +2,9 @@
 
 #include "clu/browser/model/clu_tab_rules.h"
 
+#include <algorithm>
 #include <array>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -16,6 +18,7 @@
 #include "clu/browser/ui/webui/clu_url_policy.h"
 #include "third_party/icu/source/common/unicode/uchar.h"
 #include "url/gurl.h"
+#include "url/url_constants.h"
 
 namespace clu {
 
@@ -25,7 +28,7 @@ constexpr size_t kMaxIconUnits = 32;
 constexpr char16_t kVariationSelector16 = 0xFE0F;
 constexpr char16_t kCombiningKeycap = 0x20E3;
 
-// The union of the shell and command lists (PLAN 3.9). utm_* is matched by prefix.
+// The union of the shell and command lists. utm_* is matched by prefix.
 constexpr std::array<std::string_view, 13> kTrackingParams = {
     "fbclid", "gclid",  "gclsrc", "dclid",  "msclkid", "mc_cid",  "mc_eid",
     "igshid", "yclid",  "twclid", "_hsenc", "_hsmi",   "ref_src"};
@@ -90,6 +93,58 @@ GURL Comparable(const GURL& url) {
     out = out.ReplaceComponents(trim);
   }
   return out;
+}
+
+// Google Calendar rewrites its URL on every view (/r, /r/week/2026/11/11, /r/day), so its views of one
+// account are the same pinned page: the account's /u/N segment ("0" for /calendar/r and Calendar's root, which
+// opens /calendar/u/0/r), or nullopt for any other page (another host, a query naming an account, a page outside
+// /calendar/, and Calendar's own non-view pages under /r/: settings, the event editor).
+std::optional<std::string> CalendarAccountView(const GURL& url) {
+  if (!url.SchemeIs(url::kHttpsScheme) || url.host() != "calendar.google.com" ||
+      url.has_query()) {
+    return std::nullopt;
+  }
+  const std::vector<std::string_view> parts = base::SplitStringPiece(
+      url.path(), "/", base::KEEP_WHITESPACE, base::SPLIT_WANT_NONEMPTY);
+  if (parts.empty()) {
+    return std::string("0");
+  }
+  if (parts[0] != "calendar") {
+    return std::nullopt;
+  }
+  std::string account = "0";
+  size_t view = 2;
+  if (parts.size() == 1) {
+    return account;
+  }
+  if (parts[1] == "u" && parts.size() >= 3) {
+    account = base::ToLowerASCII(parts[2]);
+    if (parts.size() == 3) {
+      return account;
+    }
+    if (parts[3] != "r") {
+      return std::nullopt;
+    }
+    view = 4;
+  } else if (parts[1] != "r") {
+    return std::nullopt;
+  }
+  if (parts.size() == view) {
+    return account;
+  }
+  // A view name, then only its date (/week/2026/11/11).
+  static constexpr std::string_view kViews[] = {
+      "day", "week", "month", "year", "agenda", "customday", "customweek"};
+  if (!std::ranges::contains(kViews, parts[view])) {
+    return std::nullopt;
+  }
+  for (size_t i = view + 1; i < parts.size(); ++i) {
+    if (parts[i].size() > 4 ||
+        !std::ranges::all_of(parts[i], base::IsAsciiDigit<char>)) {
+      return std::nullopt;
+    }
+  }
+  return account;
 }
 
 bool IsTrackingParam(std::string_view key) {
@@ -170,6 +225,10 @@ bool IsOffPinned(std::string_view url,
   const GURL pinned(*pinned_url);
   if (!current.is_valid() || !pinned.is_valid()) {
     return url != *pinned_url;
+  }
+  const std::optional<std::string> view = CalendarAccountView(current);
+  if (view && view == CalendarAccountView(pinned)) {
+    return false;
   }
   return Comparable(current) != Comparable(pinned);
 }
@@ -277,6 +336,13 @@ std::string DisplayHost(std::string_view url) {
     host = host.substr(4);
   }
   return host;
+}
+
+bool HasInlineRename(const TabNode* node, bool in_split) {
+  if (in_split) {
+    return false;
+  }
+  return !node || node->section != Section::kFavorite;
 }
 
 }  // namespace clu

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Checks a built Rio.app against the branding (docs/chromium/PLAN.md 2.2 and section 6, M1; the product name is Rio and
-# the code name clu, docs/chromium/rio-rename.md): bundle id CLU_BUNDLE_ID, name Rio, the icon generated from
+# Checks a built Rio.app against the branding (the product name is Rio and
+# the code name clu): bundle id CLU_BUNDLE_ID, name Rio, the icon generated from
 # assets/brand/clu-icon.svg, the data dir ~/Library/Application Support/Rio, the "Rio Safe Storage"
 # keychain item, and no user-visible "Chromium", "Google Chrome", "Clu", forbidden word or banned name in the plists or
 # the locale .pak files.

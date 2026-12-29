@@ -12,8 +12,7 @@
 #include "ui/gfx/geometry/size.h"
 #include "url/gurl.h"
 
-// Mini window rules (docs/plan/05-multitask.md "Mini window", PLAN decisions
-// 27, 37 and 54, src/shared/multitask.ts). Pure, so clu_unittests covers them.
+// Mini window rules (src/shared/multitask.ts). Pure, so clu_unittests covers them.
 namespace clu {
 
 // MAX_MINI_WINDOWS, MINI_SIZE, MINI_MIN_SIZE, MINI_PROMPT_SIZE,
@@ -31,6 +30,8 @@ inline constexpr int kMiniCascade = 22;
 inline constexpr int kMiniToolbarHeight = 36;
 inline constexpr int kMiniInset = 8;
 inline constexpr int kMiniConfirmHeight = 40;
+// The Developer Mode strip under them, as tall as a main window's.
+inline constexpr int kMiniDevStripHeight = 38;
 inline constexpr base::TimeDelta kMiniIdle = base::Hours(6);
 // How often an open Mini window checks whether it has gone idle.
 inline constexpr base::TimeDelta kMiniIdleCheck = base::Minutes(1);
@@ -40,9 +41,8 @@ inline constexpr base::TimeDelta kMiniIdleCheck = base::Minutes(1);
 // refused and the link is dropped.
 bool AcceptMiniUrl(const GURL& url);
 
-// What a link from another app does with `open` Mini windows already on screen
-// (decision 27): a new Mini window up to the cap, then a Today tab at the top
-// of the last focused main window's space with a toast.
+// What a link from another app does with `open` Mini windows already on screen: a new Mini window up to the cap, then
+// a Today tab at the top of the last focused main window's space with a toast.
 enum class MiniRoute { kNewMiniWindow, kTodayTab };
 MiniRoute RouteMiniLink(size_t open);
 
@@ -54,7 +54,7 @@ std::string MiniConfirmText(std::string_view space_name);
 
 // Where the `index`th Mini window (0 for the first open one) opens: 880 by 620,
 // centered in `work_area`, each further one 22 DIP down and right, kept inside
-// the work area (05 "The window").
+// the work area.
 gfx::Rect MiniWindowBounds(const gfx::Rect& work_area, size_t index);
 
 // Where the empty prompt of the `index`th Mini window opens: 490 by 329, 20 in
@@ -67,11 +67,26 @@ gfx::Rect MiniPromptBounds(const gfx::Rect& work_area, size_t index);
 gfx::Rect MiniGrownBounds(const gfx::Rect& prompt, const gfx::Rect& work_area);
 
 // The page view inside a Mini window of `size` (miniPageRect): under the 36 DIP
-// toolbar, inset 8, pushed down by the confirm strip while it shows.
-gfx::Rect MiniPageRect(const gfx::Size& size, bool confirming);
+// toolbar, inset 8, pushed down by the confirm strip and the Developer Mode strip while they show.
+gfx::Rect MiniPageRect(const gfx::Size& size,
+                       bool confirming,
+                       bool dev_strip = false);
 
-// A Mini window nobody has used for 6 hours closes and archives its page
-// (decision 54).
+// Who runs a command chosen while a Mini window is in front (its key table, the
+// main menu, its command bar).
+enum class MiniCommandOwner {
+  // The Mini window: its page, its window, and what works from any window.
+  kMiniWindow,
+  // The last focused main window, which comes to the front (New Tab, Open
+  // Location and Go to Tab).
+  kMainWindow,
+  // Nothing: the command changes a sidebar, a split or a row the Mini window
+  // does not have, and the main window behind it must not change unseen.
+  kNone,
+};
+MiniCommandOwner MiniCommandOwnerFor(std::string_view id);
+
+// A Mini window nobody has used for 6 hours closes and archives its page.
 bool MiniIdleExpired(base::TimeTicks last_used, base::TimeTicks now);
 
 }  // namespace clu

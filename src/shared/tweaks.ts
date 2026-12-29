@@ -5,7 +5,7 @@ export const TWEAK_FONTS = ['system-ui', 'serif', 'sans-serif', 'monospace', 'Ge
 
 export const isTweakFont = (v: unknown): v is (typeof TWEAK_FONTS)[number] => typeof v === 'string' && (TWEAK_FONTS as readonly string[]).includes(v)
 
-/** Slider bounds of each numeric control (PLAN 4, TweakControls). */
+/** Slider bounds of each numeric control (TweakControls). */
 export const TWEAK_RANGES = {
   hue: { min: -180, max: 180 },
   contrast: { min: 0.5, max: 2 },

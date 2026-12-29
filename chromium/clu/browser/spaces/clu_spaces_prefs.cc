@@ -13,12 +13,20 @@ namespace clu {
 void RegisterCluLocalStatePrefs(PrefRegistrySimple* registry) {
   registry->RegisterListPref(kCluProfilesPref);
   registry->RegisterListPref(kCluSpacesPref);
+  registry->RegisterListPref(kCluDeletedSpacesPref);
+  registry->RegisterListPref(kCluRestorableSpacesPref);
   registry->RegisterStringPref(kCluLastSpacePref, std::string());
   registry->RegisterListPref(kCluProfilesToRemovePref);
-  // M8: global settings, space themes, the sidebar's last state and the import map.
+  registry->RegisterBooleanPref(kCluMoveToApplicationsDeclinedPref, false);
+  registry->RegisterListPref(kCluRestoreFullScreenPref);
+  registry->RegisterListPref(kCluRestoreHiddenPref);
+  registry->RegisterListPref(kCluRestoreJoinedPref);
+  registry->RegisterListPref(kCluWindowSpacesPref);
+  // Global settings, space themes, the sidebar's last state and the import map.
   RegisterCluSettingsLocalStatePrefs(registry);
   // Developer Mode per site.
   registry->RegisterDictionaryPref(kCluDevModeSitesPref);
+  registry->RegisterDictionaryPref(kCluNoCacheSitesPref);
 }
 
 }  // namespace clu

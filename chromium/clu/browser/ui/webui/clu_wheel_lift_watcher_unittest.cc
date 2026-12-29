@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "base/functional/bind.h"
+#include "base/time/time.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "third_party/blink/public/common/input/web_mouse_wheel_event.h"
 
@@ -121,6 +122,103 @@ TEST(CluWheelLiftWatcherTest, AMouseAfterATrackpadIsUnphased) {
   EXPECT_EQ(runs, (std::vector<Run>{Run(true, false), Run(false, false),
                                     Run(false, false), Run(false, false),
                                     Run(true, false)}));
+}
+
+// A second swipe right after the first, with no pointer move between, was swallowed as the first one's
+// momentum. Each gesture reports one touch at its phase began, also when it starts the moment the last one lifted
+// with its momentum still coming, and the momentum, the late phase ended and a mouse's events report none.
+TEST(CluWheelLiftWatcherTest, ReportsOneTouchPerConsecutiveGesture) {
+  std::vector<bool> lifts;
+  int touches = 0;
+  CluWheelLiftWatcher watcher(
+      nullptr,
+      base::BindRepeating(
+          [](std::vector<bool>* out, bool phased, bool lifted) {
+            if (lifted) {
+              out->push_back(phased);
+            }
+          },
+          base::Unretained(&lifts)),
+      base::BindRepeating([](int* count) { ++*count; },
+                          base::Unretained(&touches)));
+  auto wheel = [&](Phase phase, Phase momentum, bool synthetic = false) {
+    blink::WebMouseWheelEvent event;
+    event.phase = phase;
+    event.momentum_phase = momentum;
+    event.has_synthetic_phase = synthetic;
+    watcher.OnWheel(event);
+  };
+  constexpr Phase kNone = blink::WebMouseWheelEvent::kPhaseNone;
+
+  for (int gesture = 1; gesture <= 3; ++gesture) {
+    wheel(blink::WebMouseWheelEvent::kPhaseBegan, kNone);
+    EXPECT_EQ(touches, gesture);
+    for (int i = 0; i < 4; ++i) {
+      wheel(blink::WebMouseWheelEvent::kPhaseChanged, kNone);
+    }
+    watcher.OnFingersLifted();
+    wheel(kNone, blink::WebMouseWheelEvent::kPhaseBegan);
+    wheel(kNone, blink::WebMouseWheelEvent::kPhaseChanged);
+    wheel(blink::WebMouseWheelEvent::kPhaseEnded, kNone);
+    wheel(kNone, blink::WebMouseWheelEvent::kPhaseChanged);
+    EXPECT_EQ(touches, gesture);
+    EXPECT_EQ(lifts.size(), static_cast<size_t>(gesture));
+  }
+  // A mouse wheel, and Chromium's own timer phases for it, are no touch.
+  wheel(kNone, kNone);
+  wheel(blink::WebMouseWheelEvent::kPhaseBegan, kNone, /*synthetic=*/true);
+  EXPECT_EQ(touches, 3);
+  EXPECT_EQ(lifts, (std::vector<bool>{true, true, true}));
+
+  // On macOS the native monitor sees the touch first: the widget's phase began after it adds none. A touch over the
+  // drag areas (no phase reaches the widget) and the next gesture's each count once.
+  watcher.OnFingersTouched();
+  wheel(blink::WebMouseWheelEvent::kPhaseBegan, kNone);
+  EXPECT_EQ(touches, 4);
+  watcher.OnFingersLifted();
+  watcher.OnFingersTouched();
+  wheel(kNone, kNone);
+  EXPECT_EQ(touches, 5);
+  watcher.OnFingersTouched();
+  wheel(blink::WebMouseWheelEvent::kPhaseBegan, kNone);
+  wheel(blink::WebMouseWheelEvent::kPhaseChanged, kNone);
+  EXPECT_EQ(touches, 6);
+}
+
+// A swipe over the frame's drag areas reaches the widget with no phase (CluFrameWheelForwarder). The native touch and
+// lift around it make it a trackpad gesture: resting fingers never end it, the lift does, and its momentum adds nothing.
+TEST(CluWheelLiftWatcherTest, AForwardedGestureIsPhasedAndLiftsNatively) {
+  using Run = std::pair<bool, bool>;
+  std::vector<Run> runs;
+  CluWheelLiftWatcher watcher(
+      nullptr, base::BindRepeating(
+                   [](std::vector<Run>* out, bool phased, bool lifted) {
+                     out->emplace_back(phased, lifted);
+                   },
+                   base::Unretained(&runs)));
+  base::TimeTicks at = base::TimeTicks::Now();
+  auto forwarded = [&](base::TimeDelta later) {
+    at += later;
+    blink::WebMouseWheelEvent event;
+    event.SetTimeStamp(at);
+    watcher.OnWheel(event);
+  };
+  watcher.OnFingersTouched();
+  forwarded(base::Milliseconds(8));
+  // Resting for a second, then on.
+  forwarded(base::Seconds(1));
+  watcher.OnFingersLifted();
+  EXPECT_EQ(runs, (std::vector<Run>{Run(true, false), Run(true, false),
+                                    Run(true, true)}));
+  // Its momentum, then a mouse wheel later on.
+  runs.clear();
+  at = base::TimeTicks::Now();
+  forwarded(base::Milliseconds(16));
+  forwarded(base::Milliseconds(100));
+  forwarded(base::Seconds(2));
+  forwarded(base::Milliseconds(16));
+  EXPECT_EQ(runs, (std::vector<Run>{Run(true, false), Run(true, false),
+                                    Run(false, false), Run(false, false)}));
 }
 
 }  // namespace

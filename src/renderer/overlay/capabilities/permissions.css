@@ -10,7 +10,7 @@
   padding: 10px 8px 10px 12px;
   border: 1px solid var(--hover-ink);
   border-radius: var(--pop-r);
-  background: var(--surface);
+  background: var(--panel-bg);
   color: var(--ink);
   box-shadow: var(--shadow-1);
 }

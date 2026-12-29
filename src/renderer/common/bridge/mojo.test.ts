@@ -38,7 +38,7 @@ describe('MojoBridge commands', () => {
     await clu.theme.setMode({ mode: 'light' })
     await clu.state.get()
     expect(f.sent).toEqual([
-      { file: 'tabs', iface: 'TabsHandler', method: 'move', args: [{ nodeId: TAB, target: { today: { section: 'today', spaceId: SPACE, index: 0 } }, confirmed: null, ask: null, drop: null }] },
+      { file: 'tabs', iface: 'TabsHandler', method: 'move', args: [{ nodeId: TAB, target: { today: { groupId: null, section: 'today', spaceId: SPACE, index: 0 } }, confirmed: null, ask: null, drop: null }] },
       { file: 'theme', iface: 'ThemeHandler', method: 'setMode', args: [{ mode: 1 }] },
       { file: 'core', iface: 'StateHandler', method: 'get', args: [] }
     ])

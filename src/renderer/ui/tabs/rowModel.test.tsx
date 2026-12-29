@@ -96,7 +96,7 @@ describe('RowIcon', () => {
     expect(screen.getByText('🚀')).toBeInTheDocument()
   })
 
-  it('fades an icon in only when it changes under a mounted row, never on mount or a re-render (motion.md)', () => {
+  it('fades an icon in only when it changes under a mounted row, never on mount or a re-render', () => {
     const t = tab({ favicon: 'clu://favicon/a' })
     const { container, rerender, unmount } = render(<RowIcon tab={t} title="Example" />)
     expect(container.querySelector('img')?.hasAttribute('data-fresh')).toBe(false)

@@ -1,10 +1,11 @@
-// M8 in the ui:fake harness (docs/chromium/m8.md): the settings page as the internal:settings surface with every
+// Data and theme in the ui:fake harness: the settings page as the internal:settings surface with every
 // section and both imports, the theme picker's preview and revert, the clear browsing data dialog, and first-run
-// onboarding with Skip. The FakeBridge answers as the M8 handlers do. Screenshots go to $CLU_SHOTS_DIR/chromium-m8-ui.
+// onboarding with Skip. The FakeBridge answers as the browser's handlers do.
+// Screenshots go to $CLU_SHOTS_DIR/chromium-m8-ui.
 import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import type { Page } from '@playwright/test'
-import { expect, harnessTest, shotsDir, state, WINDOW } from './fixture'
+import { atRest, expect, harnessTest, shotsDir, state, WINDOW } from './fixture'
 
 const test = harnessTest('chromium-m8-ui')
 const shot = (name: string) => {
@@ -42,6 +43,27 @@ test('settings: #import-chrome opens on the Chrome import: profile, what to brin
   await ui.page.screenshot({ path: shot('settings-import-chrome-result') })
 })
 
+// Chrome there with nothing to import says so, never "isn't installed"; Beta's profiles name their app.
+test('settings: the Chrome import tells installed-but-empty from missing and lists Beta profiles by app', async ({ ui }) => {
+  await ui.page.goto('/settings/?chrome=none#import-chrome')
+  const section = ui.page.getByRole('region', { name: 'Import from Google Chrome' })
+  await expect(section.getByRole('group', { name: 'Google Chrome' }).getByRole('status')).toHaveText('Google Chrome isn’t installed on this Mac.')
+  await ui.page.goto('/settings/?chrome=empty#import-chrome')
+  await expect(section.getByRole('group', { name: 'Google Chrome' }).getByRole('status')).toHaveText(
+    'Google Chrome is installed, but no profile has bookmarks, history, passwords or other data to import yet.'
+  )
+  await ui.page.screenshot({ path: shot('settings-import-chrome-empty') })
+  await ui.page.goto('/settings/?chrome=beta#import-chrome')
+  const chrome = section.getByRole('group', { name: 'Google Chrome' })
+  const profile = chrome.getByRole('combobox', { name: 'Google Chrome profile' })
+  await expect(profile.locator('option')).toHaveText(['Personal (Google Chrome)', 'Work (Google Chrome)', 'Personal (Google Chrome Beta)'])
+  await profile.selectOption({ label: 'Personal (Google Chrome Beta)' })
+  await expect(chrome.getByRole('checkbox', { name: 'Bookmarks' })).toBeDisabled()
+  await ui.page.screenshot({ path: shot('settings-import-chrome-beta') })
+  await chrome.getByRole('button', { name: 'Import' }).click()
+  await expect(chrome.getByRole('status')).toHaveText(/^Imported /)
+})
+
 test('settings: the window’s Advanced tab runs the Chrome and sidebar-file imports and reports what they did', async ({ ui }) => {
   await ui.page.goto('/settings/#advanced')
   await expect(ui.page.getByRole('tab', { name: 'Advanced' })).toHaveAttribute('aria-selected', 'true')
@@ -58,7 +80,7 @@ test('settings: the window’s Advanced tab runs the Chrome and sidebar-file imp
   await expect(sidebar.getByRole('checkbox', { name: 'Saved addresses' })).toBeChecked()
   await sidebar.getByRole('button', { name: 'Bring everything over' }).click()
   await expect(sidebar.getByRole('status')).toHaveText(
-    'Imported 2 profiles, 4 spaces, 10 pinned tabs, 3 Today tabs, 3 favorites, 3 history entries, 3 saved passwords, 2 cookies, 1 site permission and 1 address (8 skipped) Site storage for 2 sites finishes on the next launch of Rio. 1 extension to reinstall below.'
+    'Imported 2 profiles, 4 spaces, 10 pinned tabs, 3 Today tabs, 3 favorites, 3 history entries, 5 archived tabs, 2 Site tweaks, 3 saved passwords, 2 cookies, 1 site permission and 1 address (8 skipped) Site storage for 2 sites finishes on the next launch of Rio. 1 extension to reinstall below.'
   )
   // A second run asks first, and Replace brings everything over again in place of the first import.
   await sidebar.getByRole('button', { name: 'Bring everything over' }).click()
@@ -71,7 +93,7 @@ test('settings: the window’s Advanced tab runs the Chrome and sidebar-file imp
   await ask.getByRole('button', { name: 'Replace' }).click()
   await expect(ask).toHaveCount(0)
   await expect(sidebar.getByRole('status')).toHaveText(
-    'Imported 2 profiles, 4 spaces, 10 pinned tabs, 3 Today tabs, 3 favorites, 3 history entries, 3 saved passwords, 2 cookies, 1 site permission and 1 address (8 skipped) Site storage for 2 sites finishes on the next launch of Rio. 1 extension to reinstall below.'
+    'Imported 2 profiles, 4 spaces, 10 pinned tabs, 3 Today tabs, 3 favorites, 3 history entries, 5 archived tabs, 2 Site tweaks, 3 saved passwords, 2 cookies, 1 site permission and 1 address (8 skipped) Site storage for 2 sites finishes on the next launch of Rio. 1 extension to reinstall below.'
   )
   // Reinstall asks the browser for the store's install prompt, and the row turns to Installed.
   const extensions = sidebar.getByRole('list', { name: 'Extensions to reinstall' })
@@ -92,12 +114,23 @@ test('settings: the window’s Advanced tab runs the Chrome and sidebar-file imp
   await ui.page.screenshot({ path: shot('settings-import'), fullPage: true })
 })
 
+test('settings: General opens Rio at login, and turns it off again', async ({ ui }) => {
+  await ui.page.goto('/settings/#general')
+  const login = ui.page.getByRole('switch', { name: 'Open Rio at login' })
+  await expect(login).toHaveAttribute('aria-checked', 'false')
+  await login.click()
+  await expect(login).toHaveAttribute('aria-checked', 'true')
+  await ui.page.screenshot({ path: shot('settings-open-at-login') })
+  await login.click()
+  await expect(login).toHaveAttribute('aria-checked', 'false')
+})
+
 test('settings: credit cards live in Chromium’s settings, which the Profiles tab opens', async ({ ui }) => {
   await ui.page.goto('/settings/#profiles')
   await ui.page.getByRole('list', { name: 'Your data and settings' }).getByRole('button', { name: 'Credit Cards' }).click()
   await expect
     .poll(() => ui.page.evaluate(() => (window as unknown as { cluFakeHost: { calls: { name: string; payload: unknown }[] } }).cluFakeHost.calls.filter((c) => c.name === 'settings.openBrowser').map((c) => c.payload)))
-    .toEqual([{ page: 'payments' }])
+    .toEqual([{ page: 'payments', profileId: '00000000-0000-4000-8000-000200000001' }])
 })
 
 test('theme: the picker previews a theme, Esc puts the committed one back, and a commit sets the accent', async ({ ui }) => {
@@ -107,6 +140,7 @@ test('theme: the picker previews a theme, Esc puts the committed one back, and a
   await ui.frameDoc().evaluate((spaceId) => window.clu.theme.openPicker({ spaceId, anchor: { x: 12, y: 44, width: 236, height: 28 } }), HOME)
   const picker = ui.overlay.getByRole('dialog')
   await expect(picker).toBeVisible()
+  await atRest(picker)
   await ui.shot('theme-picker')
   const ember = { colors: [{ h: 12, s: 0.82 }, { h: 36, s: 0.88 }], intensity: 0.5, grain: 0 }
   await ui.frameDoc().evaluate(({ spaceId, theme }) => window.clu.theme.previewSpaceTheme({ spaceId, theme }), { spaceId: HOME, theme: ember })
@@ -147,6 +181,11 @@ test('onboarding: the Import step opens Chromium’s password import from a CSV 
   await onboarding.getByRole('button', { name: 'Continue' }).click()
   await onboarding.getByRole('button', { name: 'Continue' }).click()
   await expect(onboarding).toHaveAttribute('data-step', 'default-browser')
+  const login = onboarding.getByRole('checkbox', { name: 'Open Rio at login' })
+  await expect(login).not.toBeChecked()
+  await login.click()
+  await expect(login).toBeChecked()
+  await ui.page.screenshot({ path: shot('onboarding-default-browser') })
   await onboarding.getByRole('button', { name: 'Skip', exact: true }).first().click()
   await expect(onboarding).toHaveAttribute('data-step', 'import')
   await ui.page.screenshot({ path: shot('onboarding-import') })
@@ -166,11 +205,12 @@ test('onboarding: after the switch screen the look step themes the window’s sp
   const spaceId = (await state(ui)).windows[WINDOW]?.activeSpaceId
   if (!spaceId) throw new Error('no space')
   const themeOf = async () => (await state(ui)).spaces[spaceId]?.theme ?? null
-  const before = await onboarding.evaluate((el) => getComputedStyle(el).backgroundImage + getComputedStyle(el).backgroundColor)
+  const backdrop = onboarding.locator('.clu-ob-bg')
+  const before = await backdrop.evaluate((el) => getComputedStyle(el).backgroundImage + getComputedStyle(el).backgroundColor)
   // Mouse: a swatch commits to the window's space and the takeover repaints.
   await onboarding.getByRole('button', { name: 'Brand 2' }).click()
   await expect(onboarding.getByRole('button', { name: 'Brand 2' })).toHaveAttribute('aria-pressed', 'true')
-  await expect.poll(async () => onboarding.evaluate((el) => getComputedStyle(el).backgroundImage + getComputedStyle(el).backgroundColor)).not.toBe(before)
+  await expect.poll(async () => backdrop.evaluate((el) => getComputedStyle(el).backgroundImage + getComputedStyle(el).backgroundColor)).not.toBe(before)
   const byMouse = await themeOf()
   // Keyboard: Tab to the next swatch and press Space.
   await onboarding.getByRole('button', { name: 'Brand 2' }).focus()
@@ -268,7 +308,8 @@ test('onboarding: with another browser on the Mac, setup opens on the switch scr
   const onboarding = ui.page.frameLocator('#frame').locator('.clu-ob')
   await expect(onboarding.getByRole('heading', { name: 'Bring everything over' })).toBeVisible()
   const boxes = onboarding.locator('.clu-switch-item input')
-  await expect(boxes).toHaveCount(12)
+  await expect(boxes).toHaveCount(14)
+  await expect(onboarding.getByText(/^Rio found Arc on this Mac\./)).toBeVisible()
   await onboarding.getByRole('checkbox', { name: 'History' }).uncheck()
   await ui.page.screenshot({ path: shot('onboarding-switch') })
   // The frame behind the takeover follows it in the document, so while it shows the frame and its sidebar
@@ -287,4 +328,91 @@ test('onboarding: with another browser on the Mac, setup opens on the switch scr
   expect(run?.payload).toMatchObject({ source: 'arc', history: false, bookmarks: true, passwords: true })
   await onboarding.getByRole('button', { name: 'Continue' }).click()
   await expect(onboarding.getByRole('heading', { name: 'Welcome to Rio' })).toBeVisible()
+})
+
+// Other browsers, files, macOS's own, picked spaces, the skipped list and the passwords retry.
+test('settings: another browser’s profile, an exported file and Full Disk Access sit in Import, and say what was skipped', async ({ ui }) => {
+  await ui.page.goto('/settings/?browsers=1#advanced')
+  const other = ui.page.getByRole('group', { name: 'Another browser', exact: true })
+  await other.scrollIntoViewIfNeeded()
+  await ui.page.screenshot({ path: shot('settings-import-other') })
+  await other.getByRole('button', { name: 'Import' }).click()
+  await expect(other.getByRole('status')).toHaveText('Imported 7 bookmarks, 12 history entries, 3 open tabs, 2 saved passwords and 5 cookies (1 skipped)')
+  await other.getByText('Show what was skipped').click()
+  await expect(other.getByRole('list', { name: 'Skipped' }).getByText('Not a web page')).toBeVisible()
+  await ui.page.screenshot({ path: shot('settings-import-other-result') })
+  // A profile whose passwords can't be read points at the CSV import.
+  await other.getByRole('combobox', { name: 'Another browser’s profile' }).selectOption({ label: 'Zen, Old' })
+  await expect(other.getByRole('checkbox', { name: 'Saved passwords' })).toBeDisabled()
+  await expect(other.getByText(/CSV file its browser exports/)).toBeVisible()
+  const file = ui.page.getByRole('group', { name: 'Exported file' })
+  await file.getByRole('button', { name: 'Choose file…' }).click()
+  await expect(file.getByRole('status')).toHaveText(/^Imported 7 bookmarks/)
+  const mac = ui.page.getByRole('group', { name: 'Safari' })
+  await mac.getByRole('button', { name: 'Open System Settings' }).click()
+  await expect
+    .poll(() => ui.page.evaluate(() => (window as unknown as { cluFakeHost: { calls: { name: string; result: { ok: boolean } }[] } }).cluFakeHost.calls.some((c) => c.name === 'import.openDiskAccess' && c.result.ok)))
+    .toBe(true)
+  await mac.scrollIntoViewIfNeeded()
+  await ui.page.screenshot({ path: shot('settings-import-file-and-macos') })
+})
+
+test('settings: pick the spaces, then try only the passwords again after a denied keychain prompt', async ({ ui }) => {
+  await ui.page.goto('/settings/?keychain=deny#advanced')
+  const sidebar = ui.page.getByRole('group', { name: /sidebar file/i })
+  await sidebar.getByRole('button', { name: 'Choose spaces…' }).click()
+  const spaces = sidebar.getByRole('group', { name: 'Spaces to bring' })
+  await spaces.getByRole('checkbox', { name: /Home/ }).uncheck()
+  await spaces.scrollIntoViewIfNeeded()
+  await ui.page.screenshot({ path: shot('settings-import-spaces') })
+  await sidebar.getByRole('button', { name: 'Bring everything over' }).click()
+  await expect(sidebar.getByRole('status')).toContainText('Imported 2 profiles, 2 spaces')
+  await expect(sidebar.getByRole('status')).toContainText('keychain access wasn’t allowed')
+  await sidebar.getByText('Show what was skipped').click()
+  await ui.page.screenshot({ path: shot('settings-import-denied') })
+  await sidebar.getByRole('button', { name: 'Try passwords and sign-ins again' }).click()
+  await expect(sidebar.getByRole('status')).toHaveText('Imported 3 saved passwords and 2 cookies.')
+  const runs = await ui.page.evaluate(() => (window as unknown as { cluFakeHost: { calls: { name: string; payload: Record<string, unknown> }[] } }).cluFakeHost.calls.filter((c) => c.name === 'import.run').map((c) => c.payload))
+  expect(runs[0]).toMatchObject({ spaces: ['space:work', 'space:trips'] })
+  expect(runs[1]).toMatchObject({ secretsOnly: true, pinned: false, passwords: true })
+  expect(runs[1]).not.toHaveProperty('replace')
+})
+
+test('onboarding: the switch screen picks spaces, and an import left with Not now reports on the last step', async ({ ui }) => {
+  await ui.page.goto('/?onboarding=1&browsers=1')
+  const onboarding = ui.page.frameLocator('#frame').locator('.clu-ob')
+  await onboarding.getByRole('button', { name: 'Choose spaces…' }).click()
+  // The list scrolls into view as it opens, and the buttons stay.
+  await expect(onboarding.getByRole('checkbox', { name: /Untitled space/ })).toBeInViewport({ ratio: 1 })
+  await expect(onboarding.getByRole('button', { name: 'Bring everything over' })).toBeInViewport({ ratio: 1 })
+  await ui.page.screenshot({ path: shot('onboarding-switch-spaces') })
+  await onboarding.getByRole('button', { name: 'Not now' }).click()
+  await onboarding.getByRole('button', { name: 'Get started' }).click()
+  await onboarding.getByRole('button', { name: 'Continue' }).click()
+  await onboarding.getByRole('button', { name: 'Continue' }).click()
+  await onboarding.getByRole('button', { name: 'Skip', exact: true }).first().click()
+  await expect(onboarding.getByText(/Settings, Advanced, Import/)).toBeVisible()
+  await ui.page.screenshot({ path: shot('onboarding-done-more') })
+})
+
+test('settings: another browser’s profile brings its own spaces and passwords', async ({ ui }) => {
+  await ui.page.goto('/settings/?browsers=1#advanced')
+  const other = ui.page.getByRole('group', { name: 'Another browser', exact: true })
+  await other.getByRole('combobox', { name: 'Another browser’s profile' }).selectOption('zen/x1.default-release')
+  await expect(other.getByRole('checkbox', { name: /Its spaces/ })).toBeChecked()
+  await other.getByRole('button', { name: 'Import' }).click()
+  await expect(other.getByRole('status')).toContainText('2 spaces, 9 tabs in them, 1 favorite, 2 saved passwords')
+  await other.scrollIntoViewIfNeeded()
+  await ui.page.screenshot({ path: shot('settings-import-own-spaces') })
+})
+
+test('onboarding: at its smallest window (560 x 400) the switch screen scrolls and keeps its buttons in view', async ({ ui }) => {
+  await ui.page.setViewportSize({ width: 560, height: 400 })
+  await ui.page.goto('/?onboarding=1')
+  const onboarding = ui.page.frameLocator('#frame').locator('.clu-ob')
+  await onboarding.getByRole('button', { name: 'Choose spaces…' }).click()
+  await expect(onboarding.getByRole('group', { name: 'Spaces to bring' })).toBeAttached()
+  await ui.page.screenshot({ path: shot('onboarding-switch-560x400') })
+  await expect(onboarding.getByRole('button', { name: 'Bring everything over' })).toBeInViewport({ ratio: 1 })
+  await expect(onboarding.getByRole('button', { name: 'Not now' })).toBeInViewport({ ratio: 1 })
 })

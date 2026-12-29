@@ -37,6 +37,7 @@ function mount() {
     'download.thumb': (p) => ((p as { name: string }).name === 'Screenshot 1.png' ? 'data:image/png;base64,iVBORw0KGgo=' : 'javascript:alert(1)'),
     'archive.list': () => ({ rows: [archived('a1', S, 'https://a.test/1'), archived('a2', S2, null)], nextCursor: null }),
     'archive.close': () => null,
+    'archive.shareRio': () => null,
     'archive.setWidth': () => null,
     'spaces.switch': () => null,
     'spaces.reorder': () => null,
@@ -99,6 +100,17 @@ describe('Library', () => {
     expect(stub.calls.some((c) => c.name === 'archive.close')).toBe(false)
     fireEvent.click(screen.getByRole('button', { name: 'Back to tabs' }))
     expect(stub.calls.some((c) => c.name === 'archive.close')).toBe(true)
+  })
+
+  it('the rail foot has Share Rio after the back arrow; it shares from the button', () => {
+    const stub = mount()
+    const foot = document.querySelector('.clu-library-rail-foot') as HTMLElement
+    expect(within(foot).getAllByRole('button').map((b) => b.getAttribute('aria-label'))).toEqual(['Back to tabs', 'Share Rio'])
+    const share = within(foot).getByRole('button', { name: 'Share Rio' })
+    share.getBoundingClientRect = () => ({ x: 75, y: 761, width: 28, height: 28, top: 761, left: 75, right: 103, bottom: 789, toJSON: () => null })
+    fireEvent.click(share)
+    expect(stub.calls.filter((c) => c.name === 'archive.shareRio').map((c) => c.payload)).toEqual([{ anchor: { x: 75, y: 761, width: 28, height: 28 } }])
+    expect(stub.calls.some((c) => c.name === 'archive.close')).toBe(false)
   })
 
   it('Downloads lists the folder files and Rio downloads once, and opens or reveals them', async () => {
@@ -283,8 +295,15 @@ describe('Library', () => {
     expect(stub.calls.find((c) => c.name === 'spaces.openIconMenu')?.payload).toMatchObject({ spaceId: S })
     fireEvent.click(home.getByRole('button', { name: 'Space options' }))
     expect(stub.calls.find((c) => c.name === 'tabs.openMenu')?.payload).toMatchObject({ menu: 'space', nodeId: S })
+    // A pinned row closes the Library before it switches, so the floating sidebar shows the space with no toast.
+    const order = (from: number) => stub.calls.slice(from).map((c) => c.name).filter((n) => ['archive.close', 'spaces.switch', 'tabs.activate'].includes(n))
+    let from = stub.calls.length
     fireEvent.click(home.getByRole('button', { name: 'Calendar' }))
-    expect(stub.calls.find((c) => c.name === 'tabs.activate')?.payload).toEqual({ tabId: 'pt1' })
+    await waitFor(() => expect(stub.calls.find((c) => c.name === 'tabs.activate')?.payload).toEqual({ tabId: 'pt1' }))
+    expect(order(from)).toEqual(['archive.close', 'spaces.switch', 'tabs.activate'])
+    from = stub.calls.length
+    fireEvent.click(home.getByRole('button', { name: 'Providers' }))
+    await waitFor(() => expect(order(from)).toEqual(['archive.close', 'spaces.switch']))
 
     // The move handle drags the card onto another to reorder.
     const data = new Map<string, string>()
@@ -304,9 +323,10 @@ describe('Library', () => {
     fireEvent.click(screen.getByRole('button', { name: 'New Space' }))
     expect(stub.calls.find((c) => c.name === 'commands.run')?.payload).toEqual({ id: 'spaces.newSpace' })
 
+    from = stub.calls.length
     fireEvent.click(within(cards[1] as HTMLElement).getByRole('button', { name: 'Work' }))
-    expect(stub.calls.findLast((c) => c.name === 'spaces.switch')?.payload).toEqual({ spaceId: S2 })
-    expect(stub.calls.some((c) => c.name === 'archive.close')).toBe(true)
+    await waitFor(() => expect(stub.calls.findLast((c) => c.name === 'spaces.switch')?.payload).toEqual({ spaceId: S2 }))
+    expect(order(from)).toEqual(['archive.close', 'spaces.switch'])
 
     fireEvent.click(screen.getByRole('tab', { name: 'Site tweaks' }))
     const row = await screen.findByRole('button', { name: /news\.example\.com/ })

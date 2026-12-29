@@ -4,7 +4,7 @@
 // would reject.
 import { mkdirSync } from 'node:fs'
 import { join, resolve } from 'node:path'
-import { expect, test as base, type Frame, type FrameLocator, type Page } from '@playwright/test'
+import { expect, test as base, type Frame, type FrameLocator, type Locator, type Page } from '@playwright/test'
 import type { CluState } from '../../src/shared/state'
 
 export const WINDOW = '00000000-0000-4000-8000-000100000001'
@@ -80,3 +80,12 @@ export const state = (ui: Harness): Promise<CluState> =>
   })
 
 export { expect }
+
+/** Waits until a popover that scales and fades in (the theme editor) rests at full size: toBeVisible already passes at
+ * opacity 0 and scale 0.1, so a box measured or a shot taken before this can be a tenth of the size or invisible. */
+export async function atRest(l: Locator): Promise<void> {
+  await expect.poll(() => l.evaluate((el) => {
+    const cs = getComputedStyle(el)
+    return el.getAnimations().length === 0 && cs.transform === 'none' && cs.opacity === '1'
+  })).toBe(true)
+}

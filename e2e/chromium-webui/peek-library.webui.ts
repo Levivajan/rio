@@ -13,23 +13,23 @@ const hostCalls = (ui: Harness, name: string) =>
   ui.page.evaluate((n) => (window as unknown as Host).cluFakeHost.calls.filter((c) => c.name === n).map((c) => c.payload), name)
 
 /** Hides the sidebar and opens the floating one as the browser publishes it, at the layout's sidebar width. */
-async function float(ui: Harness) {
+async function float(ui: Harness, id = 'peek-b70') {
   await ui.frameDoc().evaluate(() => window.clu.shell.toggleSidebar({}))
   await expect.poll(async () => (await state(ui)).windows[WINDOW]?.shell.sidebar.hidden).toBe(true)
-  await placePeek(ui)
+  await placePeek(ui, id)
   const doc = ui.page.frameLocator('iframe.passive[data-slot="3"]')
   await expect(doc.locator('[data-shell="sidebar-peek"]')).toBeVisible()
   return doc
 }
 
 /** The browser sizes the peek's widget to the sidebar rect plus the bleed, and resizes it in place when that changes. */
-async function placePeek(ui: Harness) {
+async function placePeek(ui: Harness, id = 'peek-b70') {
   const w = (await state(ui)).windows[WINDOW]
   const rect = w?.shell.layout.sidebarRect ?? { width: 214, height: 800 }
-  const others = (w?.overlay.surfaces ?? []).filter((s) => s.instanceId !== 'peek-b70')
+  const others = (w?.overlay.surfaces ?? []).filter((s) => s.instanceId !== id)
   await host(ui, ['windows', WINDOW, 'overlay', 'surfaces'], [
     ...others,
-    { instanceId: 'peek-b70', surface: 'sidebar-peek', layer: 'passive', modality: 'passive', slot: 3, focus: false, openedFrom: null, rect: { x: 0, y: 0, width: rect.width + 16, height: rect.height }, props: {} }
+    { instanceId: id, surface: 'sidebar-peek', layer: 'passive', modality: 'passive', slot: 3, focus: false, openedFrom: null, rect: { x: 0, y: 0, width: rect.width + 16, height: rect.height }, props: {} }
   ])
 }
 
@@ -88,4 +88,79 @@ test('the floating sidebar shows the pop-up of recent files on hover and opens t
   await expect.poll(() => hostCalls(ui, 'archive.close')).toHaveLength(2)
   await expect(peek).toHaveAttribute('data-held', 'false')
   expect(await hostCalls(ui, 'shell.setSidebarPeek')).toEqual([])
+})
+
+// A space card's name in the floating sidebar's Library closes the Library before it switches, so the browser sees the
+// floating sidebar showing the new space and shows no space toast over the page (CluSidebarPeekSpaceSwitchInFocusModeKeepsIt).
+test('the Library in the floating sidebar closes before a space card switches spaces', async ({ ui }) => {
+  await ui.page.goto('/')
+  await expect(ui.frame.locator('nav.clu-sidebar')).toBeVisible()
+  const doc = await float(ui)
+  const peek = doc.locator('[data-shell="sidebar-peek"]')
+  await peek.getByRole('button', { name: 'View Library' }).click()
+  await expect.poll(() => hostCalls(ui, 'archive.open')).toHaveLength(1)
+  await placePeek(ui)
+  await peek.getByRole('tab', { name: 'Spaces' }).click()
+  await placePeek(ui)
+  const other = peek.locator('.clu-library-spaces .clu-space-card').nth(1)
+  await other.locator('.clu-space-card-name button').click()
+  const order = () => ui.page.evaluate(() => (window as unknown as Host).cluFakeHost.calls
+    .map((c) => c.name).filter((n) => n === 'archive.close' || n === 'spaces.switch'))
+  await expect.poll(order).toEqual(['archive.close', 'spaces.switch'])
+  await expect(peek.locator('.clu-sidebar-library')).toHaveCount(0)
+  await expect(peek.locator('nav.clu-sidebar')).toBeVisible()
+})
+
+// A row's native menu in the floating sidebar (Reveal Tab): the menu's closing sends a leave with the pointer still on
+// the panel. The floating sidebar stays past the grace and the slide; main decides once its hold ends. The pointer's
+// next enter brings back the overlay's own grace.
+test("a row menu's leave keeps the floating sidebar until main decides", async ({ ui }) => {
+  await ui.page.goto('/')
+  await expect(ui.frame.locator('nav.clu-sidebar')).toBeVisible()
+  // A row menu carries the peek's instance as openedFrom, which the guard takes only as a UUID.
+  const id = '99999999-9999-4999-8999-999999999999'
+  const doc = await float(ui, id)
+  const peek = doc.locator('[data-shell="sidebar-peek"]')
+  const row = peek.locator('[data-tab-id]').first()
+  await row.click({ button: 'right' })
+  await expect.poll(() => hostCalls(ui, 'tabs.openMenu')).toHaveLength(1)
+  expect(((await hostCalls(ui, 'tabs.openMenu'))[0] as { openedFrom?: string }).openedFrom).toBe(id)
+  // The menu goes as the native one does once Reveal Tab runs, and its leave comes.
+  const w = (await state(ui)).windows[WINDOW]
+  await host(ui, ['windows', WINDOW, 'overlay', 'surfaces'], (w?.overlay.surfaces ?? []).filter((s) => s.surface !== 'menu'))
+  await peek.evaluate((el) => el.dispatchEvent(new PointerEvent('pointerout', { bubbles: true, relatedTarget: null })))
+  await peek.evaluate(() => new Promise((resolve) => setTimeout(resolve, 165 + 150 + 300)))
+  await expect(peek).toHaveAttribute('data-leaving', 'false')
+  await expect(peek.locator('nav.clu-sidebar')).toBeVisible()
+  expect(await hostCalls(ui, 'shell.setSidebarPeek')).toEqual([])
+  await ui.shot('peek-row-menu-leave-stays')
+
+  // The pointer moves on the panel, then really leaves: the usual grace slides it out and asks to close.
+  await peek.locator('nav.clu-sidebar').hover({ position: { x: 100, y: 140 } })
+  await peek.evaluate((el) => el.dispatchEvent(new PointerEvent('pointerout', { bubbles: true, relatedTarget: null })))
+  await expect.poll(() => hostCalls(ui, 'shell.setSidebarPeek')).toEqual([{ open: false, instanceId: id, escape: false }])
+})
+
+test('The rail foot shows Share Rio after the back arrow, and shares from its rect', async ({ ui }) => {
+  await ui.frame.locator('nav.clu-sidebar').getByRole('button', { name: 'View Library' }).click()
+  const foot = ui.frame.locator('.clu-library-rail-foot')
+  await expect(foot.getByRole('button')).toHaveCount(2)
+  const share = foot.getByRole('button', { name: 'Share Rio' })
+  const m = await share.evaluate((el) => {
+    const rail = (el.closest('.clu-library-rail') as Element).getBoundingClientRect()
+    const r = el.getBoundingClientRect()
+    const g = (el.querySelector('svg') as Element).getBoundingClientRect()
+    const back = (el.closest('.clu-library-rail-foot')?.querySelector('button') as Element).getBoundingClientRect()
+    return { cx: r.left + r.width / 2 - rail.left, cy: r.top + r.height / 2, backCy: back.top + back.height / 2, w: g.width, h: g.height }
+  })
+  // The share glyph is centered at x 89.25 and drawn 15.5 x 16.5; Share Rio sits on the back arrow's row.
+  expect(Math.abs(m.cx - 89.25)).toBeLessThanOrEqual(0.5)
+  expect(m.cy).toBe(m.backCy)
+  expect({ w: m.w, h: m.h }).toEqual({ w: 16, h: 17 })
+  await ui.shot('library-share-rio')
+  await share.click()
+  await expect.poll(() => hostCalls(ui, 'archive.shareRio')).toHaveLength(1)
+  const [sent] = (await hostCalls(ui, 'archive.shareRio')) as { anchor: { x: number; width: number } }[]
+  expect(Math.abs((sent?.anchor.x ?? 0) + (sent?.anchor.width ?? 0) / 2 - 89.25)).toBeLessThanOrEqual(0.5)
+  await expect(ui.frame.locator('.clu-library')).toBeVisible()
 })

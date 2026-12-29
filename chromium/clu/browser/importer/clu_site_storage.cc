@@ -12,7 +12,9 @@
 #include "base/files/file_enumerator.h"
 #include "base/files/file_util.h"
 #include "base/logging.h"
+#include "base/no_destructor.h"
 #include "base/strings/string_number_conversions.h"
+#include "base/task/thread_pool.h"
 #include "third_party/leveldatabase/env_chromium.h"
 #include "third_party/leveldatabase/src/include/leveldb/db.h"
 #include "third_party/leveldatabase/src/include/leveldb/iterator.h"
@@ -235,6 +237,33 @@ void MergePendingSiteStorage(const base::FilePath& user_data_dir) {
       base::DeletePathRecursively(root);
     }
   }
+}
+
+scoped_refptr<base::SequencedTaskRunner> ImportFileRunner() {
+  static base::NoDestructor<scoped_refptr<base::SequencedTaskRunner>> runner(
+      base::ThreadPool::CreateSequencedTaskRunner(
+          {base::MayBlock(), base::TaskPriority::USER_VISIBLE,
+           base::TaskShutdownBehavior::SKIP_ON_SHUTDOWN}));
+  return *runner;
+}
+
+void DeletePendingSiteStorage(const base::FilePath& profile_dir, base::Time since) {
+  const base::FilePath root = profile_dir.Append(kPendingSiteStorageDirName);
+  if (profile_dir.empty() || !IsPlainDir(root)) {
+    return;
+  }
+  if (!since.is_null()) {
+    base::FileEnumerator found(root, false, base::FileEnumerator::DIRECTORIES);
+    for (base::FilePath batch = found.Next(); !batch.empty(); batch = found.Next()) {
+      if (found.GetInfo().GetLastModifiedTime() >= since) {
+        base::DeletePathRecursively(batch);
+      }
+    }
+    if (!base::IsDirectoryEmpty(root)) {
+      return;
+    }
+  }
+  base::DeletePathRecursively(root);
 }
 
 }  // namespace clu

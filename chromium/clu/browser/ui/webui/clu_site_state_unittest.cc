@@ -8,8 +8,8 @@
 #include "clu/browser/ui/webui/clu_state_builder.h"
 #include "testing/gtest/include/gtest/gtest.h"
 
-// The M7 fields of CluState (src/shared/state/extensions.ts, tweaks.ts): every tab carries its site fields, the window
-// its action row, the window's own profile its extensions; extension text is capped, oversized icons drop.
+// The site fields of CluState (src/shared/state/extensions.ts, tweaks.ts): every tab carries its site fields, the
+// window its action row, the window's own profile its extensions; extension text is capped, oversized icons drop.
 namespace clu {
 namespace {
 
@@ -38,8 +38,26 @@ TEST(CluSiteStateTest, ATabWithoutASiteHasTheDefaults) {
   EXPECT_TRUE(tab.Find("site")->is_none());
   EXPECT_EQ(tab.FindInt("blockedCount"), 0);
   EXPECT_EQ(tab.FindBool("blockingEnabled"), true);
+  EXPECT_EQ(tab.FindBool("devMode"), false);
+  EXPECT_EQ(tab.FindBool("ignoreCache"), false);
   EXPECT_TRUE(tab.Find("tweak")->is_none());
   EXPECT_TRUE(tab.Find("zapMode")->is_none());
+  EXPECT_EQ(tab.FindBoolByDottedPath("reader.available"), false);
+  EXPECT_EQ(tab.FindBoolByDottedPath("reader.on"), false);
+  EXPECT_TRUE(tab.Find("translation")->is_none());
+}
+
+TEST(CluSiteStateTest, ReaderAndTranslationReachTheTab) {
+  WindowSnapshot s = Window();
+  s.tabs[0].site.reading.reader_available = true;
+  s.tabs[0].site.reading.translation = TranslationSnapshot{
+      .source = "fr", .target = "en", .status = TranslationStatus::kOffer};
+  const base::DictValue state = BuildCluState(s);
+  const base::DictValue* tab = state.FindDict("tabs")->FindDict(kTab);
+  ASSERT_TRUE(tab);
+  EXPECT_EQ(tab->FindBoolByDottedPath("reader.available"), true);
+  EXPECT_EQ(*tab->FindStringByDottedPath("translation.source"), "fr");
+  EXPECT_EQ(*tab->FindStringByDottedPath("translation.status"), "offer");
 }
 
 TEST(CluSiteStateTest, SiteCountTweakAndZapModeReachTheTab) {
@@ -68,6 +86,22 @@ TEST(CluSiteStateTest, SiteCountTweakAndZapModeReachTheTab) {
             "Hid 3 related elements");
 }
 
+// The blocked pop-ups go out in order with the blocker's ids, a page's endless URL cut.
+TEST(CluSiteStateTest, BlockedPopupsReachTheTab) {
+  EXPECT_TRUE(
+      SiteTabValue(SiteTabSnapshot()).FindList("blockedPopups")->empty());
+  SiteTabSnapshot tab;
+  tab.blocked_popups = {
+      {.id = 4, .url = "https://ads.test/"},
+      {.id = 7, .url = "https://b.test/" + std::string(4000, 'x')}};
+  const base::DictValue value = SiteTabValue(tab);
+  const base::ListValue& popups = *value.FindList("blockedPopups");
+  ASSERT_EQ(popups.size(), 2u);
+  EXPECT_EQ(popups[0].GetDict().FindInt("id"), 4);
+  EXPECT_EQ(*popups[0].GetDict().FindString("url"), "https://ads.test/");
+  EXPECT_LE(popups[1].GetDict().FindString("url")->size(), kMaxPopupUrl);
+}
+
 // A Mini window's page is no tab row: its site fields ride on windows[id].miniPage, null in a main window.
 TEST(CluSiteStateTest, TheMiniWindowsPageCarriesItsSiteFields) {
   WindowSnapshot s = Window();
@@ -80,6 +114,8 @@ TEST(CluSiteStateTest, TheMiniWindowsPageCarriesItsSiteFields) {
   mini.site.site = "a.test";
   mini.site.blocked_count = 4;
   mini.site.blocking_enabled = false;
+  mini.site.blocked_popups = {{.id = 7, .url = "https://pay.test/"}};
+  mini.site.reading.reader_on = true;
   s.kind = "mini";
   s.mini = mini;
   s.tabs.clear();
@@ -92,7 +128,13 @@ TEST(CluSiteStateTest, TheMiniWindowsPageCarriesItsSiteFields) {
   EXPECT_EQ(page->FindBool("blockingEnabled"), false);
   // Developer Mode rides along, off unless the site turned it on.
   EXPECT_EQ(page->FindBool("devMode"), false);
-  EXPECT_EQ(page->size(), 4u);
+  // So do the pop-ups its page did not get.
+  const base::ListValue& popups = *page->FindList("blockedPopups");
+  ASSERT_EQ(popups.size(), 1u);
+  EXPECT_EQ(popups[0].GetDict().FindInt("id"), 7);
+  EXPECT_EQ(page->FindBoolByDottedPath("reader.on"), true);
+  EXPECT_TRUE(page->Find("translation")->is_none());
+  EXPECT_EQ(page->size(), 8u);
 }
 
 TEST(CluSiteStateTest, TheActionRowAndTheProfilesExtensions) {

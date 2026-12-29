@@ -48,6 +48,21 @@ TEST_F(CluLibraryFilesTest, DownloadsListsFilesNewestFirst) {
                                       "old.pdf"}));
 }
 
+// Two files of one second keep their order: the names sort the other way.
+TEST_F(CluLibraryFilesTest, FilesOfTheSameSecondListNewestFirst) {
+  const base::Time second = base::Time::FromTimeT(1'700'000'000);
+  const base::FilePath first = Write("a.png", 0);
+  const base::FilePath last = Write("b.png", 0);
+  ASSERT_TRUE(base::TouchFile(first, second, second + base::Milliseconds(200)));
+  ASSERT_TRUE(base::TouchFile(last, second, second + base::Milliseconds(700)));
+  EXPECT_EQ(Names(LibrarySource::kDownloads),
+            (std::vector<std::string>{"b.png", "a.png"}));
+  EXPECT_EQ(ListLibraryFolder(dir_.GetPath(), LibrarySource::kDownloads)
+                .front()
+                .modified,
+            second + base::Milliseconds(700));
+}
+
 TEST_F(CluLibraryFilesTest, SkipsHiddenPartialFoldersAndLinks) {
   Write(".DS_Store", 1);
   Write("movie.mp4.crdownload", 1);

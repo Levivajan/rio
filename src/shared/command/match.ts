@@ -1,4 +1,4 @@
-// Fuzzy matcher for the command bar (04-command F13). Pure; the overlay runs it synchronously per keystroke.
+// Fuzzy matcher for the command bar. Pure; the overlay runs it synchronously per keystroke.
 // A CandidateIndex is a struct of arrays built once per index sync: folded title and URL, a character bitmask and the
 // normalized frecency. A query is whitespace tokens that must all match (AND). Each token scores against the title and
 // the URL (host first): a string prefix 1.0, a word-boundary prefix 0.85, a substring 0.6, an in-order subsequence

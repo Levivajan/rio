@@ -1,4 +1,4 @@
-// URL pill display values (docs/plan/01-shell.md F6). Pure; used by the UI and the overlay.
+// URL pill display values. Pure; used by the UI and the overlay.
 // displayHost shows the host without `www.`; a punycode label turns into Unicode only when it passes the
 // script-mixing check below, so a spoof like `xn--pple-43d.com` (Cyrillic а + "pple") stays ASCII.
 
@@ -10,8 +10,8 @@ const INTERNAL_TITLES: Record<string, string> = { settings: 'Settings', history:
 // eslint-disable-next-line no-control-regex
 const CONTROL = /[\u0000-\u001f\u007f-\u009f]/g
 
-function clip(text: string): string {
-  return text.replace(CONTROL, ' ').replace(/\s+/g, ' ').trim().slice(0, MAX_DISPLAY)
+function clip(text: string, max = MAX_DISPLAY): string {
+  return text.replace(CONTROL, ' ').replace(/\s+/g, ' ').trim().slice(0, max)
 }
 
 // RFC 3492 punycode decoding of one label body (after `xn--`). Null on malformed input.
@@ -164,16 +164,47 @@ export function pillText(input: string, title?: string): string {
  *  and path included, its host decoded only where displayHost would (so a lookalike stays punycode); anything else as
  *  pillText shows it. */
 export function fullUrlText(input: string, title?: string): string {
-  if (typeof input !== 'string') return ''
-  let parsed: URL
+  const parsed = webUrl(input)
+  return parsed ? clip(fullText(parsed, parsed.pathname)) : pillText(input, title)
+}
+
+/** How much of a URL the Developer Mode strip shows; the strip cuts it with an ellipsis long before that. */
+export const MAX_DEV_URL = 2048
+
+/** The Developer Mode strip's text: the whole URL as fullUrlText shows it, without the slash of a bare origin. */
+export function devUrlText(input: string): string {
+  const parsed = webUrl(input)
+  if (!parsed) return clip(typeof input === 'string' ? input : '', MAX_DEV_URL)
+  return clip(fullText(parsed, parsed.pathname === '/' && !parsed.search && !parsed.hash ? '' : parsed.pathname), MAX_DEV_URL)
+}
+
+/** The line under a Developer Mode tab's title: its host and port, so two servers on localhost tell apart. Null for a
+ *  URL that is no web page. */
+export function devHostText(input: string): string | null {
+  const parsed = webUrl(input)
+  if (!parsed) return null
+  const host = parsed.hostname.replace(/^www\./, '').split('.').map(displayLabel).join('.')
+  return `${host}${parsed.port ? `:${parsed.port}` : ''}`
+}
+
+function webUrl(input: string): URL | null {
   try {
-    parsed = new URL(input.trim())
+    const parsed = new URL(String(input).trim())
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? parsed : null
   } catch {
-    return pillText(input, title)
+    return null
   }
-  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return pillText(input, title)
-  const host = parsed.hostname.split('.').map(displayLabel).join('.')
-  return clip(`${parsed.protocol}//${host}${parsed.port ? `:${parsed.port}` : ''}${parsed.pathname}${parsed.search}${parsed.hash}`)
+}
+
+function fullText(url: URL, path: string): string {
+  const host = url.hostname.split('.').map(displayLabel).join('.')
+  return `${url.protocol}//${host}${url.port ? `:${url.port}` : ''}${path}${url.search}${url.hash}`
+}
+
+/** True for a page this Mac serves itself (localhost, a loopback address), whose http is no risk on the network. */
+export function isLoopbackUrl(input: string): boolean {
+  const host = webUrl(input)?.hostname ?? ''
+  return host === 'localhost' || host.endsWith('.localhost') || host === '[::1]' || /^127\.\d+\.\d+\.\d+$/.test(host)
 }
 
 /** The pill's security state: https is secure, http insecure ("Not secure" glyph), Rio's own pages internal, and

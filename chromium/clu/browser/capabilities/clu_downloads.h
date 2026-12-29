@@ -28,7 +28,7 @@ namespace download {
 class DownloadItem;
 }  // namespace download
 
-// One window's view of its profile's downloads (docs/chromium/m9.md): Chromium's DownloadManager does the work, this
+// One window's view of its profile's downloads: Chromium's DownloadManager does the work, this
 // turns its items into state rows for the sidebar's downloads button and runs the row actions of download.act by id.
 // Opening a file, revealing it and the folder go through Chromium's own shell helpers.
 namespace clu {
@@ -71,7 +71,7 @@ class CluDownloads : public download::AllDownloadItemNotifier::Observer {
   void OnManagerGoingDown(content::DownloadManager* manager) override;
 
  private:
-  // Tidy Downloads (docs/chromium/parity-command.md): a download this run starts remembers its page; once it
+  // Tidy Downloads: a download this run starts remembers its page; once it
   // finishes with a junk name ("387494876.pdf") it is renamed after that page (ai.tidyDownloads). The on-device model
   // names it when the Mac has one (rio-ai download); the rules name it otherwise.
   static void RememberTidySource(download::DownloadItem* item);

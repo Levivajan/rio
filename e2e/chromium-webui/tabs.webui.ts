@@ -1,4 +1,4 @@
-// M3 flows in the frame WebUI over the FakeBridge (docs/chromium/m3.md): the archive panel with a literal search and
+// Tab flows in the frame WebUI over the FakeBridge: the archive panel with a literal search and
 // a restore, Clear with Undo, a drag from Today to Pinned through the real computeDrop, and an accessibility audit of
 // the archive panel. The browser side of the same flows is clu_browsertests CluTabs*. Screenshots go to
 // $CLU_SHOTS_DIR/chromium-m3-ui.
@@ -36,7 +36,7 @@ test('archive panel: lists archived tabs by day, searches % literally, restores 
   await expect(panel.locator('.clu-archive-row')).toContainText('100% done')
   await ui.shot('archive-search')
 
-  // A click on the row restores it (02-tabs F7), as its Restore icon does.
+  // A click on the row restores it, as its Restore icon does.
   await panel.locator('.clu-archive-row .clu-archive-open').first().click()
   await expect.poll(async () => {
     const s = await state(ui)
@@ -81,9 +81,12 @@ test('dragging a Today row onto Pinned pins it through tabs.move', async ({ ui }
   }
   await ui.page.mouse.up()
   await expect.poll(async () => (await state(ui)).tabs[tab(22)]?.section).toBe('pinned')
-  const moves = (await hostCalls(ui, 'tabs.move')) as { nodeId: string; target: { section: string; index: number } }[]
-  // A drop asks for the cross-profile confirm and marks itself a drop, which ticks the trackpad.
-  expect(moves.at(-1)).toMatchObject({ nodeId: tab(22), target: { section: 'pinned', index: 0 }, ask: true, drop: true })
+  const moves = (await hostCalls(ui, 'tabs.move')) as { nodeId: string; target: { section: string; index: number }; drop?: boolean }[]
+  // A drop asks for the cross-profile confirm. The trackpad ticked as the row passed into new slots; the drop ticks
+  // only when it lands where no tick was (a slot tick skipped by the once-a-frame cap).
+  expect(moves.at(-1)).toMatchObject({ nodeId: tab(22), target: { section: 'pinned', index: 0 }, ask: true })
+  expect(typeof moves.at(-1)?.drop).toBe('boolean')
+  expect((await hostCalls(ui, 'tabs.dragHaptic')).length).toBeGreaterThan(0)
   await expect(row).toBeVisible()
   // The rows settle by FLIP; shoot once no finite animation runs (the loading spinner never ends).
   await expect

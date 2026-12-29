@@ -21,8 +21,8 @@ namespace {
 // THEME_LIGHTNESS, THEME_SATURATION, DEFAULT_THEME, VIBRANCY_BASE and INK in
 // src/shared/theme/space.ts.
 constexpr double kLightnessLight = 0.9;
-constexpr double kLightnessDark = 0.17;
-constexpr double kSaturationDark = 0.3;
+constexpr double kLightnessDark = 0.176;
+constexpr double kSaturationDark = 0.4;
 // INTENSITY_LIGHTNESS: how far lightness moves at intensity 1 (none at or below
 // the default 0.5).
 constexpr double kIntensityLightnessLight = -0.12;
@@ -37,7 +37,7 @@ constexpr double kSoftenLiftDark = 0.073;
 constexpr double kSoftenKeepDark = 0.38;
 constexpr double kDefaultMaxSaturation = 0.5;
 constexpr ThemeColor kDefaultWarm = {0, 0.3};
-constexpr double kDefaultGrain = 0.25;
+constexpr double kDefaultGrain = 0;
 // ACCENT_LIGHTNESS, ACCENT_MAX_SATURATION: the main color as a soft tint, never
 // neon.
 constexpr double kAccentLightness = 0.68;
@@ -165,7 +165,10 @@ SpaceTheme::~SpaceTheme() = default;
 
 std::optional<SpaceTheme> ParseSpaceTheme(const base::Value& value) {
   const base::DictValue* dict = value.GetIfDict();
-  if (!dict || dict->size() != 3) {
+  const base::Value* noise = dict ? dict->Find("noise") : nullptr;
+  if (!dict || dict->size() != (noise ? 4u : 3u) ||
+      (noise && (!noise->is_int() || noise->GetInt() < 0 ||
+                 noise->GetInt() >= kNoiseTextures))) {
     return std::nullopt;
   }
   const base::ListValue* colors = dict->FindList("colors");
@@ -192,6 +195,7 @@ std::optional<SpaceTheme> ParseSpaceTheme(const base::Value& value) {
   }
   theme.intensity = *intensity;
   theme.grain = *grain;
+  theme.noise = noise ? noise->GetInt() : 0;
   return theme;
 }
 
@@ -200,10 +204,14 @@ base::DictValue SpaceThemeValue(const SpaceTheme& theme) {
   for (const ThemeColor& c : theme.colors) {
     colors.Append(base::DictValue().Set("h", c.h).Set("s", c.s));
   }
-  return base::DictValue()
-      .Set("colors", std::move(colors))
-      .Set("intensity", theme.intensity)
-      .Set("grain", theme.grain);
+  base::DictValue value = base::DictValue()
+                              .Set("colors", std::move(colors))
+                              .Set("intensity", theme.intensity)
+                              .Set("grain", theme.grain);
+  if (theme.noise != 0) {
+    value.Set("noise", theme.noise);
+  }
+  return value;
 }
 
 Rgb HslToRgb(double h, double s, double l) {
@@ -378,7 +386,10 @@ std::string AccentHex(const ThemeColor& color) {
 
 std::string SpaceAccentHex(const std::optional<SpaceTheme>& theme,
                            std::string_view space_color) {
-  if (theme && !theme->colors.empty()) {
+  // A row that kept the default's colors (only its intensity or grain was edited) keeps the named color's accent, as
+  // it keeps the untouched tint.
+  if (theme && !theme->colors.empty() &&
+      theme->colors != DefaultThemeFor(space_color).colors) {
     return AccentHex(theme->colors.front());
   }
   return std::string(SpaceColorHex(space_color));

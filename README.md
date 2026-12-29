@@ -5,14 +5,14 @@
 # Rio
 
 **The open-source Arc alternative for Mac.**<br>
-Arc stops working on December 22, 2026. Rio imports your Arc spaces, pinned tabs, folders and favorites in one step, runs Chromium 158, and its Speedometer 3.1 index is above Arc's published one (97.8 vs 91.0).
+Arc stopped working on December 22, 2026. Rio brings your Arc spaces, pinned tabs, folders and favorites over in one step, reading the files Arc left on your Mac. Free, no account, built on Chromium.
 
 [![Download Rio for macOS](https://img.shields.io/badge/Download-Rio%20for%20macOS-2f6bff?style=for-the-badge)](https://github.com/Levivajan/rio-releases/releases/latest/download/Rio.dmg)
 [![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-blue)](LICENSE)
 
 [![Latest release](https://img.shields.io/github/v/release/Levivajan/rio-releases?label=release)](https://github.com/Levivajan/rio-releases/releases/latest)
 [![macOS 13+](https://img.shields.io/badge/macOS-13%2B%20Apple%20silicon-lightgrey)](#requirements)
-[![Chromium 158](https://img.shields.io/badge/Chromium-158.0.8127.18-4285f4?logo=chromium&logoColor=white)](chromium/VERSION)
+[![Chromium 160](https://img.shields.io/badge/Chromium-160.0.8195.45-4285f4?logo=chromium&logoColor=white)](chromium/VERSION)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset=".github/assets/hero-dark.jpg">
@@ -23,9 +23,9 @@ Arc stops working on December 22, 2026. Rio imports your Arc spaces, pinned tabs
 
 ## Why Rio
 
-Rio puts your tabs in a sidebar and gives each kind of work its own space. If you used Arc, the layout will look familiar, and Rio brings your Arc spaces, pinned tabs, folders and favorites over in one step. It runs on Chromium 158, so your Chrome extensions work, including current MV3 extensions from the Chrome Web Store. Updates arrive through Sparkle from [rio-releases](https://github.com/Levivajan/rio-releases). The source is here under GPL-3.0.
+Rio puts your tabs in a sidebar and gives each kind of work its own space. If you used Arc, the layout will look familiar, and Rio brings your Arc spaces, pinned tabs, folders and favorites over in one step. It runs on Chromium, so your Chrome extensions work, including current MV3 extensions from the Chrome Web Store. Updates arrive through Sparkle from [rio-releases](https://github.com/Levivajan/rio-releases). The source is here under GPL-3.0.
 
-On the same Mac, Rio scored 97.8 on Speedometer 3.1 against Chrome 156.0.8078.81 at 100, and in one run opened 6 sites in 3,880 MB where Chrome used 6,465 MB. The numbers and how we got them are [below](#speed-and-memory).
+Rio is signed with an Apple Developer ID and notarized by Apple. It has no account and sends no analytics.
 
 ## What you get
 
@@ -61,9 +61,22 @@ Pick a theme color per space in the theme editor, so you can tell Work from Stud
 
 <img src=".github/assets/theme-editor.jpg" alt="The theme editor open on a soft green Studio space" width="100%">
 
+### And the rest
+
+- **Containers.** Stay signed in to one site with two accounts, side by side in the same space.
+- **Tab groups** with a name and a color, on Today tabs and pinned tabs.
+- **Reader** (Cmd+Option+R) with its own font, size, width and colors.
+- **Page alerts.** Rio checks a page you follow and tells you when its text changes.
+- **Capture** an area, or a whole page from top to bottom.
+- **An ad and tracker blocker** that is on by default.
+- **Site tweaks:** colors, font and hidden elements per site.
+- **Agents, if you allow them.** Coding agents can work in a space you pick. Rio asks first.
+
+What each release added is in the [changelog](https://riobrowser.app/changelog).
+
 ## Coming from Arc?
 
-On first run, Rio offers "Bring everything over". The import brings your spaces, pinned tabs, folders and favorites.
+On first run, Rio offers "Bring everything over": spaces, profiles, pinned tabs, folders, favorites, history, bookmarks, saved passwords and sign-ins. Arc doesn't have to open; its files only have to still be on your Mac. Nothing is uploaded. Skipped it? It is in Settings, General, Import from Arc.
 
 <img src=".github/assets/import-arc.jpg" alt="The first-run import screen, Bring everything over" width="100%">
 
@@ -71,31 +84,11 @@ Arc is a trademark of The Browser Company of New York. Rio is not affiliated wit
 
 ## Speed and memory
 
-**Speedometer 3.1**, as an index with Chrome = 100 (higher is faster):
+**Speedometer 3.1.** Rio scored 97.8 against Chrome's 100 on the same Mac (3 runs each, Apple M4 Max, November 9, 2026). [BrowseRating](https://browserating.com)'s published scores put Arc at 91.0 and Dia at 89.3 of its Chrome score, on a different Mac.
 
-| Browser | Index | Source |
-|---|---:|---|
-| Chrome | 100 | baseline |
-| **Rio** | **97.8** | Our run against Chrome 156.0.8078.81 on the same Mac, 2026-11-09 |
-| Edge | 97.1 | BrowseRating, updated 2026-10-03 |
-| Safari | 95.0 | BrowseRating |
-| Comet | 95.0 | BrowseRating |
-| Brave | 94.3 | BrowseRating |
-| Arc | 91.0 | BrowseRating |
-| Dia | 89.3 | BrowseRating |
-| Firefox | 82.0 | BrowseRating |
-| Atlas | 67.4 | BrowseRating |
+**Memory.** With the same 10 public sites open on one MacBook Pro, Rio added 3,573 MB and Chrome added 4,363 MB (mean of 3 runs each, November 11, 2026).
 
-Rio is 6.8 points above Arc's published index (97.8 against 91.0, about 7% higher) and 2.2 points below Chrome. Each index is a score against Chrome on the machine that ran it, and Arc's comes from a different Mac than ours. We did not run the other browsers ourselves. The BrowseRating figures ([browserating.com](https://browserating.com)) come from their page, which does not publish its hardware, so the rows are not from one machine. Another source puts Safari at 98.1, so we make no claim against Safari.
-
-**Memory**, the same 6 sites open in each browser, measured 2026-11-09 as resident memory of every process, 20 seconds after the sixth site opened:
-
-| Browser | Memory | Processes |
-|---|---:|---:|
-| Chrome | 6,465 MB | 41 |
-| **Rio** | **3,880 MB** | 23 |
-
-That is 2,585 MB less than Chrome (3,880 against 6,465, 40% lower). This is one run with 6 sites. A larger test across 11 browsers is running and will replace this table.
+How both were measured: [Speedometer](https://riobrowser.app/blog/rio-speedometer-3-1), [memory](https://riobrowser.app/blog/rio-memory-vs-arc).
 
 ## Requirements
 
@@ -105,12 +98,12 @@ That is 2,585 MB less than Chrome (3,880 against 6,465, 40% lower). This is one 
 ## Install
 
 1. [Download Rio.dmg](https://github.com/Levivajan/rio-releases/releases/latest/download/Rio.dmg) and drag Rio to Applications.
-2. The current build is signed with a self-signed certificate and is not notarized yet, so macOS stops it on first open. Open Rio once and close the warning. Then go to System Settings, Privacy & Security, scroll to Security, click Open Anyway next to Rio, and confirm. On macOS 13 and 14 you can instead right-click Rio in Applications, choose Open, then confirm.
+2. Open Rio. It is signed and notarized by Apple, so macOS asks once whether to open an app from the internet. Click Open.
 3. Updates are delivered inside the app through Sparkle.
 
 ## Open source
 
-Rio is a patch set of 60 files against Chromium 158 plus new code under `chromium/clu`, released under the [GPL-3.0 license](LICENSE). "Clu" is the code name that directories, namespaces and targets keep. Forks are welcome under the GPL: if you distribute one, you release its source under GPL-3.0 too. Whatever you ship, rename it and use your own bundle id, update feed and update key.
+Rio is a set of small patches against Chromium ([chromium/patches](chromium/patches), for the version in [chromium/VERSION](chromium/VERSION)) plus new code under `chromium/clu`, released under the [GPL-3.0 license](LICENSE). "Clu" is the code name that directories, namespaces and targets keep. Forks are welcome under the GPL: if you distribute one, you release its source under GPL-3.0 too. Whatever you ship, rename it and use your own bundle id, update feed and update key.
 
 To report a bug, open an [issue](https://github.com/Levivajan/rio/issues/new/choose) and fill in the template. For a question or an idea, use [Discussions](https://github.com/Levivajan/rio/discussions). Security problems go through the private form described in [SECURITY.md](SECURITY.md). Code changes are covered in [CONTRIBUTING.md](CONTRIBUTING.md).
 
@@ -127,9 +120,6 @@ No. Rio is for Apple silicon Macs on macOS 13 or newer.
 
 **How do I update?**
 Rio checks for updates itself through Sparkle, using the feed in [rio-releases](https://github.com/Levivajan/rio-releases).
-
-**Why does macOS warn me on first launch?**
-The build is self-signed and not notarized yet. See [Install](#install) for the steps.
 
 **Can I fork it?**
 Yes, under GPL-3.0, which means you publish the source of what you distribute. Rename your fork and change the bundle id, update feed and update key.

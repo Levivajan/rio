@@ -8,9 +8,11 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "base/memory/raw_ptr.h"
+#include "base/no_destructor.h"
 #include "base/strings/sys_string_conversions.h"
 #include "base/test/task_environment.h"
 #include "base/values.h"
@@ -101,6 +103,10 @@ NSMenu* ChromiumLikeMenu() {
           Item(@"Delete Browsing Data…", IDC_CLEAR_BROWSING_DATA,
                ui::VKEY_BACK, kCmd | kShift),
           Item(@"Import Bookmarks and Settings…", IDC_IMPORT_SETTINGS),
+          [NSMenuItem separatorItem],
+          Item(@"Warn Before Quitting (⌘Q)", 0, ui::VKEY_UNKNOWN, 0,
+               NSSelectorFromString(@"toggleConfirmToQuit:")),
+          [NSMenuItem separatorItem],
           Item(@"Quit Rio", IDC_EXIT, ui::VKEY_Q, kCmd, @selector(terminate:)),
         ])];
   [main addItem:Menu(@"File", IDC_FILE_MENU, @[
@@ -115,10 +121,14 @@ NSMenu* ChromiumLikeMenu() {
   [main addItem:Menu(@"Edit", IDC_EDIT_MENU, @[
           Item(@"Copy", IDC_CONTENT_CONTEXT_COPY, ui::VKEY_C, kCmd,
                @selector(copy:)),
+          Item(@"Paste", IDC_CONTENT_CONTEXT_PASTE, ui::VKEY_V, kCmd,
+               @selector(paste:)),
           Menu(@"Find", IDC_FIND_MENU, @[
             Item(@"Search the Web…", IDC_FOCUS_SEARCH, ui::VKEY_F,
                  kCmd | kAlt),
             Item(@"Find…", IDC_FIND, ui::VKEY_F, kCmd),
+            Item(@"Jump to Selection", 0, ui::VKEY_J, kCmd,
+                 @selector(centerSelectionInVisibleArea:)),
           ]),
         ])];
   [main addItem:Menu(@"View", IDC_VIEW_MENU, @[
@@ -205,7 +215,7 @@ class CluMainMenuTest : public testing::Test {
   NSMenu* __strong menu_;
 };
 
-// The menu bar's order, with Chromium's History menu as Archive and Profiles before Window.
+// The menu bar's order, with Chromium's History menu as Archive and no Profiles menu.
 TEST_F(CluMainMenuTest, MenusAreFileEditViewSpacesTabsArchiveExtensionsWindowHelp) {
   std::vector<std::string> titles;
   for (NSMenuItem* item in menu_.itemArray) {
@@ -215,8 +225,7 @@ TEST_F(CluMainMenuTest, MenusAreFileEditViewSpacesTabsArchiveExtensionsWindowHel
   }
   EXPECT_EQ(titles, (std::vector<std::string>{
                         "Rio", "File", "Edit", "View", "Spaces", "Tabs",
-                        "Archive", "Extensions", "Profiles", "Window",
-                        "Help"}));
+                        "Archive", "Extensions", "Window", "Help"}));
   EXPECT_NSEQ([menu_ itemWithTag:IDC_HISTORY_MENU].title, @"Archive");
   // Archive keeps only HistoryMenuBridge's items, and Delete Browsing Data… is a hidden key item at the app menu's
   // end; Window takes Open Library…; Extensions takes Manage Extensions….
@@ -244,6 +253,18 @@ TEST_F(CluMainMenuTest, MenusAreFileEditViewSpacesTabsArchiveExtensionsWindowHel
   EXPECT_EQ(
       [edit indexOfItemWithTag:FindCommand("edit.copyUrlMarkdown")->idc],
       copy + 2);
+  EXPECT_EQ([edit indexOfItemWithTag:FindCommand("edit.pasteAndGo")->idc],
+            [edit indexOfItemWithTag:IDC_CONTENT_CONTEXT_PASTE] + 1);
+  // Chromium's Jump to Selection keeps its key: nothing in the table takes Cmd+J.
+  NSMenuItem* jump = nil;
+  for (NSMenuItem* item : AllItems(menu_)) {
+    if (item.action == @selector(centerSelectionInVisibleArea:)) {
+      jump = item;
+    }
+  }
+  ASSERT_TRUE(jump);
+  EXPECT_NSEQ(jump.keyEquivalent, @"j");
+  EXPECT_EQ(jump.keyEquivalentModifierMask, NSEventModifierFlagCommand);
   for (NSMenuItem* item : AllItems(menu_)) {
     EXPECT_NE(item.tag, IDC_FOCUS_SEARCH);
   }
@@ -263,6 +284,24 @@ TEST_F(CluMainMenuTest, MenusAreFileEditViewSpacesTabsArchiveExtensionsWindowHel
                    .submenu.itemArray.firstObject.separatorItem);
 }
 
+// Chromium's Profiles item stays in the main menu for AppController's -initProfileMenu, with its submenu for
+// ProfileMenuController, but stays hidden when the controller's -rebuildMenu un-hides it.
+TEST_F(CluMainMenuTest, TheProfilesMenuStaysHiddenForItsController) {
+  NSMenuItem* profiles = [menu_ itemWithTag:IDC_PROFILE_MAIN_MENU];
+  ASSERT_TRUE(profiles);
+  ASSERT_TRUE(profiles.submenu);
+  EXPECT_TRUE(profiles.hidden);
+  EXPECT_EQ([menu_ indexOfItem:profiles] + 1,
+            [menu_ indexOfItemWithTag:IDC_WINDOW_MENU]);
+  // What -initProfileMenu and -rebuildMenu do with it.
+  profiles.hidden = YES;
+  profiles.submenu = [[NSMenu alloc] initWithTitle:@"Profiles"];
+  [profiles.submenu addItemWithTitle:@"Person 1" action:nil keyEquivalent:@""];
+  profiles.hidden = NO;
+  EXPECT_TRUE(profiles.hidden);
+  EXPECT_NSEQ([profiles.submenu itemAtIndex:0].title, @"Person 1");
+}
+
 TEST_F(CluMainMenuTest, EveryTableCommandHasOneItemWithItsChord) {
   const std::vector<NSMenuItem*> all = AllItems(menu_);
   for (const CommandSpec& spec : CommandTable()) {
@@ -273,10 +312,16 @@ TEST_F(CluMainMenuTest, EveryTableCommandHasOneItemWithItsChord) {
       continue;
     }
     const int tag = MenuTagFor(spec);
-    // The go-to and recent-tab chords are keys only: one hidden item holds the chord.
+    // The go-to, move-to-space and recent-tab chords are keys only: one hidden item holds the chord.
     const std::string_view id = spec.id;
     const bool key_only = id.starts_with("tabs.goto") ||
-                          id == "archive.mruNext" || id == "archive.mruPrev";
+                          id.starts_with("tabs.moveToSpace") ||
+                          id == "archive.mruNext" ||
+                          id == "archive.mruPrev" || id == "spaces.editSpace";
+    // Change Profile ▸ is a submenu of profiles (TheSpacesMenuListsItsItemsInOrder).
+    if (id == "spaces.changeProfile") {
+      continue;
+    }
     // Delete Browsing Data… shows in no menu and keeps its menu chord on a hidden item.
     const bool hidden_keys = id == "browsingData.open";
     int visible = 0;
@@ -342,7 +387,7 @@ TEST_F(CluMainMenuTest, ChromiumItemsKeepTheirPlaceAndLoseClashingChords) {
   EXPECT_EQ(ChordText(save),
             ChordText(CommandAccelerator{
                 ui::VKEY_S, ui::EF_COMMAND_DOWN | ui::EF_SHIFT_DOWN}));
-  // Cmd+Shift+N keeps Clu's title (docs/chromium/PLAN.md section 5).
+  // Cmd+Shift+N keeps Clu's title.
   EXPECT_NSEQ([file itemWithTag:IDC_NEW_INCOGNITO_WINDOW].title,
               @"New Private Window");
   // History > Back reads "Go Back".
@@ -382,8 +427,8 @@ TEST_F(CluMainMenuTest, ChromiumItemsKeepTheirPlaceAndLoseClashingChords) {
   }
   ASSERT_TRUE(source);
   EXPECT_NSEQ(source.keyEquivalent, @"u");
-  // Help: Essential Keyboard Shortcuts, Contact the Team, Rio Help, then Troubleshooting ▸ with Open Task Manager
-  // (out of the Window menu), Reveal Rio Data and Copy Rio Info.
+  // Help: Essential Keyboard Shortcuts, Contact the Team, Report a Problem…, Rio Help, then Troubleshooting ▸ with
+  // Open Task Manager (out of the Window menu), Reveal Rio Data and Copy Rio Info.
   NSMenu* help = Top(menu_, @"Help").submenu;
   EXPECT_EQ([help indexOfItemWithTag:FindCommand("platform.shortcuts")->idc],
             0);
@@ -391,7 +436,11 @@ TEST_F(CluMainMenuTest, ChromiumItemsKeepTheirPlaceAndLoseClashingChords) {
       [help itemWithTag:FindCommand("platform.contactTeam")->idc];
   EXPECT_EQ([help indexOfItem:contact], 1);
   EXPECT_NSEQ(contact.title, @"Contact the Team");
-  EXPECT_EQ([help indexOfItemWithTag:IDC_HELP_PAGE_VIA_MENU], 2);
+  NSMenuItem* report =
+      [help itemWithTag:FindCommand("platform.reportProblem")->idc];
+  EXPECT_EQ([help indexOfItem:report], 2);
+  EXPECT_NSEQ(report.title, @"Report a Problem…");
+  EXPECT_EQ([help indexOfItemWithTag:IDC_HELP_PAGE_VIA_MENU], 3);
   NSMenu* troubleshooting = [help itemWithTitle:@"Troubleshooting"].submenu;
   ASSERT_TRUE(troubleshooting);
   ASSERT_EQ(troubleshooting.numberOfItems, 3);
@@ -444,9 +493,23 @@ std::optional<std::u16string> HiddenSidebar(std::string_view id) {
 
 // Add Split View reads ⌃⇧= (the key "=" with Ctrl and Shift), and its hidden alternate carries the ⌃+ AppKit
 // and Chromium's key lookup match.
+// Chromium's own item wrote the pref behind Rio's General switch, so the
+// two disagreed.
+TEST_F(CluMainMenuTest, WarnBeforeQuittingIsOnlyInSettings) {
+  NSMenu* app = menu_.itemArray.firstObject.submenu;
+  bool separator = false;
+  for (NSMenuItem* item in app.itemArray) {
+    EXPECT_NE(item.action, NSSelectorFromString(@"toggleConfirmToQuit:"));
+    // Its two separators become one.
+    EXPECT_FALSE(separator && item.separatorItem);
+    separator = item.separatorItem;
+  }
+  EXPECT_TRUE([app itemWithTag:IDC_EXIT]);
+}
+
 TEST_F(CluMainMenuTest, ShiftedSplitChordsShowTheUnshiftedKey) {
   NSMenu* view = [menu_ itemWithTag:IDC_VIEW_MENU].submenu;
-  for (std::string_view id : {"split.add", "split.separate", "split.focus1",
+  for (std::string_view id : {"split.add", "split.closePane", "split.focus1",
                               "split.next"}) {
     const CommandSpec* spec = FindCommand(id);
     ASSERT_TRUE(spec) << id;
@@ -466,7 +529,7 @@ TEST_F(CluMainMenuTest, ShiftedSplitChordsShowTheUnshiftedKey) {
   EXPECT_NSEQ(
       [view itemWithTag:FindCommand("split.add")->idc].keyEquivalent, @"=");
   EXPECT_NSEQ(
-      [view itemWithTag:FindCommand("split.separate")->idc].keyEquivalent,
+      [view itemWithTag:FindCommand("split.closePane")->idc].keyEquivalent,
       @"-");
   EXPECT_NSEQ(
       [view itemWithTag:FindCommand("split.next")->idc].keyEquivalent, @"]");
@@ -479,8 +542,13 @@ TEST_F(CluMainMenuTest, TheViewMenuUsesItsOwnLabels) {
   EXPECT_NSEQ([view itemWithTag:FindCommand("tabs.collapsePinned")->idc].title,
               @"Collapse Pinned Tabs");
   EXPECT_NSEQ([view itemWithTag:IDC_ZOOM_NORMAL].title, @"Zoom to Actual Size");
-  EXPECT_NSEQ([view itemWithTag:FindCommand("split.separate")->idc].title,
+  // The key and the label go with the command that closes the pane.
+  EXPECT_NSEQ([view itemWithTag:FindCommand("split.closePane")->idc].title,
               @"Close this Split Pane");
+  EXPECT_NSEQ([view itemWithTag:FindCommand("split.separate")->idc].title,
+              @"Separate Pane");
+  EXPECT_NSEQ(
+      [view itemWithTag:FindCommand("split.separate")->idc].keyEquivalent, @"");
   const int sidebar = FindCommand("sidebar.toggle")->idc;
   EXPECT_NSEQ([view itemWithTag:sidebar].title, @"Hide Sidebar");
   ASSERT_TRUE(view.delegate);
@@ -499,13 +567,14 @@ TEST_F(CluMainMenuTest, TheViewMenuUsesItsOwnLabels) {
   // The order: Appearance ▸, the sidebar rows, refreshing, split view, zoom.
   EXPECT_NSEQ([view itemAtIndex:0].title, @"Appearance");
   const std::vector<std::string> ids = VisibleIds(view);
-  ASSERT_GE(ids.size(), 10u);
-  EXPECT_EQ(std::vector<std::string>(ids.begin(), ids.begin() + 10),
+  ASSERT_GE(ids.size(), 16u);
+  EXPECT_EQ(std::vector<std::string>(ids.begin(), ids.begin() + 16),
             (std::vector<std::string>{
                 "sidebar.toggle", "tabs.collapsePinned", "nav.stop",
                 "nav.reload", "nav.hardReload", "page.clearCookiesAndRefresh",
-                "page.clearCacheAndRefresh", "split.add", "split.separate",
-                "split.expand"}));
+                "page.clearCacheAndRefresh", "page.clearSiteDataAndRefresh", "page.watch", "split.add",
+                "split.addRight", "split.addBottom", "split.closePane", "split.separate",
+                "split.rotate", "split.expand"}));
   EXPECT_NSEQ([view itemWithTag:FindCommand("split.expand")->idc].title,
               @"Expand Current Split");
   const NSInteger last = view.numberOfItems - 1;
@@ -518,12 +587,14 @@ TEST_F(CluMainMenuTest, TheViewMenuUsesItsOwnLabels) {
 TEST_F(CluMainMenuTest, TheTabsMenuListsItsItemsInOrder) {
   NSMenu* tabs = [menu_ itemWithTag:IDC_TAB_MENU].submenu;
   const std::vector<std::string> ids = VisibleIds(tabs);
-  ASSERT_GE(ids.size(), 13u);
-  EXPECT_EQ(std::vector<std::string>(ids.begin(), ids.begin() + 13),
+  ASSERT_GE(ids.size(), 15u);
+  EXPECT_EQ(std::vector<std::string>(ids.begin(), ids.begin() + 15),
             (std::vector<std::string>{
                 "tabs.togglePin", "tabs.newFolder", "tabs.next", "tabs.prev",
-                "tabs.reveal", "tabs.duplicate", "tabs.toggleMute",
+                "tabs.reveal", "tabs.renameCurrent", "tabs.duplicate",
+                "tabs.toggleMute",
                 "split.addToSplit", "split.openInSplit", "peek.expand",
+                "peek.close",
                 "archive.clearToday", "archive.undoClear", "tabs.resetAll"}));
   EXPECT_NSEQ([tabs itemWithTag:FindCommand("tabs.newFolder")->idc].title,
               @"New Folder…");
@@ -531,8 +602,11 @@ TEST_F(CluMainMenuTest, TheTabsMenuListsItsItemsInOrder) {
               @"Reveal Tab in Sidebar");
   EXPECT_NSEQ([tabs itemWithTag:FindCommand("tabs.resetAll")->idc].title,
               @"Reset all tabs in this Space");
-  // The three have no key.
-  for (const char* id : {"tabs.newFolder", "tabs.reveal", "tabs.resetAll"}) {
+  EXPECT_NSEQ([tabs itemWithTag:FindCommand("tabs.renameCurrent")->idc].title,
+              @"Rename Current Item");
+  // These have no key.
+  for (const char* id :
+       {"tabs.newFolder", "tabs.resetAll", "tabs.renameCurrent"}) {
     EXPECT_NSEQ([tabs itemWithTag:FindCommand(id)->idc].keyEquivalent, @"")
         << id;
   }
@@ -578,17 +652,19 @@ TEST_F(CluMainMenuTest, TheAppearanceSubmenuChecksTheModeInUse) {
   SetMenuCheckProvider(nullptr);
 }
 
-// File opens with New Tab…, New Window, New Private Window, New Mini Window, Restore Last Closed Tab, Open
-// Command Bar and New Profile….
+// File opens with New Tab…, New Window, New Private Window, New Blank Window, New Mini Window, Restore Last Closed Tab, Open
+// Command Bar, Ask Assistant… and New Profile….
 TEST_F(CluMainMenuTest, TheFileMenuListsItsItemsInOrder) {
   NSMenu* file = [menu_ itemWithTag:IDC_FILE_MENU].submenu;
   const std::vector<std::string> ids = VisibleIds(file);
-  ASSERT_GE(ids.size(), 7u);
-  EXPECT_EQ(std::vector<std::string>(ids.begin(), ids.begin() + 7),
+  ASSERT_GE(ids.size(), 9u);
+  EXPECT_EQ(std::vector<std::string>(ids.begin(), ids.begin() + 9),
             (std::vector<std::string>{"commandbar.newTab", "window.new",
-                                      "window.newPrivate", "mini.new",
+                                      "window.newPrivate", "window.newBlank",
+                                      "mini.new",
                                       "archive.reopenClosed",
                                       "commandbar.editUrl",
+                                      "commandbar.ask",
                                       "profiles.newProfile"}));
   EXPECT_NSEQ([file itemWithTag:IDC_NEW_TAB].title, @"New Tab…");
   EXPECT_NSEQ([file itemWithTag:IDC_RESTORE_TAB].title,
@@ -612,6 +688,42 @@ TEST_F(CluMainMenuTest, TheWindowMenuStartsWithStayOnTop) {
   EXPECT_EQ([window itemAtIndex:0].state, NSControlStateValueOff);
 }
 
+// The menus' own keys. Next Tab reads ⌘} and Zoom In ⌘+ (no ⇧: AppKit's shifted character), Open Extensions takes ⌘E
+// from Chromium's Use Selection for Find, which keeps no key.
+TEST_F(CluMainMenuTest, ArcKeysShowTheirShiftedCharacter) {
+  auto shown = [&](std::string_view id) -> NSMenuItem* {
+    const CommandSpec* spec = FindCommand(id);
+    if (!spec) {
+      return nil;
+    }
+    for (NSMenuItem* item : AllItems(menu_)) {
+      if (item.tag == MenuTagFor(*spec) && !item.hidden) {
+        return item;
+      }
+    }
+    return nil;
+  };
+  auto mask = [](NSMenuItem* item) {
+    return item.keyEquivalentModifierMask &
+           NSEventModifierFlagDeviceIndependentFlagsMask;
+  };
+  NSMenuItem* next = shown("tabs.next");
+  NSMenuItem* zoom = shown("zoom.in");
+  NSMenuItem* extensions = shown("extensions.open");
+  ASSERT_TRUE(next && zoom && extensions);
+  EXPECT_NSEQ(next.keyEquivalent, @"}");
+  EXPECT_EQ(mask(next), NSEventModifierFlagCommand);
+  EXPECT_NSEQ(zoom.keyEquivalent, @"+");
+  EXPECT_EQ(mask(zoom), NSEventModifierFlagCommand);
+  EXPECT_NSEQ(extensions.keyEquivalent, @"e");
+  EXPECT_EQ(mask(extensions), NSEventModifierFlagCommand);
+  for (NSMenuItem* item : AllItems(menu_)) {
+    if (item.action == @selector(copyToFindPboard:)) {
+      EXPECT_EQ(item.keyEquivalent.length, 0u);
+    }
+  }
+}
+
 TEST_F(CluMainMenuTest, AlternateChordsAreHiddenItemsBesideTheirCommand) {
   const CommandSpec* next = FindCommand("tabs.next");
   ASSERT_TRUE(next);
@@ -627,7 +739,7 @@ TEST_F(CluMainMenuTest, AlternateChordsAreHiddenItemsBesideTheirCommand) {
   EXPECT_EQ(ChordText(alternate), ChordText(next->alts[0].accelerator));
 }
 
-// docs/chromium/parity-settings.md section 4: the user's keys reach the menu, its alternates follow, and a reset brings
+// The user's keys reach the menu, its alternates follow, and a reset brings
 // the table's back.
 TEST_F(CluMainMenuTest, CustomShortcutsMoveTheMenuKeysAndTheirAlternates) {
   const CommandSpec* next = FindCommand("tabs.next");
@@ -680,6 +792,12 @@ std::optional<std::u16string> SpaceName(std::string_view id) {
   return std::u16string();
 }
 
+gfx::Image SpaceIcon(std::string_view id) {
+  return id == "spaces.goto1"
+             ? gfx::Image([[NSImage alloc] initWithSize:NSMakeSize(16, 16)])
+             : gfx::Image();
+}
+
 TEST_F(CluMainMenuTest, TheSpacesMenuShowsSpaceNames) {
   NSMenu* spaces = Top(menu_, @"Spaces").submenu;
   ASSERT_TRUE(spaces);
@@ -688,14 +806,20 @@ TEST_F(CluMainMenuTest, TheSpacesMenuShowsSpaceNames) {
   const int two = FindCommand("spaces.goto2")->idc;
   const int three = FindCommand("spaces.goto3")->idc;
   SetMenuTitleProvider(&SpaceName);
+  SetMenuIconProvider(&SpaceIcon);
   [spaces.delegate menuNeedsUpdate:spaces];
   EXPECT_NSEQ([spaces itemWithTag:one].title, @"Work");
   EXPECT_NSEQ([spaces itemWithTag:two].title, @"Space 2");
+  // Each space with its icon.
+  EXPECT_TRUE([spaces itemWithTag:one].image);
+  EXPECT_FALSE([spaces itemWithTag:two].image);
   // One row per real space: the third is hidden, and its chord stays with the window's key table.
   EXPECT_FALSE([spaces itemWithTag:two].hidden);
   EXPECT_TRUE([spaces itemWithTag:three].hidden);
   SetMenuTitleProvider(nullptr);
+  SetMenuIconProvider(nullptr);
   [spaces.delegate menuNeedsUpdate:spaces];
+  EXPECT_FALSE([spaces itemWithTag:one].image);
   EXPECT_NSEQ([spaces itemWithTag:one].title, @"Space 1");
   EXPECT_FALSE([spaces itemWithTag:three].hidden);
 }
@@ -716,9 +840,10 @@ TEST_F(CluMainMenuTest, APrivateWindowHidesTheSpacesMenu) {
   NSMenu* spaces = entry.submenu;
   SetMenuTitleProvider(&PrivateWindow);
   UpdateSpacesMenu(menu_);
-  for (std::string_view id : {"spaces.newSpace", "theme.editTheme",
-                              "spaces.editSpace", "spaces.next", "spaces.prev",
-                              "spaces.goto1"}) {
+  for (std::string_view id :
+       {"spaces.newSpace", "theme.editTheme", "spaces.renameSpace",
+        "spaces.changeProfile", "spaces.next", "spaces.prev", "spaces.goto1",
+        "spaces.manageSpaces"}) {
     EXPECT_TRUE([spaces itemWithTag:FindCommand(id)->idc].hidden) << id;
   }
   EXPECT_TRUE(entry.hidden);
@@ -729,8 +854,8 @@ TEST_F(CluMainMenuTest, APrivateWindowHidesTheSpacesMenu) {
   EXPECT_FALSE([spaces itemWithTag:FindCommand("theme.editTheme")->idc].hidden);
 }
 
-// The Spaces menu's order: New Space…, Edit Theme…, Edit Space…, Next and Previous Space, then the spaces. New
-// Profile… is in File.
+// The Spaces menu: New Space…, Edit Theme…, Rename Space, Change Profile ▸, Next and Previous Space, the
+// spaces, then Manage Spaces…. Edit Space… stays out of the menu bar; New Profile… is in File.
 TEST_F(CluMainMenuTest, TheSpacesMenuListsItsItemsInOrder) {
   NSMenu* spaces = Top(menu_, @"Spaces").submenu;
   std::vector<std::string> ids;
@@ -740,17 +865,140 @@ TEST_F(CluMainMenuTest, TheSpacesMenuListsItsItemsInOrder) {
       ids.push_back(spec->id);
     }
   }
-  ASSERT_GE(ids.size(), 6u);
-  EXPECT_EQ(std::vector<std::string>(ids.begin(), ids.begin() + 6),
+  ASSERT_GE(ids.size(), 8u);
+  EXPECT_EQ(std::vector<std::string>(ids.begin(), ids.begin() + 7),
             (std::vector<std::string>{"spaces.newSpace", "theme.editTheme",
-                                      "spaces.editSpace", "spaces.next",
+                                      "spaces.renameSpace",
+                                      "spaces.changeProfile", "spaces.next",
                                       "spaces.prev", "spaces.goto1"}));
+  EXPECT_EQ(ids.back(), "spaces.manageSpaces");
+  EXPECT_TRUE(spaces.itemArray[spaces.numberOfItems - 2].separatorItem);
+  EXPECT_NSEQ([spaces itemWithTag:FindCommand("spaces.renameSpace")->idc].title,
+              @"Rename Space");
+  EXPECT_NSEQ(
+      [spaces itemWithTag:FindCommand("spaces.manageSpaces")->idc].title,
+      @"Manage Spaces…");
+  EXPECT_TRUE([spaces itemWithTag:FindCommand("spaces.editSpace")->idc].hidden);
   EXPECT_FALSE([spaces itemWithTag:FindCommand("profiles.newProfile")->idc]);
   EXPECT_FALSE([[menu_ itemWithTag:IDC_VIEW_MENU].submenu
       itemWithTag:FindCommand("theme.editTheme")->idc]);
 }
 
-// M12: Check for Updates… sits in the app menu after Import…, not in Help.
+// The window in front's profiles, the space's own checked and off (the space menu's Set Profile ▸).
+std::vector<MenuChoice> TwoProfiles(std::string_view command_id) {
+  if (command_id != "spaces.changeProfile") {
+    return {};
+  }
+  return {{.id = "space.profile:a", .title = u"Personal", .checked = true,
+           .enabled = false},
+          {.id = "space.profile:b", .title = u"Work"}};
+}
+
+std::vector<std::pair<std::string, std::string>>& Picks() {
+  static base::NoDestructor<std::vector<std::pair<std::string, std::string>>>
+      picks;
+  return *picks;
+}
+
+void RecordPick(std::string_view command_id, std::string_view choice_id) {
+  Picks().emplace_back(command_id, choice_id);
+}
+
+// Change Profile ▸ lists the profiles from the provider when it opens, and a pick runs through the runner.
+TEST_F(CluMainMenuTest, ChangeProfileListsTheProfilesAndRunsThePick) {
+  NSMenu* spaces = Top(menu_, @"Spaces").submenu;
+  NSMenuItem* entry =
+      [spaces itemWithTag:FindCommand("spaces.changeProfile")->idc];
+  ASSERT_TRUE(entry);
+  NSMenu* profiles = entry.submenu;
+  ASSERT_TRUE(profiles);
+  // No command of its own: it only opens its submenu (AppKit gives an item a submenuAction: when it gets a submenu).
+  EXPECT_TRUE(!entry.action || entry.action == @selector(submenuAction:));
+  EXPECT_NSEQ(entry.title, @"Change Profile");
+  SetMenuChoices(&TwoProfiles, &RecordPick);
+  [profiles.delegate menuNeedsUpdate:profiles];
+  ASSERT_EQ(profiles.numberOfItems, 2);
+  EXPECT_NSEQ([profiles itemAtIndex:0].title, @"Personal");
+  EXPECT_EQ([profiles itemAtIndex:0].state, NSControlStateValueOn);
+  EXPECT_FALSE([profiles itemAtIndex:0].enabled);
+  EXPECT_NSEQ([profiles itemAtIndex:1].title, @"Work");
+  EXPECT_EQ([profiles itemAtIndex:1].state, NSControlStateValueOff);
+  EXPECT_TRUE([profiles itemAtIndex:1].enabled);
+  Picks().clear();
+  NSMenuItem* work = [profiles itemAtIndex:1];
+  [NSApplication sharedApplication];
+  [NSApp sendAction:work.action to:work.target from:work];
+  ASSERT_EQ(Picks().size(), 1u);
+  EXPECT_EQ(Picks()[0].first, "spaces.changeProfile");
+  EXPECT_EQ(Picks()[0].second, "space.profile:b");
+  // Opened again, it builds the rows afresh; with no window it says so.
+  SetMenuChoices(nullptr, nullptr);
+  [profiles.delegate menuNeedsUpdate:profiles];
+  ASSERT_EQ(profiles.numberOfItems, 1);
+  EXPECT_NSEQ([profiles itemAtIndex:0].title, @"No Profiles");
+  EXPECT_FALSE([profiles itemAtIndex:0].enabled);
+}
+
+// Check for Updates… sits in the app menu after Import…, not in Help.
+std::vector<MenuChoice> TwoExtensions(std::string_view command_id) {
+  if (command_id == kMenuExtensionPins) {
+    return {{.id = "aaaa", .title = u"Passwords", .checked = true},
+            {.id = "bbbb", .title = u"Reader"}};
+  }
+  if (command_id != kMenuExtensionRows) {
+    return {};
+  }
+  return {{.id = "aaaa", .title = u"Passwords"},
+          {.id = "bbbb", .title = u"Reader", .enabled = false}};
+}
+
+// The Extensions menu lists the window's extensions above Manage Extensions…; a pick runs one, and opening the menu again
+// never doubles the rows.
+TEST_F(CluMainMenuTest, TheExtensionsMenuListsTheExtensions) {
+  NSMenu* extensions = Top(menu_, @"Extensions").submenu;
+  ASSERT_TRUE(extensions.delegate);
+  SetMenuChoices(&TwoExtensions, &RecordPick);
+  [extensions.delegate menuNeedsUpdate:extensions];
+  [extensions.delegate menuNeedsUpdate:extensions];
+  ASSERT_EQ(extensions.numberOfItems, 6);
+  NSMenuItem* passwords = [extensions itemAtIndex:0];
+  NSMenuItem* reader = [extensions itemAtIndex:1];
+  EXPECT_NSEQ(passwords.title, @"Passwords");
+  EXPECT_TRUE([passwords.target validateMenuItem:passwords]);
+  EXPECT_NSEQ(reader.title, @"Reader");
+  EXPECT_FALSE([reader.target validateMenuItem:reader]);
+  EXPECT_TRUE([extensions itemAtIndex:2].separatorItem);
+  EXPECT_EQ([extensions itemAtIndex:3].tag, IDC_MANAGE_EXTENSIONS);
+  Picks().clear();
+  [NSApplication sharedApplication];
+  [NSApp sendAction:passwords.action to:passwords.target from:passwords];
+  ASSERT_EQ(Picks().size(), 1u);
+  EXPECT_EQ(Picks()[0].first, kMenuExtensionRows);
+  EXPECT_EQ(Picks()[0].second, "aaaa");
+  // Pin Extensions ▸ checks the pinned ones; a pick toggles one.
+  NSMenu* pins = [extensions itemAtIndex:4].submenu;
+  EXPECT_NSEQ([extensions itemAtIndex:4].title, @"Pin Extensions");
+  EXPECT_NSEQ([extensions itemAtIndex:5].title, @"Toolbar Icons");
+  EXPECT_TRUE([extensions itemAtIndex:5].submenu.delegate);
+  [pins.delegate menuNeedsUpdate:pins];
+  ASSERT_EQ(pins.numberOfItems, 2);
+  EXPECT_EQ([pins itemAtIndex:0].state, NSControlStateValueOn);
+  NSMenuItem* second = [pins itemAtIndex:1];
+  EXPECT_EQ(second.state, NSControlStateValueOff);
+  Picks().clear();
+  [NSApp sendAction:second.action to:second.target from:second];
+  ASSERT_EQ(Picks().size(), 1u);
+  EXPECT_EQ(Picks()[0].first, kMenuExtensionPins);
+  EXPECT_EQ(Picks()[0].second, "bbbb");
+  // No window in front, or no extension: only Manage Extensions… and the two submenus.
+  SetMenuChoices(nullptr, nullptr);
+  [extensions.delegate menuNeedsUpdate:extensions];
+  EXPECT_EQ(extensions.numberOfItems, 3);
+  [pins.delegate menuNeedsUpdate:pins];
+  ASSERT_EQ(pins.numberOfItems, 1);
+  EXPECT_NSEQ([pins itemAtIndex:0].title, @"No Extensions");
+}
+
 TEST_F(CluMainMenuTest, CheckForUpdatesFollowsImportInTheAppMenu) {
   const CommandSpec* spec = FindCommand("platform.checkForUpdates");
   ASSERT_TRUE(spec);
@@ -764,8 +1012,8 @@ TEST_F(CluMainMenuTest, CheckForUpdatesFollowsImportInTheAppMenu) {
   EXPECT_FALSE([menu_.itemArray.lastObject.submenu itemWithTag:spec->idc]);
 }
 
-// The app menu has Set as Default Browser right after Settings…; Help doesn't keep it. File has
-// Capture… ⇧⌘2, Chromium's region capture.
+// The app menu has Set as Default Browser right after Settings…; Help doesn't keep it. File has Capture… ⇧⌘2, Clu's
+// command for Chromium's region capture.
 TEST_F(CluMainMenuTest, SetAsDefaultBrowserFollowsSettingsAndFileHasCapture) {
   NSMenu* app = menu_.itemArray.firstObject.submenu;
   const NSInteger settings = [app indexOfItemWithTag:IDC_OPTIONS];
@@ -776,8 +1024,10 @@ TEST_F(CluMainMenuTest, SetAsDefaultBrowserFollowsSettingsAndFileHasCapture) {
   EXPECT_EQ(item.tag, spec->idc);
   EXPECT_NSEQ(item.title, @"Set as Default Browser");
   EXPECT_FALSE([Top(menu_, @"Help").submenu itemWithTag:spec->idc]);
+  const CommandSpec* capture_spec = FindCommand("page.capture");
+  ASSERT_TRUE(capture_spec);
   NSMenuItem* capture = [[menu_ itemWithTag:IDC_FILE_MENU].submenu
-      itemWithTag:IDC_SHARING_HUB_SCREENSHOT];
+      itemWithTag:capture_spec->idc];
   ASSERT_TRUE(capture);
   EXPECT_NSEQ(capture.title, @"Capture…");
   EXPECT_NSEQ(capture.keyEquivalent, @"2");
@@ -785,6 +1035,18 @@ TEST_F(CluMainMenuTest, SetAsDefaultBrowserFollowsSettingsAndFileHasCapture) {
                 NSEventModifierFlagDeviceIndependentFlagsMask,
             NSEventModifierFlagCommand | NSEventModifierFlagShift);
   EXPECT_EQ(capture.action, @selector(commandDispatch:));
+  // The other captures follow it, past the hidden item that holds its second chord.
+  std::vector<std::string> titles;
+  for (NSInteger i = [capture.menu indexOfItem:capture];
+       i < capture.menu.numberOfItems && titles.size() < 4; ++i) {
+    NSMenuItem* next = [capture.menu itemAtIndex:i];
+    if (!next.hidden) {
+      titles.push_back(base::SysNSStringToUTF8(next.title));
+    }
+  }
+  EXPECT_EQ(titles, (std::vector<std::string>{
+                        "Capture…", "Capture Visible Page",
+                        "Capture with Background", "Capture Full Page"}));
 }
 
 // Stands in for Sparkle: counts the checks it was asked for.

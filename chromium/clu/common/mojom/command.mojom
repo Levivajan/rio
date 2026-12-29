@@ -10,6 +10,7 @@ enum CommandOpenInputMode {
   kEditUrl = 1,  // "edit-url"
   kSplitAdd = 2,  // "split-add"
   kMini = 3,  // "mini"
+  kAsk = 4,  // "ask"
 };
 
 struct CommandOpenInput {
@@ -62,6 +63,28 @@ struct CommandCopyUrlInput {
   CommandCopyUrlInputFormat? format;
 };
 
+enum CommandRunSkillInputSkillId {
+  kSummarize = 0,  // "summarize"
+  kExtract = 1,  // "extract"
+  kTranslate = 2,  // "translate"
+  kChecklist = 3,  // "checklist"
+  kCustom = 4,  // "custom"
+};
+
+struct CommandRunSkillInput {
+  string session_id;  // UUID v4
+  CommandRunSkillInputSkillId skill_id;
+  string prompt;  // <= 500 chars
+};
+
+struct CommandAskPageInput {
+  string question;  // <= 500 chars
+};
+
+struct CommandShowOnPageInput {
+  string quote;  // <= 500 chars
+};
+
 interface CommandHandler {
   // command.open; allow: ui, overlay.
   Open(CommandOpenInput input) => (CallResult result);
@@ -86,4 +109,13 @@ interface CommandHandler {
 
   // command.copyUrl; allow: ui, overlay.
   CopyUrl(CommandCopyUrlInput input) => (CallResult result);
+
+  // command.runSkill; allow: overlay.
+  RunSkill(CommandRunSkillInput input) => (CallResult result);
+
+  // command.askPage; allow: overlay.
+  AskPage(CommandAskPageInput input) => (CallResult result);
+
+  // command.showOnPage; allow: overlay.
+  ShowOnPage(CommandShowOnPageInput input) => (CallResult result);
 };

@@ -8,7 +8,7 @@ Security Critical: no
 Shipped: yes
 
 Description:
-Rio's ad and tracker blocker (docs/chromium/m7.md) is compiled from EasyList
+Rio's ad and tracker blocker is compiled from EasyList
 (https://easylist.to/easylist/easylist.txt) and EasyPrivacy
 (https://easylist.to/easylist/easyprivacy.txt). scripts/chromium/fetch-filter-lists.mjs
 fetches both before each build, and scripts/chromium/blocker/build.ts turns them

@@ -15,6 +15,8 @@ function keyOf(el: HTMLElement): string {
   const d = el.dataset
   if (d.tabId) return `t:${d.tabId}`
   if (d.folderId) return `f:${d.folderId}`
+  // A group opens and closes as a folder does (its header above its rows, one level in).
+  if (d.groupId) return `f:${d.groupId}`
   if (d.splitId) return `s:${d.splitId}`
   if (d.newTab) return 'new-tab'
   return el.classList.contains('clu-today-divider') ? 'divider' : ''
@@ -54,7 +56,7 @@ function slideUnder(root: HTMLElement, under: number, rows: Place[], timing: Fli
   const inner = document.createElement('div')
   for (const p of rows) {
     const copy = p.el.cloneNode(true) as HTMLElement
-    for (const name of ['role', 'id', 'tabindex', 'aria-level', 'aria-selected', 'aria-expanded', 'data-tab-id', 'data-folder-id', 'data-split-id']) copy.removeAttribute(name)
+    for (const name of ['role', 'id', 'tabindex', 'aria-level', 'aria-selected', 'aria-expanded', 'data-tab-id', 'data-folder-id', 'data-group-id', 'data-split-id']) copy.removeAttribute(name)
     Object.assign(copy.style, { position: 'absolute', margin: '0', top: `${p.top - under}px`, left: `${p.left}px`, width: `${p.width}px`, height: `${p.height}px` })
     // The title and the close button go in the first frame; only the favicon slides up.
     for (const part of copy.querySelectorAll<HTMLElement>('.clu-row-title, .clu-row-title-stack, .clu-row-close')) part.style.visibility = 'hidden'
@@ -85,7 +87,7 @@ function drawnY(el: HTMLElement): number {
 function fadeGone(root: HTMLElement, rows: Place[], timing: FlipTiming): void {
   for (const p of rows) {
     const copy = p.el.cloneNode(true) as HTMLElement
-    for (const name of ['role', 'id', 'tabindex', 'aria-level', 'aria-selected', 'aria-expanded', 'data-tab-id', 'data-folder-id', 'data-split-id']) copy.removeAttribute(name)
+    for (const name of ['role', 'id', 'tabindex', 'aria-level', 'aria-selected', 'aria-expanded', 'data-tab-id', 'data-folder-id', 'data-group-id', 'data-split-id']) copy.removeAttribute(name)
     copy.setAttribute('aria-hidden', 'true')
     copy.inert = true
     copy.classList.add('clu-row-gone')

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Runs clu_interactive_ui_tests (docs/chromium/interactive.md): real keyboard and mouse input from the OS, so the
+# Runs clu_interactive_ui_tests: real keyboard and mouse input from the OS, so the
 # tests take the keyboard focus, make Rio the active app and move the pointer. One test at a time, in a window on the
-# tests display, each run on a fresh temp profile, then the orphan sweep (docs/PLAN.md 12.17).
+# tests display, each run on a fresh temp profile, then the orphan sweep.
 #
 # Usage: interactive.sh [--filter PATTERN] [--repeat N] [--out DIR] [--dry-run]
 #   --filter P   gtest filter (default: every CluInteractive* test)

@@ -17,6 +17,7 @@
 #include "clu/browser/settings/clu_settings_registry.h"
 #include "clu/browser/site/clu_site_page.h"
 #include "clu/browser/site/clu_site_profile.h"
+#include "clu/browser/spaces/clu_spaces_service.h"
 #include "clu/browser/site/clu_site_service.h"
 #include "clu/browser/ui/views/frame/clu_shell.h"
 #include "clu/browser/ui/webui/clu_site_handlers.h"
@@ -42,7 +43,7 @@
 #include "ui/views/widget/widget.h"
 #include "url/gurl.h"
 
-// The CluTweaks* checks of docs/PLAN.md 12.15 on Chromium: Site tweaks CSS, JS and no-code controls as user-origin
+// Site tweaks on Chromium: CSS, JS and no-code controls as user-origin
 // sheets and isolated-world script through Clu's component extension, live previews, the switch, zap mode with real
 // mouse and key events, and the per-profile list the settings page reads.
 namespace clu {
@@ -312,7 +313,9 @@ IN_PROC_BROWSER_TEST_F(CluTweaksBrowserTest,
 // bottom, nothing in it runs past its own bottom, and its settings scroll down to the zoom row.
 IN_PROC_BROWSER_TEST_F(CluTweaksBrowserTest,
                        CluTweaksAllSiteSettingsStaysInsideAShortWindow) {
-  browser()->GetWindow()->SetBounds(gfx::Rect(40, 40, 1000, 560));
+  browser()->GetWindow()->SetBounds(
+      gfx::Rect(browser()->GetWindow()->GetBounds().origin(),
+                gfx::Size(1000, 560)));
   Open(kTweak);
   CluShell& shell = *CluShell::From(browser());
   window().OpenSiteControls(gfx::Rect(200, 40, 28, 28));
@@ -523,7 +526,7 @@ IN_PROC_BROWSER_TEST_F(CluTweaksBrowserTest,
   EXPECT_TRUE(StyleIs(row, "html", "filter", "none"));
 }
 
-// docs/chromium/fixes.md (m7.md sections 5 and 7): the top overlay shrinks to the docked editor, so the page beside it
+// The top overlay shrinks to the docked editor, so the page beside it
 // takes clicks; the editor draws from that smaller overlay's origin, and anything else in the top layer covers the
 // window again.
 IN_PROC_BROWSER_TEST_F(CluTweaksBrowserTest,
@@ -670,8 +673,8 @@ IN_PROC_BROWSER_TEST_F(CluTweaksBrowserTest, CluTweaksNavigatingEndsZapMode) {
       [&] { return TabField(row, "zapMode").is_none(); }));
 }
 
-// 12.15: "Settings lists every site's tweaks per profile with toggle and delete" (the settings page itself is M8;
-// these are the commands it calls).
+// "Settings lists every site's tweaks per profile with toggle and delete": these are the commands the settings page
+// calls.
 IN_PROC_BROWSER_TEST_F(CluTweaksBrowserTest,
                        CluTweaksTheSettingsListTogglesAndDeletes) {
   const std::string a = Open(kTweak);
@@ -709,12 +712,49 @@ IN_PROC_BROWSER_TEST_F(CluTweaksBrowserTest,
                                       profile_id, "127.0.0.1")))
                   ->is_value_json());
   EXPECT_EQ(list().GetList().size(), 1u);
-  // Another profile's id names nothing here.
+  // An id no saved profile has names nothing.
   mojom::CallResultPtr other = Call(base::BindOnce(
       &CluTweaksHandler::List, base::Unretained(&tweaks()),
       mojom::TweaksListInput::New("00000000-0000-4000-8000-0000000000bb")));
   ASSERT_TRUE(other->is_error());
   EXPECT_EQ(other->get_error()->code, mojom::ErrorCode::kNotFound);
+}
+
+// Settings lists, toggles and deletes another profile's tweaks from this window.
+IN_PROC_BROWSER_TEST_F(CluTweaksBrowserTest, CluTweaksTheSettingsListServesAnotherProfile) {
+  CluSpacesService* spaces = CluSpacesService::Get();
+  base::test::TestFuture<base::expected<std::string, SpacesError>> made;
+  spaces->CreateProfile("Client", made.GetCallback());
+  ASSERT_TRUE(made.Get().has_value());
+  const std::string client = made.Get().value();
+  base::test::TestFuture<Profile*> loaded;
+  spaces->LoadProfile(client, loaded.GetCallback());
+  CluSiteService* service = GetCluSiteService(loaded.Get());
+  ASSERT_TRUE(service);
+  base::test::TestFuture<void> ready;
+  service->WhenLoaded(ready.GetCallback());
+  ASSERT_TRUE(ready.Wait());
+  ASSERT_TRUE(service->SaveTweak("harbor.test", kRedCss, "", std::nullopt).ok);
+
+  mojom::CallResultPtr rows = Call(base::BindOnce(
+      &CluTweaksHandler::List, base::Unretained(&tweaks()),
+      mojom::TweaksListInput::New(client)));
+  ASSERT_TRUE(rows->is_value_json());
+  EXPECT_NE(rows->get_value_json().find("harbor.test"), std::string::npos);
+  ASSERT_TRUE(Call(base::BindOnce(&CluTweaksHandler::SetEnabledForSite,
+                                  base::Unretained(&tweaks()),
+                                  mojom::TweaksSetEnabledForSiteInput::New(
+                                      client, "harbor.test", false)))
+                  ->is_value_json());
+  EXPECT_FALSE(service->Tweak("harbor.test")->enabled);
+  ASSERT_TRUE(Call(base::BindOnce(&CluTweaksHandler::DeleteForSite,
+                                  base::Unretained(&tweaks()),
+                                  mojom::TweaksDeleteForSiteInput::New(
+                                      client, "harbor.test")))
+                  ->is_value_json());
+  EXPECT_FALSE(service->Tweak("harbor.test"));
+  // This window's own site data is another profile's and stays as it was.
+  EXPECT_TRUE(site().ListTweaks().empty());
 }
 
 // A tweak over 256 KiB is refused with nothing stored; a page with no site has no tweak.

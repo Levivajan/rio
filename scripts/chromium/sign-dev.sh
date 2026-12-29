@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Signs a built Rio.app in place. With CLU_SIGN_KEYCHAIN: the self-signed identity, so every build keeps the same
-# designated requirement and macOS keeps its keychain grants across updates (docs/chromium/m12.md
-# section 7). Without it: a Developer ID and the browser passkey entitlement (docs/chromium/m9.md section 4). The
+# designated requirement and macOS keeps its keychain grants across updates.
+# Without it: a Developer ID and the browser passkey entitlement. The
 # identities and the provisioning profile stay on the signing Mac and are never committed.
 #
 # Usage: sign-dev.sh [--dry-run] [path/to/Rio.app]   (default: out/Release/Rio.app in the checkout)
@@ -14,10 +14,11 @@
 #                         before it is signed, as package.sh does, so an installed build updates itself
 # Unset variables are read from ~/.clu/package.env, as package.sh reads them.
 # A Developer ID signature signs helpers and libraries with --deep, which is for local use only; a build Rio ships is
-# signed by package.sh (M12).
+# signed by package.sh.
 set -euo pipefail
 # shellcheck source=scripts/chromium/common.sh
 source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
+require_identity_pair
 
 dry=0
 app=
@@ -92,11 +93,11 @@ if [[ -n "$keychain" ]]; then
   exit 0
 fi
 [[ -f "$template" ]] || refuse "missing $template"
-[[ -n "$identity" ]] || refuse "set CLU_SIGN_IDENTITY to the Developer ID Application identity (docs/chromium/m9.md 4)"
+[[ -n "$identity" ]] || refuse "set CLU_SIGN_IDENTITY to the Developer ID Application identity"
 if [[ -n "$identity" ]] && ! security find-identity -v -p codesigning | grep -Fq "$identity"; then
   refuse "the login keychain has no valid signing identity '$identity'"
 fi
-[[ -f "$profile" ]] || refuse "no provisioning profile at $profile (docs/chromium/m9.md 4)"
+[[ -f "$profile" ]] || refuse "no provisioning profile at $profile"
 
 team=
 bundle_id=

@@ -8,7 +8,9 @@
 #include <string_view>
 #include <vector>
 
-// The Chrome Bookmarks parser (docs/plan/07-data.md and R8): a profile's Bookmarks JSON to one "Imported from
+#include "clu/browser/importer/clu_import_rules.h"
+
+// The Chrome Bookmarks parser: a profile's Bookmarks JSON to one "Imported from
 // Chrome" folder with "Bookmarks bar", "Other bookmarks" and "Mobile bookmarks" inside and the original tree below
 // them. Only http and https bookmarks are kept; the rest are skipped and counted. An empty title becomes the host.
 // Folders nested deeper than 8 levels (counting the top folder) are flattened into their depth-8 ancestor. At most
@@ -39,6 +41,12 @@ struct ImportNode {
   std::optional<std::string> title_override;
   // Folders only (sidebar files keep the source's collapsed state).
   bool collapsed = false;
+  // Folders only: one emoji. The source's other folder icons have no match in Rio.
+  std::optional<std::string> icon;
+  // Tabs only: the source's container (SidebarContainerPlan::id), 0 for none, and the Rio container it became, which
+  // the import service fills in before it plans the rows.
+  int source_container = 0;
+  std::string container_id;
 };
 
 struct BookmarksResult {
@@ -57,6 +65,8 @@ struct BookmarksResult {
   // Folders made from Chrome folders (the top folder and the three root folders not counted).
   int folders = 0;
   int skipped = 0;
+  // What was left out, for the summary's list.
+  std::vector<ImportSkippedItem> skipped_items;
 };
 
 inline constexpr char kBookmarksDamaged[] = "Chrome’s Bookmarks file is damaged.";

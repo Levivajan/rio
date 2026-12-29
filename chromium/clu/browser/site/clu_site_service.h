@@ -24,7 +24,7 @@ namespace base {
 class Clock;
 }  // namespace base
 
-// One profile's blocking exceptions and Site tweaks (docs/plan/08-extensions.md F7, F9 to F11). Pages, the blocker and
+// One profile's blocking exceptions and Site tweaks. Pages, the blocker and
 // the windows listen through Observer. Rows live in CluSiteStore on a blocking sequence; the service keeps them in
 // memory, so reads never wait. Changes before the rows are read are refused (the blocker waits for the read before any
 // page loads).
@@ -57,14 +57,14 @@ class CluSiteService {
   // Runs `callback` once the rows are read (at once when they are).
   void WhenLoaded(base::OnceClosure callback);
 
-  // ---- blocking (F7) ---------------------------------------------------------------------------------------------
+  // ---- blocking ---------------------------------------------------------------------------------------------
 
   bool IsBlockingEnabled(std::string_view site) const;
   const std::set<std::string>& exceptions() const { return exceptions_; }
   // Turns blocking on or off for `site` and stores it. False when nothing changed (or before the read, or a bad site).
   bool SetBlockingEnabled(const std::string& site, bool enabled);
 
-  // ---- Site tweaks (F9 to F11) -----------------------------------------------------------------------------------
+  // ---- Site tweaks -----------------------------------------------------------------------------------
 
   // The site's tweak, or null.
   const SiteTweak* Tweak(std::string_view site) const;
@@ -84,6 +84,9 @@ class CluSiteService {
                        std::string css,
                        std::string js,
                        const std::optional<TweakControls>& controls);
+  // Stores a whole tweak an import brought, its switch and zaps included. False when the site has one already (the user's
+  // stays), and for what SaveTweak refuses.
+  bool AddImportedTweak(SiteTweak tweak);
   // Turns the site's tweak on or off; on creates an empty tweak for a site without one. Returns whether it has JS (its
   // pages reload), or nullopt when nothing changed (off with no tweak, already so).
   std::optional<bool> SetTweakEnabled(const std::string& site, bool enabled);

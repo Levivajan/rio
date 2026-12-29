@@ -8,7 +8,7 @@ class NavigationThrottleRegistry;
 }  // namespace content
 
 // The hook chrome_content_browser_client_navigation_throttles.cc calls for every navigation (header only, no deps;
-// //clu/browser/site:site implements it). See docs/chromium/m7.md.
+// //clu/browser/site:site implements it).
 namespace clu {
 
 // For a page of a profile Clu serves: attaches the page helper (hiding CSS, Site tweaks, zap mode) to its WebContents,

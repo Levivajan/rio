@@ -1,4 +1,4 @@
-// Fetches the filter lists the product blocker is compiled from (docs/chromium/m7.md) into
+// Fetches the filter lists the product blocker is compiled from into
 // out/filter-lists, where `npm run build:webui` finds them. build.sh runs it before the WebUI build. A list younger
 // than a day is kept; a failed fetch keeps the last copy. Never run by tests: they use the fixture list.
 //   node scripts/chromium/fetch-filter-lists.mjs [--force]

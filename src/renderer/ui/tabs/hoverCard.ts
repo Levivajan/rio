@@ -1,7 +1,7 @@
 import { LOOK } from '../../../shared/look/tokens'
 import { clu } from '../../common/clu'
-// Row hover card timing (02-tabs.md F15 and Timings): the card shows after 1.5 s with the pointer on a row
-// (M11), hung from the pointer, which the anchor carries as a zero-size rect. Moving on to the next row hides it
+// Row hover card timing: the card shows after 1.5 s with the pointer on a row,
+// hung from the pointer, which the anchor carries as a zero-size rect. Moving on to the next row hides it
 // and the next card waits the full delay again. Pointer leave, a press,
 // a right-click, scrolling and drag start hide it; main places and draws it (tabs.hover, surface tab-hover).
 // Gmail's card is usable: the pointer leaving its tile or row closes it only after

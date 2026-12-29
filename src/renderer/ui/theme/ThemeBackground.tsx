@@ -1,10 +1,11 @@
-// Frame background slot (PLAN decision 20): the active space's theme (flat fill or gradient, grain),
-// opaque (M11). A space switch cross-fades it over 120 ms (none with reduced motion); during
+// Frame background slot: the active space's theme (flat fill or gradient, grain),
+// opaque. A space switch cross-fades it over 120 ms (none with reduced motion); during
 // a sidebar swipe it follows the frame's swipe blend (swipeBlend.ts) toward the target, or windows[id].swipe without one. Edits to the shown space's theme (the
 // picker's live preview) apply at once. The main color (first stop) is published as --tint (the empty page, tooltips);
 // the color the sidebar sits on picks the frame's chrome set (useTintChrome: a pastel is light chrome in dark
 // mode, a dark color dark chrome in light mode) and, with light chrome, a near-black in its hue as --ink.
 import { useEffect, useLayoutEffect, useRef, type CSSProperties } from 'react'
+import { clu } from '../../common/clu'
 import { stateMirror } from '../../common/store'
 import { useCluState, useWindowId } from '../../common/useCluState'
 import { useReducedMotion } from '../../common/useReducedMotion'
@@ -15,6 +16,7 @@ import type { CluState } from '../../../shared/state'
 import { CARD_GRAIN, grainAlpha, grainTileUrl } from './grain'
 import { CROSS_FADE_MS, frameLayer, mainTint, sameLayer, sidebarTint, strongAccent, type LayerInput, type LayerSpace } from './layer'
 import { getSwipeBlend, subscribeSwipeBlend, useSwipeTarget, type SwipeBlend } from './swipeBlend'
+import { inkFollower } from './swipeInk'
 import './theme.css'
 
 const FADED = ['--clu-theme-c0', '--clu-theme-c1', '--clu-theme-c2', 'opacity']
@@ -36,6 +38,42 @@ export function layerSwipe(s: CluState, windowId: string, blend: SwipeBlend | nu
   return w?.swipe ? { target: spaceOf(s, w.swipe.targetSpaceId), fraction: w.swipe.fraction } : null
 }
 
+/**
+ * What one space wears on its own: the chrome set its tint picks and the per-space tokens
+ * ThemeBackground puts on the root for the active space (--tint, --ink, the accents). A pane of the sidebar strip wears
+ * its own space's, so a dark space's light text is light as it swipes in. Null in a private window (its frame keeps one
+ * dark set) and for an unknown space.
+ */
+export interface SpaceChrome {
+  chrome: ResolvedMode
+  vars: Record<string, string>
+}
+
+export function spaceChromeOf(s: CluState, spaceId: string | null | undefined, windowId: string): SpaceChrome | null {
+  const w = s.windows[windowId]
+  const space = spaceId ? s.spaces[spaceId] : undefined
+  const look = spaceOf(s, spaceId)
+  if (!w || w.private || !space || !look) return null
+  const resolved = s.app.appearance.resolved
+  const layer = frameLayer({ active: look, swipe: null, resolved, reduceTransparency: s.app.appearance.reduceTransparency, focused: w.focused })
+  const rgb = hexToRgb(sidebarTint(layer.stops, look.theme?.colors.length ?? 0))
+  const chrome = rgb ? chromeForTint(rgb, resolved) : resolved
+  const vars: Record<string, string> = {}
+  const tint = mainTint(layer)
+  if (hexToRgb(tint)) vars['--tint'] = tint
+  if (rgb && chrome === 'light') vars['--ink'] = inkForTint(rgb)
+  if (space.accent) {
+    vars['--accent'] = space.accent
+    const strong = strongAccent(space.accent, resolved === 'light')
+    if (strong) vars['--accent-strong'] = strong
+    const a = hexToRgb(space.accent)
+    if (a && rgb) vars['--accent-glyph'] = rgbToHex(glyphOnTint(a, rgb))
+  }
+  return { chrome, vars }
+}
+
+export const sameSpaceChrome = (a: SpaceChrome | null, b: SpaceChrome | null): boolean => JSON.stringify(a) === JSON.stringify(b)
+
 /** The chrome set the frame wears for the active space's tint; the frame's App applies it as data-theme. */
 export function useTintChrome(): ResolvedMode {
   const windowId = useWindowId() ?? ''
@@ -47,6 +85,17 @@ export function useTintChrome(): ResolvedMode {
     const rgb = hexToRgb(sidebarTint(layer.stops, active?.theme?.colors.length ?? 0))
     return rgb ? chromeForTint(rgb, resolved) : resolved
   })
+}
+
+/**
+ * Tells the browser the frame's chrome set, so the two-pane split's native pill (Chromium's resize area) takes
+ * the color split.css gives the frame's pill between 3 and 4 panes. Sent when it changes; `enabled` is false in the
+ * Mini window, which never splits.
+ */
+export function usePublishChrome(chrome: ResolvedMode, enabled: boolean): void {
+  useEffect(() => {
+    if (enabled) void clu().shell.setChrome({ mode: chrome })
+  }, [chrome, enabled])
 }
 
 function layerOf(s: CluState, windowId: string, blend: SwipeBlend | null) {
@@ -119,7 +168,8 @@ export function ThemeBackground() {
   // The window always carries grain (at least sd 0.83); the empty page card draws the same tile as
   // overlay, which moves a bright card less, so at CARD_GRAIN times the window's alpha it carries about a third of
   // the window's spread (shell.css).
-  const tile = grainTileUrl()
+  const noise = useCluState((s) => s.spaces[s.windows[windowId]?.activeSpaceId ?? '']?.theme?.noise ?? 0)
+  const tile = grainTileUrl(noise)
   const grainOpacity = grainAlpha(layer.grain)
   const cardOpacity = Math.round(grainOpacity * CARD_GRAIN * 1000) / 1000
   useEffect(() => {
@@ -132,6 +182,17 @@ export function ThemeBackground() {
   // follow the fingers with no React render per frame. A render (a new target, the switch) draws the same values.
   const bgRef = useRef<HTMLDivElement>(null)
   const grainRef = useRef<HTMLDivElement>(null)
+  // The frame's still parts blend their text and fills with the same fraction.
+  useLayoutEffect(() => {
+    const frame = bgRef.current?.closest<HTMLElement>('.clu-frame')
+    if (!frame) return
+    const follow = inkFollower(frame)
+    const stop = subscribeSwipeBlend(() => follow(getSwipeBlend()))
+    return () => {
+      stop()
+      follow(null)
+    }
+  }, [])
   useLayoutEffect(
     () =>
       subscribeSwipeBlend(() => {

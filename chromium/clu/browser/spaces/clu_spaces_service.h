@@ -24,7 +24,7 @@
 
 class Profile;
 
-// Clu's spaces and profiles across the browser (docs/chromium/m4.md). It keeps the CluSpaceList in Local State, makes
+// Clu's spaces and profiles across the browser. It keeps the CluSpaceList in Local State, makes
 // each Clu profile a real Chromium profile (ProfileManager, ProfileAttributesStorage, DeleteProfileHelper), and tells
 // each profile's CluModelService which spaces are its own. Profiles load lazily: only when a window shows one of
 // their spaces, or when an action needs their rows.
@@ -68,6 +68,19 @@ class CluSpacesService : public CluModelService::Observer {
   Profile* LoadedProfile(std::string_view profile_id);
   // Loads the profile (at once when it is loaded); null when it cannot be (unknown id, directory gone).
   void LoadProfile(std::string_view profile_id, ProfileCallback callback);
+  // LoadProfile for a new window of the profile: null also when Chromium opens no window for it now (a profile locked
+  // by forced sign-in, or shutdown), so the caller takes its missing-profile path instead of Browser::Create's CHECK.
+  // A locked profile opens Chromium's Profile Picker (ShowLockedProfilePicker) and is not loaded.
+  void LoadProfileForWindow(std::string_view profile_id,
+                            ProfileCallback callback);
+  // Whether Chromium opens a browser window for `profile` now (Chromium 160 CHECKs it in Browser::Create).
+  static bool CanOpenWindow(Profile& profile);
+  // Whether forced sign-in locks the profile, loaded or not: Chromium opens no window for it until the user signs in
+  // from its Profile Picker. False for an unknown id.
+  bool IsProfileLocked(std::string_view profile_id);
+  // Chromium's Profile Picker for a locked profile, as Chromium opens it (app_controller_mac.mm), so a window or page
+  // Rio refuses a locked profile is never refused silently.
+  static void ShowLockedProfilePicker();
   // The loaded model of a profile, once its rows are read; else null.
   CluModelService* LoadedModel(std::string_view profile_id);
 
@@ -100,12 +113,28 @@ class CluSpacesService : public CluModelService::Observer {
       const std::optional<std::string>& name,
       const std::optional<SpaceIconInput>& icon,
       const std::optional<std::string>& color);
+  // The beta.spacePrivacy switch changed: the models get the spaces again, with or without their own archive times.
+  void OnSpacePrivacySwitchChanged();
+  // spaces.setPrivacy (beta.spacePrivacy): stored with the space, pushed to every window.
+  base::expected<void, SpacesError> SetSpacePrivacy(
+      std::string_view space_id,
+      const SpacePrivacyPatch& patch);
   base::expected<void, SpacesError> ReorderSpace(std::string_view space_id,
                                                  int to_index);
   // The space leaves the list; its rows must have left its model already (CluModelService::DeleteSpaceRows()).
   // Returns the space windows that showed it switch to.
   base::expected<std::string, SpacesError> DeleteSpace(
       std::string_view space_id);
+  // DeleteSpace() with a way back: every profile's Cmd+Shift+T knows of it, since the window that showed the space may
+  // be on another profile now.
+  base::expected<std::string, SpacesError> DeleteSpaceWithUndo(
+      std::string_view space_id);
+  // Brings a deleted space back, after a restart too: name, icon, color, privacy and place, then its folders and the tabs still
+  // in the archive (CluModelService::RestoreSpaceRows()). `done(false)` when it cannot be.
+  void RestoreSpace(const std::string& space_id,
+                    base::OnceCallback<void(bool)> done);
+  // Rio is about to lose the front or to be replaced by an update: what waits for a timer goes to disk now.
+  void FlushToDisk();
   // The space's rows must have left the old profile's model already (CluModelService::TakeSpaceRows()); the new
   // profile must be loaded so its model can take them right after.
   base::expected<void, SpacesError> SetSpaceProfile(std::string_view space_id,
@@ -124,6 +153,10 @@ class CluSpacesService : public CluModelService::Observer {
   void OnModelChanged() override {}
   void OnModelShuttingDown(CluModelService* model) override;
 
+  // Writes the registry (and Chromium's own profile list beside it) to disk now, not after Local State's commit
+  // interval. What an import made calls it once at its end.
+  void FlushRegistry();
+
   // Tests: forget everything read so far, so the next use reads Local State again.
   void ResetForTesting();
   // Tests: a registry profile in `dir` with no Chromium profile behind it (the 20-profile cap).
@@ -140,10 +173,18 @@ class CluSpacesService : public CluModelService::Observer {
   // finished, lose their spaces now and go once startup settles.
   void RemoveLeftoverProfiles();
   void Save();
+  // Save() for a change the tab rows depend on: on disk at once.
+  void SaveNow();
+  // A known profile's clu.db names spaces the registry lacks: those with rows come back as spaces with their pinned
+  // tabs and folders, and one the user deleted is archived (its delete had not reached clu.db).
+  void ReconcileSpaces(const std::string& profile_id, CluModelService& model);
   // DeleteProfile() once the profile's windows closed.
   void FinishDeleteProfile(const std::string& profile_id);
   // Spaces changed: every loaded model gets its own, windows republish.
   void PushSpaces();
+  // A move to another profile that a crash cut short: the registry has the space there, and its rows are still in the
+  // old profile's clu.db. They go to the new one as soon as both models are here.
+  void FinishMoves();
   void NotifyChanged();
   void OnProfileCreated(std::string profile_id,
                         CreateProfileCallback callback,

@@ -29,7 +29,7 @@
 #include "testing/gtest/include/gtest/gtest.h"
 #include "ui/base/resource/resource_bundle.h"
 
-// The CluAppIcon* checks of docs/chromium/icons.md: picking an icon through settings.set shows it in the Dock at once
+// The CluAppIcon* checks: picking an icon through settings.set shows it in the Dock at once
 // (NSApp.applicationIconImage) and saves it for the Dock tile plug-in, junk is refused, Flat warm puts the bundle's icon
 // back, and the pick is shown again by the next launch (the PRE_ pairs; one keeps a stored Sunset). Each test keeps
 // the plug-in key in a defaults domain of its own (a PRE_ pair shares one), never an installed Rio's, and removes it

@@ -1,5 +1,5 @@
-// The app settings AI tab's keys (docs/chromium/parity-settings.md section 1, owned and registered by the settings
-// window; docs/chromium/parity-command.md). The features only read them. Every switch is on unless it is stored
+// The app settings AI tab's keys (owned and registered by the settings
+// window). The features only read them. Every switch is on unless it is stored
 // as false, which is what the registry's boolean validator and its true default resolve junk to.
 import type { Json } from './types'
 

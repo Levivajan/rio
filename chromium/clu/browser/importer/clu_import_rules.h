@@ -7,10 +7,11 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "base/values.h"
 
-// Rules every importer shares (docs/plan/07-data.md). Pure.
+// Rules every importer shares. Pure.
 namespace clu {
 
 // Caps: 10,000 bookmarks or sidebar nodes per run, 50,000 history URLs, a 64 MB Bookmarks file, a 50 MB sidebar
@@ -34,6 +35,34 @@ std::optional<std::string> ImportUrl(std::string_view raw);
 // without splitting a surrogate pair; "" when nothing is left or `raw` is not a string.
 std::string ImportTitle(const base::Value* raw);
 std::string ImportTitle(std::string_view raw);
+// An item an import left out, for the summary's list: its title (else its address) and why. Never a password or a value.
+enum class ImportSkipReason {
+  // Not a web page.
+  kAddress,
+  // Past a cap.
+  kLimit,
+  // A kind of item Rio has no place for.
+  kKind,
+  // A file or a row that couldn't be read.
+  kUnreadable,
+};
+struct ImportSkippedItem {
+  std::string title;
+  ImportSkipReason reason = ImportSkipReason::kAddress;
+
+  bool operator==(const ImportSkippedItem&) const = default;
+};
+// The list stops here; the counts go on.
+inline constexpr size_t kMaxSkippedItems = 200;
+// The contract's name: "address", "limit", "kind" or "unreadable".
+std::string_view ImportSkipReasonName(ImportSkipReason reason);
+// `title` cleaned; when nothing is left, `fallback` cut to a row's worth. Nothing is added past the cap or with neither.
+void AddSkippedItem(std::vector<ImportSkippedItem>& items,
+                    std::string_view title,
+                    std::string_view fallback,
+                    ImportSkipReason reason);
+void AppendSkippedItems(std::vector<ImportSkippedItem>& items, std::vector<ImportSkippedItem> more);
+
 // "Imported" or "Imported <digits>": the profile names a broken earlier sidebar import gave.
 bool IsBrokenImportName(std::string_view name);
 // The URL's host, or the URL itself when it has none.

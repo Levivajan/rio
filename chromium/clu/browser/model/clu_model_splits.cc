@@ -1,9 +1,8 @@
 // Copyright 2026 The Rio Authors. All rights reserved.
 
-// CluModelService's splits (docs/plan/05-multitask.md "Split view",
-// docs/chromium/m6.md): which tab rows form a split, in which order and
-// direction, and the first pane's share. Membership changes write with the tree
-// in Write(); a resize writes 500 ms after the last change. Windows show a
+// CluModelService's splits: which tab rows form a split, in which order and direction, and the first pane's share.
+// Membership changes write with the tree in Write(); a resize writes 500 ms after the last change. Windows show a
+// split through Chromium's own two-pane split tabs.
 // split through Chromium's own two-pane split tabs.
 
 #include <algorithm>
@@ -79,7 +78,7 @@ base::expected<std::string, std::string> CluModelService::CreateSplit(
       DissolveSplit(old->id);
     }
   }
-  // The second pane joins the first's list right after it (F8 move rules: a
+  // The second pane joins the first's list right after it (the move rules: a
   // Today row dropped among pinned rows becomes pinned, as a sidebar drag would
   // make it).
   const TabNode* anchor = tree_.Get(tab_ids[0]);
@@ -87,11 +86,14 @@ base::expected<std::string, std::string> CluModelService::CreateSplit(
   target.section = anchor->section;
   target.space_id = anchor->space_id;
   target.parent_id = anchor->parent_id;
+  // A split stands in the tab group of its first pane, or in none.
+  target.group_id = anchor->group_id;
   const std::string list = ContainerKeyOf(*anchor);
   for (size_t i = 1; i < tab_ids.size(); ++i) {
     const TabNode* node = tree_.Get(tab_ids[i]);
     const bool same_list = ContainerKeyOf(*node) == list;
-    if (same_list && node->position == anchor->position + static_cast<int>(i)) {
+    if (same_list && node->group_id == anchor->group_id &&
+        node->position == anchor->position + static_cast<int>(i)) {
       continue;
     }
     // `index` counts the list without the moved row.
@@ -124,6 +126,46 @@ base::expected<std::string, std::string> CluModelService::CreateSplit(
   TouchSplit(id);
   Commit();
   return base::ok(id);
+}
+
+void CluModelService::RemakeSplit(
+    const SplitRow* saved,
+    const std::vector<std::pair<std::string, std::string>>& rows) {
+  std::vector<std::string> panes;
+  std::string focused;
+  if (saved) {
+    for (const std::string& id : saved->tab_ids) {
+      const auto row = std::ranges::find(
+          rows, id, &std::pair<std::string, std::string>::first);
+      if (row != rows.end()) {
+        panes.push_back(row->second);
+        if (id == saved->focused_tab_id) {
+          focused = row->second;
+        }
+      }
+    }
+  } else {
+    // Closed by a Rio that did not remember more than that they were together.
+    for (const auto& [old_id, id] : rows) {
+      if (panes.size() < kMaxSplitPanes) {
+        panes.push_back(id);
+      }
+    }
+  }
+  if (panes.size() < 2) {
+    return;
+  }
+  const base::expected<std::string, std::string> split = CreateSplit(
+      panes, saved ? saved->dir : SplitDir::kRow, focused);
+  // The shares are those of the panes it had: with one missing they are even.
+  if (!split.has_value() || !saved || panes.size() != saved->tab_ids.size()) {
+    return;
+  }
+  if (panes.size() == 2) {
+    SetSplitRatio(split.value(), saved->ratio);
+  } else if (!saved->sizes.empty()) {
+    SetSplitSizes(split.value(), saved->sizes);
+  }
 }
 
 bool CluModelService::ArrangeSplit(std::string_view split_id,
@@ -274,16 +316,9 @@ void CluModelService::ArchiveDetachedPage(const PageCapture& page,
   closed_.PushRows({snap.archive_id}, reason);
   std::vector<ArchiveSnapshot> batch;
   batch.push_back(std::move(snap));
-  store_.AsyncCall(&CluStore::AddArchive)
-      .WithArgs(std::move(batch), reason, NowMs())
-      .Then(base::BindOnce(
-          [](base::WeakPtr<CluModelService> self,
-             std::vector<std::string> written) {
-            if (self && !written.empty()) {
-              self->BumpArchive();
-            }
-          },
-          weak_ptr_factory_.GetWeakPtr()));
+  // With the tree's writes, so a failed one is tried again.
+  pending_archive_.emplace_back(std::move(batch), reason, NowMs());
+  Commit();
 }
 
 void CluModelService::TouchSplit(const std::string& split_id) {

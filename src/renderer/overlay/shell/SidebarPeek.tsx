@@ -1,4 +1,4 @@
-// Hover peek surface (docs/plan/01-shell.md F4, PLAN 3.16 and decision 51): the scaffold Sidebar in
+// Hover peek surface: the scaffold Sidebar in
 // mode "peek" (no action row, no drag) over the theme background, in a passive overlay view at the window's left
 // edge. Leaving starts the 165 ms grace, then it slides out and asks main to close it; surfaces opened from it (row
 // menu, hover card) hold it open until they close. While hovered it sends shell.pointerAlive every second. Pinned (the
@@ -34,9 +34,10 @@ const keepsEscape = (t: EventTarget | null) =>
 // Every path that hides or releases the peek from here prints one "clu-peek" line: Chromium writes a WebUI's console
 // to its log, so a run with --enable-logging=stderr --v=1 shows which one fired next to the browser's VLOG lines.
 const trace = (what: string) => console.info(`clu-peek overlay: ${what}`)
-const close = (reason: string) => {
+// The close names this peek, so a late one never closes a newer peek; only Escape closes it under the pointer.
+const close = (reason: string, instanceId: string, escape = false) => {
   trace(`asks to close (${reason})`)
-  void clu().shell.setSidebarPeek({ open: false })
+  return clu().shell.setSidebarPeek({ open: false, instanceId, escape })
 }
 
 const LIGHTS = LOOK.window.trafficLights
@@ -89,6 +90,8 @@ export function SidebarPeek({ instance, windowId }: SurfaceProps) {
   const width = useCluState((s) => s.windows[windowId]?.shell.layout.sidebarRect.width ?? SIDEBAR_WIDTH)
   const surfaces = useCluState((s) => s.windows[windowId]?.overlay.surfaces ?? NONE)
   const focused = useCluState((s) => s.windows[windowId]?.focused ?? true)
+  // In full screen the window's own buttons show only on the bar macOS slides down at the screen's top.
+  const fullscreen = useCluState((s) => s.windows[windowId]?.fullscreen ?? false)
   const libraryOpen = useCluState((s) => s.archivePanel[windowId] === true)
   const popupHeld = useLibraryPeekHeld()
   // A row's rename field (Tabs ▸ New Folder… asked here) takes typing, so it holds the peek as the Library does.
@@ -111,6 +114,8 @@ export function SidebarPeek({ instance, windowId }: SurfaceProps) {
   const pinned = typeof props === 'object' && props !== null && !Array.isArray(props) && props.pinned === true
   const pinnedRef = useRef(pinned)
   pinnedRef.current = pinned
+  const instanceIdRef = useRef(instance.instanceId)
+  instanceIdRef.current = instance.instanceId
   // The panel mounts at its slide-in start and moves on the second animation frame. The passive overlay's widget
   // shows after the state that mounts the peek, and a hidden page draws no frames, so the slide starts on the first
   // frame the widget draws and the one before it has the start position on screen.
@@ -130,7 +135,20 @@ export function SidebarPeek({ instance, windowId }: SurfaceProps) {
   slideAway.current = () => {
     if (pinnedRef.current || slideOut.current) return
     setLeaving(true)
-    slideOut.current = setTimeout(() => close('slide-out done'), reducedRef.current ? 0 : PEEK_SLIDE_OUT_DONE_MS)
+    const timer = setTimeout(() => {
+      void close('slide-out done', instanceIdRef.current).then(
+        (reply) => {
+          // Main keeps the peek while it sees the pointer on the panel and is not leaving, and publishes no change:
+          // the panel slides back in, and a later props.leaving or grace can slide it out again.
+          if (!reply.ok || reply.value?.kept !== true || slideOut.current !== timer) return
+          trace('main kept it: slides back in')
+          slideOut.current = null
+          setLeaving(false)
+        },
+        () => undefined
+      )
+    }, reducedRef.current ? 0 : PEEK_SLIDE_OUT_DONE_MS)
+    slideOut.current = timer
   }
   const leavingProp = typeof props === 'object' && props !== null && !Array.isArray(props) && props.leaving === true
   const leavingPropSeen = useRef(false)
@@ -160,7 +178,7 @@ export function SidebarPeek({ instance, windowId }: SurfaceProps) {
     }, PEEK_ALIVE_MS)
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape' || pinnedRef.current || e.defaultPrevented) return
-      if (!heldRef.current) close('Escape')
+      if (!heldRef.current) void close('Escape', instanceIdRef.current, true)
       // Held by its Library, Escape closes the Library so a held peek always has a way out; the peek then retracts
       // once the pointer is off it. A pop-up row's menu or Rename keeps Escape for itself.
       else if (libraryOnlyRef.current && !keepsEscape(e.target)) {
@@ -169,7 +187,7 @@ export function SidebarPeek({ instance, windowId }: SurfaceProps) {
       }
     }
     window.addEventListener('keydown', onKey)
-    // The peek has no tab drag (decision 25); a start here would be a bug, so it is counted where tests can see it.
+    // The peek has no tab drag; a start here would be a bug, so it is counted where tests can see it.
     const offDrag = dragBus.on('start', () => setDrags((n) => n + 1))
     return () => {
       h.dispose()
@@ -241,7 +259,7 @@ export function SidebarPeek({ instance, windowId }: SurfaceProps) {
         hover.current?.leave()
       }}
       onContextMenuCapture={(e) => {
-        // The row menu opens from the peek, so the peek stays open under it (PLAN 3.3 openedFrom).
+        // The row menu opens from the peek, so the peek stays open under it (openedFrom).
         const row = e.target instanceof Element ? e.target.closest('[data-tab-id]') : null
         const tabId = row instanceof HTMLElement ? row.dataset.tabId : undefined
         if (!row || !tabId) return
@@ -249,12 +267,15 @@ export function SidebarPeek({ instance, windowId }: SurfaceProps) {
         e.stopPropagation()
         const r = row.getBoundingClientRect()
         const anchor = { x: Math.round(r.left), y: Math.round(r.top), width: Math.round(r.width), height: Math.round(r.height) }
+        // The native menu's closing sends a leave wherever the pointer is: main decides whether it left.
+        trace('row menu opens, main decides the leave')
+        hover.current?.menuOpened()
         void clu().tabs.openMenu({ menu: 'row', nodeId: tabId, anchor, openedFrom: instance.instanceId, light: menuLight() })
       }}
     >
       <ThemeBackground />
       <Sidebar mode="peek" />
-      <WindowLights focused={focused} />
+      {fullscreen ? null : <WindowLights focused={focused} />}
     </div>
   )
 }

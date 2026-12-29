@@ -1,4 +1,4 @@
-// Left-edge hot zone (docs/plan/01-shell.md F4 and F11): while the sidebar is hidden (or in focus mode)
+// Left-edge hot zone: while the sidebar is hidden (or in focus mode)
 // the layout leaves a strip at the window's left edge that page views do not cover. The pointer reaching the zone (x 0
 // to 5, x 7 does not), or moving left fast enough to cross it between two
 // samples, opens the hover peek after PEEK_DWELL_MS; any sample that does not reach it cancels. A held button never

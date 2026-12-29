@@ -13,24 +13,36 @@
 #include "base/path_service.h"
 #include "base/strings/strcat.h"
 #include "base/synchronization/lock.h"
+#include "base/strings/utf_string_conversions.h"
 #include "base/test/run_until.h"
 #include "base/test/test_future.h"
+#include "base/test/values_test_util.h"
 #include "base/thread_annotations.h"
 #include "base/threading/thread_restrictions.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/common/pref_names.h"
 #include "chrome/test/base/in_process_browser_test.h"
 #include "chrome/test/base/ui_test_utils.h"
+#include "clu/browser/settings/clu_app_settings.h"
+#include "clu/browser/settings/clu_settings_registry.h"
 #include "clu/browser/site/clu_blocker.h"
+#include "clu/browser/site/clu_filter_lists.h"
 #include "clu/browser/site/clu_site_extension.h"
 #include "clu/browser/site/clu_site_profile.h"
 #include "clu/browser/site/clu_site_service.h"
 #include "clu/browser/ui/views/frame/clu_shell.h"
+#include "clu/browser/ui/webui/clu_mini_windows.h"
 #include "clu/browser/ui/webui/clu_site_handlers.h"
+#include "clu/browser/ui/webui/clu_window_site.h"
 #include "clu/browser/ui/webui/clu_window_state.h"
+#include "components/prefs/pref_service.h"
 #include "components/tabs/public/tab_interface.h"
+#include "content/public/browser/navigation_controller.h"
+#include "content/public/browser/reload_type.h"
 #include "content/public/browser/web_contents.h"
+#include "content/public/common/isolated_world_ids.h"
 #include "content/public/test/browser_test.h"
 #include "content/public/test/browser_test_utils.h"
 #include "content/public/test/test_navigation_observer.h"
@@ -39,10 +51,11 @@
 #include "net/dns/mock_host_resolver.h"
 #include "net/test/embedded_test_server/embedded_test_server.h"
 #include "net/test/embedded_test_server/http_request.h"
+#include "ui/gfx/geometry/rect.h"
 #include "url/gurl.h"
 
-// The CluBlocker* checks of the M7 "Done when" row (docs/chromium/PLAN.md section 6) and docs/PLAN.md 12.14's first
-// box on Chromium: the fixture lists compiled to declarativeNetRequest rules on Clu's component extension, per-tab
+// The blocker on Chromium: the fixture lists compiled to declarativeNetRequest rules on Clu's component extension,
+// per-tab
 // counts from Chromium's action tracker, hiding CSS per page, the per-site switch, and the first page after launch.
 // The fixture server records every request it gets, so "blocked" means "never reached the server".
 namespace clu {
@@ -198,6 +211,85 @@ class CluBlockerBrowserTest : public InProcessBrowserTest {
   std::unique_ptr<CluBlockingHandler> handler_;
 };
 
+// A page's pop-up without a gesture is held back and reaches its row; opening it, and Always Allow for the site, let it
+// through. The menu's Always Allow is off once the site is allowed.
+IN_PROC_BROWSER_TEST_F(CluBlockerBrowserTest,
+                       CluBlockedPopupsReachTheRowAndOpenOrAreAllowed) {
+  const std::string row = Open("/tabs/a.html");
+  content::WebContents* page = Contents(row);
+  ASSERT_TRUE(page);
+  const GURL target = embedded_test_server()->GetURL("/tabs/b.html");
+  auto pop = [&] {
+    // EvalJs would count as a gesture.
+    page->GetPrimaryMainFrame()->ExecuteJavaScriptForTests(
+        base::ASCIIToUTF16(content::JsReplace("window.open($1)", target)),
+        base::NullCallback(), content::ISOLATED_WORLD_ID_GLOBAL);
+  };
+  auto blocked = [&] {
+    const base::Value list = TabField(row, "blockedPopups");
+    return list.is_list() ? list.GetList().size() : 0u;
+  };
+  EXPECT_EQ(blocked(), 0u);
+  pop();
+  ASSERT_TRUE(base::test::RunUntil([&] { return blocked() == 1u; }));
+  const base::Value list = TabField(row, "blockedPopups");
+  EXPECT_EQ(*list.GetList()[0].GetDict().FindString("url"), target.spec());
+
+  EXPECT_FALSE(window().site().ShowBlockedPopups(row, 9999));
+  const int tabs = browser()->tab_strip_model()->count();
+  EXPECT_TRUE(window().site().ShowBlockedPopups(
+      row, list.GetList()[0].GetDict().FindInt("id")));
+  EXPECT_TRUE(base::test::RunUntil([&] {
+    return blocked() == 0u && browser()->tab_strip_model()->count() > tabs;
+  }));
+
+  ASSERT_TRUE(window().ActivateRow(row));
+  EXPECT_EQ(window().site().DispatchCommand("popups.alwaysAllow", false), true);
+  EXPECT_TRUE(window().site().AllowPopups(row).has_value());
+  EXPECT_EQ(window().site().DispatchCommand("popups.alwaysAllow", false),
+            false);
+  const int allowed = browser()->tab_strip_model()->count();
+  pop();
+  EXPECT_TRUE(base::test::RunUntil([&] {
+    return browser()->tab_strip_model()->count() > allowed;
+  }));
+  EXPECT_EQ(blocked(), 0u);
+}
+
+// A Mini window's page is no tab row: the pop-ups it did not get ride on windows[id].miniPage.
+IN_PROC_BROWSER_TEST_F(CluBlockerBrowserTest,
+                       CluBlockedPopupsReachAMiniWindowsPage) {
+  mini_windows::SetShowInactiveForTesting(true);
+  content::WebContents* page = mini_windows::Open(
+      browser()->GetProfile(), embedded_test_server()->GetURL("/tabs/a.html"),
+      /*command_bar=*/false);
+  mini_windows::SetShowInactiveForTesting(false);
+  ASSERT_TRUE(page);
+  ASSERT_TRUE(content::WaitForLoadStop(page));
+  ASSERT_EQ(mini_windows::All().size(), 1u);
+  CluWindowState& mini = *mini_windows::All()[0];
+  const GURL target = embedded_test_server()->GetURL("/tabs/b.html");
+  page->GetPrimaryMainFrame()->ExecuteJavaScriptForTests(
+      base::ASCIIToUTF16(content::JsReplace("window.open($1)", target)),
+      base::NullCallback(), content::ISOLATED_WORLD_ID_GLOBAL);
+  auto blocked = [&] {
+    const base::DictValue state = mini.CurrentState();
+    size_t count = 0;
+    for (const auto [id, value] : *state.FindDict("windows")) {
+      if (const base::DictValue* fields =
+              value.GetDict().FindDict("miniPage")) {
+        count += fields->FindList("blockedPopups")->size();
+      }
+    }
+    return count;
+  };
+  ASSERT_TRUE(base::test::RunUntil([&] { return blocked() == 1u; }));
+  EXPECT_TRUE(
+      mini.site().OpenBlockedPopups(mini.ActiveRowId(), gfx::Rect(9, 9, 9, 9)));
+  EXPECT_TRUE(mini.site().ShowBlockedPopups(mini.ActiveRowId(), std::nullopt));
+  EXPECT_TRUE(base::test::RunUntil([&] { return blocked() == 0u; }));
+}
+
 // 12.14: "Blocker blocks fixture trackers per tab with counts ... cosmetic hiding".
 IN_PROC_BROWSER_TEST_F(CluBlockerBrowserTest,
                        CluBlockerBlocksFixtureTrackersAndCountsThemPerTab) {
@@ -280,6 +372,204 @@ IN_PROC_BROWSER_TEST_F(CluBlockerBrowserTest,
   EXPECT_TRUE(site().IsBlockingEnabled("127.0.0.1"));
 }
 
+// Settings' switches. Off stops blocking everywhere at once and says so
+// in every tab; each list goes and comes back on its own; the cookie banners hide only while asked.
+IN_PROC_BROWSER_TEST_F(CluBlockerBrowserTest,
+                       CluBlockerTheGlobalSwitchesTurnItAndItsListsOff) {
+  CluAppSettings* settings = CluAppSettings::Get();
+  const std::string version = blocker().rules_version();
+  const std::string row = Open(kAds);
+  WaitForSubresources(Contents(row));
+  ASSERT_EQ(Seen(kBanner), 0);
+  EXPECT_TRUE(window().CanRunCommand("blocking.turnOff"));
+
+  auto reload = [&] {
+    ForgetRequests();
+    content::TestNavigationObserver observer(Contents(row));
+    Contents(row)->GetController().Reload(content::ReloadType::BYPASSING_CACHE,
+                                          false);
+    observer.Wait();
+    WaitForSubresources(Contents(row));
+  };
+  // The rules go in asynchronously, so the page reloads until it sees them.
+  auto sees = [&](int banner, int pixel) {
+    for (int i = 0; i < 100; ++i) {
+      reload();
+      if (Seen(kBanner) == banner &&
+          Seen(kPixel, "tracker.localhost") == pixel) {
+        return true;
+      }
+    }
+    return false;
+  };
+  settings->SetGlobal(kBlockingEnabledKey, base::Value(false));
+  EXPECT_TRUE(sees(1, 1));
+  EXPECT_EQ(TabField(row, "blockingEnabled"), base::Value(false));
+  EXPECT_EQ(Display(Contents(row), ".ad-slot"), "block");
+  EXPECT_FALSE(window().CanRunCommand("blocking.turnOff"));
+  EXPECT_FALSE(window().CanRunCommand("blocking.turnOn"));
+  // The lists stay installed for when it is on again.
+  EXPECT_EQ(blocker().rules_version(), version);
+  settings->SetGlobal(kBlockingEnabledKey, base::Value(true));
+  EXPECT_TRUE(sees(0, 0));
+  EXPECT_EQ(Display(Contents(row), ".ad-slot"), "none");
+
+  settings->SetGlobal(kBlockingAdsKey, base::Value(false));
+  EXPECT_TRUE(sees(1, 0));
+  EXPECT_NE(blocker().rules_version(), version);
+  EXPECT_EQ(Display(Contents(row), ".ad-slot"), "block");
+  settings->SetGlobal(kBlockingTrackersKey, base::Value(false));
+  EXPECT_TRUE(sees(1, 1));
+  settings->SetGlobal(kBlockingAdsKey, base::Value(true));
+  settings->SetGlobal(kBlockingTrackersKey, base::Value(true));
+  EXPECT_TRUE(sees(0, 0));
+  EXPECT_EQ(blocker().rules_version(), version);
+
+  const GURL url = Contents(row)->GetLastCommittedURL();
+  EXPECT_EQ(blocker().CosmeticCss(url).find("#onetrust-banner-sdk"),
+            std::string::npos);
+  settings->SetGlobal(kBlockingCookieBannersKey, base::Value(true));
+  EXPECT_NE(blocker().CosmeticCss(url).find("#onetrust-banner-sdk"),
+            std::string::npos);
+  settings->SetGlobal(kBlockingCookieBannersKey, base::Value(false));
+}
+
+// Settings ▸ Advanced ▸ Dark websites: the profile draws pages dark only while Rio looks dark, and a site kept light
+// refuses it in its page as soon as it joins the list.
+IN_PROC_BROWSER_TEST_F(CluBlockerBrowserTest,
+                       CluDarkWebsitesFollowRiosLookAndLeaveSitesLight) {
+  CluAppSettings* settings = CluAppSettings::Get();
+  PrefService* prefs = browser()->GetProfile()->GetPrefs();
+  settings->SetGlobal(kAppearanceModeKey, base::Value("dark"));
+  EXPECT_FALSE(prefs->GetBoolean(prefs::kWebKitForceDarkModeEnabled));
+  settings->SetGlobal(kDarkWebsitesKey, base::Value(true));
+  EXPECT_TRUE(prefs->GetBoolean(prefs::kWebKitForceDarkModeEnabled));
+  settings->SetGlobal(kAppearanceModeKey, base::Value("light"));
+  EXPECT_FALSE(prefs->GetBoolean(prefs::kWebKitForceDarkModeEnabled));
+  settings->SetGlobal(kAppearanceModeKey, base::Value("dark"));
+  EXPECT_TRUE(prefs->GetBoolean(prefs::kWebKitForceDarkModeEnabled));
+
+  const std::string row = Open("/tabs/a.html", "light.localhost");
+  auto scheme = [&] {
+    return content::EvalJs(
+               Contents(row),
+               "getComputedStyle(document.documentElement).colorScheme")
+        .ExtractString();
+  };
+  EXPECT_EQ(scheme().find("only"), std::string::npos);
+  const base::Value site = TabField(row, "site");
+  ASSERT_TRUE(site.is_string());
+  base::ListValue light;
+  light.Append(site.GetString());
+  settings->SetGlobal(kLightSitesKey, base::Value(std::move(light)));
+  EXPECT_TRUE(base::test::RunUntil([&] {
+    return content::WaitForLoadStop(Contents(row)) &&
+           scheme().find("only") != std::string::npos;
+  }));
+
+  settings->SetGlobal(kLightSitesKey, base::Value(base::ListValue()));
+  settings->SetGlobal(kDarkWebsitesKey, base::Value(false));
+  settings->SetGlobal(kAppearanceModeKey, base::Value("auto"));
+}
+
+// My filters: the user's own rules block and allow over the lists', hide on top of them, and go when the setting
+// does. Rules Chromium refuses cost nothing else.
+IN_PROC_BROWSER_TEST_F(CluBlockerBrowserTest, CluBlockerMyFiltersGoOverTheLists) {
+  CluAppSettings* settings = CluAppSettings::Get();
+  const std::string row = Open(kAds);
+  WaitForSubresources(Contents(row));
+  ASSERT_EQ(Seen(kBanner), 0);
+  auto sees = [&](int banner, int pixel) {
+    for (int i = 0; i < 100; ++i) {
+      ForgetRequests();
+      content::TestNavigationObserver observer(Contents(row));
+      Contents(row)->GetController().Reload(
+          content::ReloadType::BYPASSING_CACHE, false);
+      observer.Wait();
+      WaitForSubresources(Contents(row));
+      if (Seen(kBanner) == banner &&
+          Seen(kPixel, "tracker.localhost") == pixel) {
+        return true;
+      }
+    }
+    return false;
+  };
+  // The list blocks the banner, and this allows it; its selector is excepted too.
+  settings->SetGlobal(kBlockingMyFiltersKey, base::test::ParseJson(R"({
+      "text":"", "rules":[{"action":{"type":"allow"},"condition":{"urlFilter":"/ads/banner.js"}}],
+      "cosmetic":{"exceptions":{"localhost":[".ad-slot"],"127.0.0.1":[".ad-slot"]}}})"));
+  EXPECT_TRUE(sees(1, 0));
+  EXPECT_EQ(Display(Contents(row), ".ad-slot"), "block");
+
+  // With both lists off, only this blocks.
+  settings->SetGlobal(kBlockingAdsKey, base::Value(false));
+  settings->SetGlobal(kBlockingTrackersKey, base::Value(false));
+  settings->SetGlobal(kBlockingMyFiltersKey, base::test::ParseJson(R"({
+      "text":"", "rules":[{"action":{"type":"block"},"condition":{"requestDomains":["tracker.localhost"]}}],
+      "cosmetic":{"generic":[".ad-slot"]}})"));
+  EXPECT_TRUE(sees(1, 0));
+  EXPECT_EQ(Display(Contents(row), ".ad-slot"), "none");
+
+  // A rule Chromium refuses (no resource type is left) drops My filters' rules and nothing more.
+  settings->SetGlobal(kBlockingMyFiltersKey, base::test::ParseJson(R"({
+      "text":"", "rules":[{"action":{"type":"block"},"condition":{"urlFilter":"/ads/","resourceTypes":[]}}],
+      "cosmetic":{}})"));
+  EXPECT_TRUE(sees(1, 1));
+  settings->SetGlobal(kBlockingAdsKey, base::Value(true));
+  settings->SetGlobal(kBlockingTrackersKey, base::Value(true));
+  settings->SetGlobal(kBlockingMyFiltersKey, base::Value());
+  EXPECT_TRUE(sees(0, 0));
+  EXPECT_EQ(Display(Contents(row), ".ad-slot"), "none");
+}
+
+// A list added by its address is read, blocks and hides like the built-in ones, and goes when it is turned off. One
+// that is a page says so and costs the built-in lists nothing.
+IN_PROC_BROWSER_TEST_F(CluBlockerBrowserTest,
+                       CluBlockerAddedListsBlockUntilTheyAreTurnedOff) {
+  CluAppSettings* settings = CluAppSettings::Get();
+  const std::string url =
+      embedded_test_server()->GetURL("/blocker/filters.txt").spec();
+  auto set = [&](const std::string& address, bool on) {
+    settings->SetGlobal(
+        kBlockingListsKey,
+        base::Value(base::ListValue().Append(base::DictValue()
+                                                 .Set("url", address)
+                                                 .Set("name", "Fixture")
+                                                 .Set("on", on))));
+  };
+  // The page's hiding CSS tells when the rules' version is in: both come from the same compile.
+  auto version = [&] { return blocker().rules_version(); };
+  // Both built-in lists off, each compile in before the next: the version then is the one with no added list.
+  for (const char* key : {kBlockingAdsKey, kBlockingTrackersKey}) {
+    const std::string on = version();
+    settings->SetGlobal(key, base::Value(false));
+    ASSERT_TRUE(base::test::RunUntil([&] { return version() != on; }));
+  }
+  const std::string without = version();
+  set(url, true);
+  ASSERT_TRUE(base::test::RunUntil([&] { return version() != without; }));
+  ASSERT_EQ(CluFilterLists::Get()->List().size(), 1u);
+  EXPECT_EQ(CluFilterLists::Get()->List()[0].filters, 3);
+  EXPECT_FALSE(CluFilterLists::Get()->List()[0].failed);
+  ForgetRequests();
+  std::string row = Open(kAds);
+  WaitForSubresources(Contents(row));
+  EXPECT_EQ(Seen(kBanner), 0);
+  EXPECT_EQ(Display(Contents(row), ".ad-slot"), "none");
+
+  set(url, false);
+  ASSERT_TRUE(base::test::RunUntil([&] { return version() == without; }));
+  row = Open(kAds);
+  WaitForSubresources(Contents(row));
+  EXPECT_EQ(Seen(kBanner), 1);
+  EXPECT_EQ(Display(Contents(row), ".ad-slot"), "block");
+
+  set(embedded_test_server()->GetURL(kAds).spec(), true);
+  EXPECT_TRUE(base::test::RunUntil(
+      [&] { return CluFilterLists::Get()->List()[0].failed; }));
+  EXPECT_EQ(version(), without);
+}
+
 // A row that does not exist, or a page with no site, changes nothing.
 IN_PROC_BROWSER_TEST_F(CluBlockerBrowserTest,
                        CluBlockerTheSwitchNeedsARowWithASite) {
@@ -296,7 +586,7 @@ IN_PROC_BROWSER_TEST_F(CluBlockerBrowserTest,
   EXPECT_TRUE(site().exceptions().empty());
 }
 
-// The M7 "Done when": the first page after launch is already blocked. The page is on the command line, so it starts
+// The first page after launch is already blocked. The page is on the command line, so it starts
 // loading while the profile and its blocker are still coming up; the navigation throttle holds it until the rules
 // are in place.
 class CluBlockerLaunchBrowserTest : public CluBlockerBrowserTest {
@@ -327,7 +617,7 @@ IN_PROC_BROWSER_TEST_F(CluBlockerLaunchBrowserTest,
   EXPECT_EQ(Display(page, ".ad-slot"), "none");
 }
 
-// Private windows block with the profile's lists (docs/PLAN.md 3.15: blocking still applies there).
+// Private windows block with the profile's lists (blocking still applies there).
 IN_PROC_BROWSER_TEST_F(CluBlockerBrowserTest, CluBlockerBlocksInAPrivateWindow) {
   BrowserWindowInterface* incognito = CreateIncognitoBrowser();
   ASSERT_TRUE(ui_test_utils::NavigateToURL(

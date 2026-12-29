@@ -25,6 +25,7 @@
 #include "clu/grit/clu_overlay_resources.h"
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/navigation_handle.h"
+#include "content/public/browser/page.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/web_contents.h"
 #include "extensions/browser/extension_api_frame_id_map.h"
@@ -174,6 +175,41 @@ bool CluSitePage::TweaksEnabled() {
 }
 
 // static
+std::set<std::string> CluSitePage::LightSites() {
+  std::set<std::string> sites;
+  CluAppSettings* settings = CluAppSettings::Get();
+  if (!settings || !settings->GetBool(kDarkWebsitesKey)) {
+    return sites;
+  }
+  const base::Value list = settings->GetValue(kLightSitesKey);
+  for (const base::Value& site : list.GetList()) {
+    sites.insert(site.GetString());
+  }
+  return sites;
+}
+
+void CluSitePage::KeepLight(content::RenderFrameHost* frame) {
+  // `only` is CSS's own way to refuse a forced dark scheme.
+  static constexpr char kCss[] =
+      ":root { color-scheme: only light !important; }";
+  const emojom::HostID host = CluHost();
+  std::vector<emojom::CSSSourcePtr> sources;
+  sources.push_back(emojom::CSSSource::New(
+      kCss, extensions::ScriptExecutor::GenerateInjectionKey(host, GURL(),
+                                                             kCss)));
+  executor_.ExecuteScript(
+      host,
+      emojom::CodeInjection::NewCss(emojom::CSSInjection::New(
+          std::move(sources), emojom::CSSOrigin::kUser,
+          emojom::CSSInjection::Operation::kAdd)),
+      extensions::ScriptExecutor::SPECIFIED_FRAMES,
+      {extensions::ExtensionApiFrameIdMap::GetFrameId(frame)},
+      emojom::MatchOriginAsFallbackBehavior::kAlways,
+      emojom::RunLocation::kDocumentStart,
+      extensions::ScriptExecutor::DEFAULT_PROCESS, GURL(), base::DoNothing());
+}
+
+// static
 void CluSitePage::ReloadSite(content::BrowserContext* context,
                              std::string_view site) {
   for (CluSitePage* page : PagesOnSite(context, site)) {
@@ -206,6 +242,13 @@ CluSitePage::~CluSitePage() {
 }
 
 void CluSitePage::DidFinishNavigation(content::NavigationHandle* navigation) {
+  // A frame of a page that keeps its colors keeps its own too.
+  if (navigation->HasCommitted() && !navigation->IsInMainFrame() &&
+      !navigation->IsSameDocument() && site_ &&
+      navigation->GetRenderFrameHost()->GetPage().IsPrimary() &&
+      LightSites().contains(*site_)) {
+    KeepLight(navigation->GetRenderFrameHost());
+  }
   if (!navigation->IsInPrimaryMainFrame() || !navigation->HasCommitted() ||
       navigation->IsSameDocument()) {
     return;
@@ -244,6 +287,10 @@ void CluSitePage::DidFinishNavigation(content::NavigationHandle* navigation) {
   if (!site_) {
     return;
   }
+  // First, so the page's first frame has its colors.
+  if (!restored && LightSites().contains(*site_)) {
+    KeepLight(navigation->GetRenderFrameHost());
+  }
   content::BrowserContext* context = web_contents()->GetBrowserContext();
   if (CluBlocker* blocker = GetCluBlocker(context)) {
     std::string css = blocker->CosmeticCss(navigation->GetURL());
@@ -264,7 +311,7 @@ void CluSitePage::DidFinishNavigation(content::NavigationHandle* navigation) {
 }
 
 void CluSitePage::OnVisibilityChanged(content::Visibility visibility) {
-  // Switching tabs ends zap mode in the tab left behind (08-extensions "Exit").
+  // Switching tabs ends zap mode in the tab left behind.
   if (visibility == content::Visibility::HIDDEN && zap_active_) {
     StopZap();
   }
@@ -366,7 +413,8 @@ void CluSitePage::RemoveSheet(std::optional<Sheet>& slot) {
 void CluSitePage::RunJs(
     std::string code,
     bool want_result,
-    extensions::ScriptExecutor::ScriptFinishedCallback callback) {
+    extensions::ScriptExecutor::ScriptFinishedCallback callback,
+    content::RenderFrameHost* frame) {
   // ScriptExecutor drops the call, callback and all, when the extension is not loaded.
   if (!extensions::ExtensionRegistry::Get(web_contents()->GetBrowserContext())
            ->enabled_extensions()
@@ -388,7 +436,8 @@ void CluSitePage::RunJs(
           want_result ? blink::mojom::PromiseResultOption::kAwait
                       : blink::mojom::PromiseResultOption::kDoNotWait)),
       extensions::ScriptExecutor::SPECIFIED_FRAMES,
-      {extensions::ExtensionApiFrameIdMap::kTopFrameId},
+      {frame ? extensions::ExtensionApiFrameIdMap::GetFrameId(frame)
+             : extensions::ExtensionApiFrameIdMap::kTopFrameId},
       emojom::MatchOriginAsFallbackBehavior::kNever,
       emojom::RunLocation::kDocumentIdle,
       extensions::ScriptExecutor::DEFAULT_PROCESS, GURL(),

@@ -6,8 +6,10 @@ import { ArchivePanel } from '../archive/ArchivePanel'
 import { LibraryPeek } from '../archive/LibraryPeek'
 import { Library } from '../archive/Library'
 import { FileArrivals } from '../capabilities/FileArrivals'
-import { titlebarPad, TopRow, useTitlebarShift } from '../shell/TopRow'
+import { AgentSheet } from '../agent/AgentSheet'
+import { sidebarTitlebarPad, titlebarPad, TopRow, useTitlebarCover, useTitlebarShift } from '../shell/TopRow'
 import { UrlPill } from '../shell/UrlPill'
+import { CrashBanner } from '../platform/CrashBanner'
 import { UpdateBanner } from '../platform/UpdateBanner'
 import { MediaCard } from '../split/MediaCard'
 import { SpaceHeader } from '../spaces/SpaceHeader'
@@ -15,20 +17,21 @@ import { creatingSpace, NewSpaceCard, useNewSpaceCard } from '../spaces/NewSpace
 import { SpaceSlider } from '../spaces/SpaceSlider'
 import { SpaceSwitcher } from '../spaces/SpaceSwitcher'
 import { useLibraryExit, useLibrarySwipe } from '../spaces/useLibrarySwipe'
+import { DragLayer } from '../tabs/DragLayer'
 import { FavoritesGrid } from '../tabs/FavoritesGrid'
 import { SpaceTabs } from '../tabs/SpaceTabs'
 import { useSidebarRequestBaseline } from '../tabs/sidebarRequest'
 import { ZapBanner } from '../tweaks/ZapBanner'
 import { SIDEBAR_WIDTH } from '../../../shared/shell/layout'
 
-export type SidebarMode = 'main' | 'peek' | 'private'
+export type SidebarMode = 'main' | 'peek' | 'private' | 'blank'
 
-/** One space's pane: the favorites, the name row and the tab list slide together on a switch. The shown pane answers menu
- *  asks (`asks`), the docked sidebar's and the floating sidebar's each their own. */
+/** One space's pane: the name row and the tab list slide together on a switch. The favorites belong to the profile and sit
+ *  above the slider (issue #3), so a swipe never draws a second strip. The shown pane answers menu asks (`asks`), the
+ *  docked sidebar's and the floating sidebar's each their own. */
 function SpacePane({ spaceId, mode, asks = false }: { spaceId: string; mode: SidebarMode; asks?: boolean }) {
   return (
     <>
-      {mode === 'private' ? null : <FavoritesGrid />}
       <SpaceHeader spaceId={spaceId} />
       <ArchivePanel>
         <SpaceTabs spaceId={spaceId} dragEnabled={mode !== 'peek'} answersAsks={asks} floating={mode === 'peek'} />
@@ -93,13 +96,14 @@ export function Sidebar({ mode }: { mode: SidebarMode }) {
   const others = useCluState((s) => s.spaceOrder.filter((id) => id !== activeSpaceId && s.spaces[id]), sameItems)
   const libraryRef = useRef<HTMLElement>(null)
   // A two-finger swipe left slides the Library back out to the first space.
-  useLibrarySwipe(libraryRef, library && mode === 'main')
+  useLibrarySwipe(libraryRef, library && mode !== 'private')
   // A swipe that closed it: the Library stays drawn left of the sidebar while both slide on.
   const navRef = useRef<HTMLElement>(null)
   const exit = useLibraryExit(navRef, library, width)
   // The revealed full-screen bar moves the whole column down (the Library has no top padding of its own).
   const reveal = useTitlebarShift()
-  const pad = titlebarPad(reveal)
+  const cover = useTitlebarCover()
+  const pad = sidebarTitlebarPad(reveal, cover, mode === 'peek')
   // The Library takes the whole widened sidebar (the window buttons keep the top-left corner).
   // Its host keeps one key from the open Library to the exit slide, so the same Library (its section, its lists) slides
   // out with the sidebar instead of a fresh one mounting in the frame it closes (a one-frame swap
@@ -109,6 +113,10 @@ export function Sidebar({ mode }: { mode: SidebarMode }) {
       <nav ref={libraryRef} className="clu-sidebar clu-sidebar-library" aria-label="Sidebar" data-active-space={activeSpaceId} data-mode={mode} style={librarySidebarStyle(width, reveal)}>
         <div key="library" className="clu-library-host">
           <Library />
+        </div>
+        {/* An agent's request or pause shows over the Library too, so it never waits unseen. */}
+        <div className="clu-agent-library-dock">
+          <AgentSheet reveal={mode === 'main'} />
         </div>
       </nav>
     )
@@ -121,6 +129,9 @@ export function Sidebar({ mode }: { mode: SidebarMode }) {
       ) : null}
       <TopRow />
       {card || creating ? null : <UrlPill />}
+      {/* One strip for the profile: it stays still while a swipe, Ctrl+1..9 or a dot slides the space's own section, and
+          shows the new profile's favorites when the switch lands on a space of another profile. */}
+      {card || creating || mode === 'private' || mode === 'blank' ? null : <FavoritesGrid />}
       {card ? (
         <NewSpaceCard />
       ) : creating ? (
@@ -135,15 +146,19 @@ export function Sidebar({ mode }: { mode: SidebarMode }) {
         <>
           <LibraryPeek />
           <FileArrivals />
+          <AgentSheet reveal={mode === 'main'} />
           <MediaCard />
+          <CrashBanner />
           <UpdateBanner />
         </>
       )}
       <footer className="clu-footer">
         {creating ? null : <ArchiveButton />}
-        {mode === 'private' ? null : <SpaceSwitcher creating={creating} />}
+        {mode === 'private' || mode === 'blank' ? null : <SpaceSwitcher creating={creating} />}
       </footer>
       <ZapBanner />
+      {/* One for the window, never one per pane: a pane that comes or goes during a drag would take the ghost's row. */}
+      <DragLayer />
       {mode === 'main' ? <SidebarWarmup spaceIds={others} mode={mode} /> : null}
     </nav>
   )

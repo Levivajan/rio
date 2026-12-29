@@ -9,7 +9,7 @@ clu_extra_paks = [
 ]
 clu_extra_pak_deps = [ "//clu/resources" ]
 if (is_mac) {
-  # The alternate app icons (docs/chromium/icons.md).
+  # The alternate app icons.
   clu_extra_paks += [ "$root_gen_dir/clu/clu_app_icon_resources.pak" ]
   clu_extra_pak_deps += [ "//clu/browser/app_icon:resources" ]
 }

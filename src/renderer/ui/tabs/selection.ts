@@ -1,4 +1,4 @@
-// Sidebar multi-select (PLAN 8 sidebar keys, 8.2 multi-select menu). Cmd+click toggles a row; Shift+click
+// Sidebar multi-select. Cmd+click toggles a row; Shift+click
 // adds the rows from the anchor (the last Cmd+clicked or clicked row, else the active tab) to the clicked one in sidebar order:
 // favorites, visible pinned rows through their folders, then Today, all of the window's space. A plain click and Esc
 // clear it. Rows that leave the order (closed, archived, moved to another space, hidden in a collapsed folder) drop out.
@@ -55,7 +55,7 @@ export function selectionReducer(s: Selection, a: SelectionAction): Selection {
   }
 }
 
-/** Rows a window's sidebar can select: the F12 order without split members (a split shows as one row). */
+/** Rows a window's sidebar can select: the sidebar order without split members (a split shows as one row). */
 export function selectableOrder(s: CluState, windowId: string): string[] {
   return sidebarOrder(s, windowId).filter((id) => !s.tabs[id]?.splitId)
 }

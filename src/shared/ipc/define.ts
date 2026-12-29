@@ -1,4 +1,4 @@
-// Envelope primitives shared by ipc.ts and every per-lane contract module.
+// Envelope primitives shared by ipc.ts and every per-area contract module.
 import type { z } from 'zod'
 import type { InternalPage } from '../url'
 

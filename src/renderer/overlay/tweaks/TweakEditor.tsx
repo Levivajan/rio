@@ -1,4 +1,4 @@
-// Site tweaks editor (docs/plan/08-extensions.md F9 to F11): the Style tab holds the no-code controls,
+// Site tweaks editor: the Style tab holds the no-code controls,
 // previewed in the tab on every change; CSS and JS tabs are monospace textareas, CSS previews 300 ms after the last
 // keystroke; Cmd+S saves everything, Esc closes without saving. The Hidden tab lists the site's zaps (label plus
 // selector) with a × each and starts zap mode.

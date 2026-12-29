@@ -5,7 +5,7 @@
 import { useEffect } from 'react'
 import { chromeForTint, inkForTint } from '../../../shared/look/derive'
 import type { ResolvedMode } from '../../../shared/theme/appearance'
-import { hexToRgb } from '../../../shared/theme/space'
+import { hexToRgb, keepsDefaultColors } from '../../../shared/theme/space'
 import type { CluState } from '../../../shared/state'
 import { useCluState } from '../../common/useCluState'
 import { frameLayer, mainTint, selectionTint, sidebarTint, strongAccent, type Layer } from '../../ui/theme/layer'
@@ -38,16 +38,22 @@ export function useSpaceColors(windowId: string): ResolvedMode {
   const tint = useCluState((s) => mainTint(layerOf(s, windowId).layer))
   const chrome = useCluState((s) => overlayChrome(s, windowId))
   const accent = useCluState((s) => s.spaces[s.windows[windowId]?.activeSpaceId ?? '']?.accent ?? null)
-  // A space with no theme draws a gray sidebar, so the popovers tinted by it are gray too.
+  // A space with no theme (or one that kept the default's colors) draws a gray sidebar, so the popovers tinted by it
+  // are gray too.
   const gray = useCluState((s) => {
     const space = s.spaces[s.windows[windowId]?.activeSpaceId ?? '']
-    return space ? !space.theme : false
+    return space ? !space.theme || keepsDefaultColors(space.theme, space.color) : false
   })
   const light = chrome === 'light'
   useEffect(() => {
     const root = document.documentElement.style
     const rgb = hexToRgb(tint)
-    if (!rgb) return
+    if (!rgb) {
+      // Never the last space's color.
+      root.removeProperty('--tint')
+      root.removeProperty('--ink')
+      return
+    }
     root.setProperty('--tint', tint)
     if (light) root.setProperty('--ink', inkForTint(rgb))
     else root.removeProperty('--ink')
@@ -55,6 +61,7 @@ export function useSpaceColors(windowId: string): ResolvedMode {
   useEffect(() => {
     const root = document.documentElement.style
     if (accent && hexToRgb(accent)) root.setProperty('--accent', accent)
+    else root.removeProperty('--accent')
     const strong = accent ? strongAccent(accent, light) : null
     if (strong) root.setProperty('--accent-strong', strong)
     else root.removeProperty('--accent-strong')

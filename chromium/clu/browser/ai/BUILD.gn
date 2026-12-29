@@ -1,6 +1,6 @@
 # Copyright 2026 The Rio Authors. All rights reserved.
 
-# The app settings AI tab's on-device model (docs/chromium/parity-ai.md). Apple's Foundation Models API is Swift only,
+# The app settings AI tab's on-device model. Apple's Foundation Models API is Swift only,
 # so it runs in a small tool, rio-ai (clu_ai_helper.swift), built with the SDK's swiftc and put in
 # Rio.app/Contents/Helpers; the browser asks it through clu_ai_client.h and falls back to its rules.
 
@@ -8,11 +8,16 @@ source_set("ai") {
   sources = [
     "clu_ai_client.cc",
     "clu_ai_client.h",
+    "clu_ai_skills.cc",
+    "clu_ai_skills.h",
     "clu_link_hover.cc",
     "clu_link_hover.h",
     "clu_shift_key.h",
   ]
-  public_deps = [ "//base" ]
+  public_deps = [
+    "//base",
+    "//clu/browser/settings:registry",
+  ]
   deps = [ "//url" ]
   if (is_mac) {
     sources += [ "clu_shift_key_mac.mm" ]
@@ -43,7 +48,10 @@ if (is_mac) {
 
 source_set("unit_tests") {
   testonly = true
-  sources = [ "clu_ai_client_unittest.cc" ]
+  sources = [
+    "clu_ai_client_unittest.cc",
+    "clu_ai_skills_unittest.cc",
+  ]
   deps = [
     ":ai",
     "//testing/gtest",

@@ -1,19 +1,21 @@
-// Folder row in Pinned (02-tabs.md F3): the folder glyph (closed or open, in the space
+// Folder row in Pinned: the folder glyph (closed or open, in the space
 // accent) or a custom icon in the favicon slot, then the name in semibold; no disclosure chevron, the glyph shows the
 // state. A click anywhere on it, its glyph included, toggles it; only a right-click opens the folder
-// menu. A double-click renames it inline, and a press past 4 px drags it (F8). On hover a minus button near
+// menu. A double-click renames it inline, and a press past 4 px drags it. On hover a minus button near
 // the right edge collapses an open folder; resting on a collapsed folder opens its popover beside the sidebar
-// (folderPeek.ts), and resting on any other folder row closes that popover.
+// (folderPeek.ts), and resting on any other folder row closes that popover. With Show site icons on closed folders
+// (Settings, Advanced) its row ends in the icons of its first sites.
 import { useRef, type CSSProperties, type PointerEvent as ReactPointerEvent, type SVGProps } from 'react'
 import type { FolderState } from '../../../shared/state'
-import { folderPeekTabs } from '../../../shared/tabs'
+import { FOLDER_SITE_ICONS_KEY, folderIcons, folderPeekTabs } from '../../../shared/tabs'
 import { IconButton } from '../../common/IconButton'
 import { Tooltip } from '../../common/Tooltip'
 import { TreeRow } from '../../common/TreeRow'
-import { useCluState } from '../../common/useCluState'
+import { sameItems, useCluState } from '../../common/useCluState'
 import { folderPeekCancel, folderPeekEnter, folderPeekLeave } from './folderPeek'
 import { hoverLeave } from './hoverCard'
 import { RenameField } from './RenameField'
+import { rowHoverEnter, rowHoverLeave, rowHoverReset } from './rowHover'
 import { openRowMenu, setRenaming, useRenaming } from './renaming'
 import { pressRow } from './useSidebarDrag'
 import { clu } from '../../common/clu'
@@ -43,6 +45,7 @@ const CollapseIcon = (p: SVGProps<SVGSVGElement>) => (
     <path d="M3.25 8h9.5" />
   </svg>
 )
+const NO_ICONS: string[] = []
 const keepPointer = (e: ReactPointerEvent) => e.stopPropagation()
 
 /** Rows indent --folder-indent (16) per folder level, the whole row box with them: a child row's hover and selected
@@ -58,6 +61,7 @@ export function FolderRow({ folder, level, dragEnabled = true }: { folder: Folde
     void clu().folders.setCollapsed({ folderId: folder.id, collapsed })
   }
   const peekRows = useCluState((s) => folderPeekTabs(s, folder.id).length)
+  const icons = useCluState((s) => (folder.collapsed && s.settings.global[FOLDER_SITE_ICONS_KEY] === true ? folderIcons(s, folder.id) : NO_ICONS), sameItems)
   const toggle = () => setCollapsed(!folder.collapsed)
   // A double-click renames: its first click toggled, the second is ignored, and the folder goes back as it was.
   const before = useRef(folder.collapsed)
@@ -84,11 +88,13 @@ export function FolderRow({ folder, level, dragEnabled = true }: { folder: Folde
         toggle()
       }}
       onPointerEnter={(e) => {
+        rowHoverEnter(e.currentTarget)
         if (folder.collapsed && !renaming) folderPeekEnter(folder.id, e.currentTarget, peekRows)
         else folderPeekCancel()
       }}
-      onPointerLeave={folderPeekLeave}
+      onPointerLeave={(e) => rowHoverLeave(e, folderPeekLeave)}
       onPointerDown={(e) => {
+        rowHoverReset()
         hoverLeave()
         folderPeekCancel()
         if (dragEnabled) pressRow(e, folder.id, [])
@@ -124,6 +130,13 @@ export function FolderRow({ folder, level, dragEnabled = true }: { folder: Folde
           <span className="clu-row-title">{folder.name}</span>
         </Tooltip>
       )}
+      {icons.length && !renaming ? (
+        <span className="clu-folder-icons" aria-hidden="true">
+          {icons.map((src) => (
+            <img key={src} src={src} alt="" draggable={false} />
+          ))}
+        </span>
+      ) : null}
       {folder.collapsed || renaming ? null : (
         <IconButton
           aria-label="Collapse folder"

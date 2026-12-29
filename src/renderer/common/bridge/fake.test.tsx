@@ -5,6 +5,8 @@ import { installBridge } from '../clu'
 import { createStateMirror, setStateMirrorForTest } from '../store'
 import { createFakeHost } from './fake'
 import { FAKE } from './fake-seed'
+import { SPACE_COLOR_HEX } from '../../../shared/spaces'
+import { defaultThemeFor } from '../../../shared/theme/space'
 
 afterEach(() => {
   installBridge(null)
@@ -117,6 +119,24 @@ describe('FakeBridge state channel', () => {
     expect(host.state().windows[FAKE.window]?.overlay.surfaces).toEqual([])
   })
 
+  // The space menu's Edit Theme Color… opens the editor marked to wait for the menu's fade; the direct call doesn't.
+  it('opens the theme editor from the space menu with afterMenu, and from theme.openPicker without it', async () => {
+    const host = createFakeHost()
+    const ui = host.connect({ surface: 'ui' })
+    const overlay = host.connect({ surface: 'overlay', layer: 'top' })
+    const space = host.state().windows[FAKE.window]?.activeSpaceId ?? ''
+    await ui.tabs.openMenu({ menu: 'space', nodeId: space, anchor: { x: 10, y: 20 } })
+    const menu = host.state().windows[FAKE.window]?.overlay.surfaces[0]
+    await overlay.overlay.respond({ instanceId: menu?.instanceId ?? '', result: 'space.theme' })
+    const picker = () => host.state().windows[FAKE.window]?.overlay.surfaces.filter((s) => s.surface === 'theme-picker') ?? []
+    expect(picker()).toHaveLength(1)
+    expect(picker()[0]?.props).toMatchObject({ spaceId: space, afterMenu: true })
+    await overlay.overlay.close({ instanceId: picker()[0]?.instanceId ?? '' })
+    await ui.theme.openPicker({ spaceId: space, anchor: { x: 12, y: 96, width: 236, height: 28 } })
+    expect(picker()).toHaveLength(1)
+    expect(picker()[0]?.props).not.toHaveProperty('afterMenu')
+  })
+
   it('hides the sidebar and lays the page out again with the shared layout math', async () => {
     const host = createFakeHost()
     host.setContentSize({ width: 1000, height: 700 })
@@ -143,7 +163,7 @@ describe('frame UI over the FakeBridge', () => {
   })
 })
 
-describe('FakeBridge M3 rows and archive', () => {
+describe('FakeBridge rows and archive', () => {
   it('searches the archive literally and pages through it', async () => {
     const host = createFakeHost()
     const ui = host.connect({ surface: 'ui' })
@@ -197,7 +217,7 @@ describe('FakeBridge M3 rows and archive', () => {
   })
 })
 
-describe('FakeBridge M4 spaces', () => {
+describe('FakeBridge spaces', () => {
   const { home, work, reading } = FAKE.spaces
 
   it('switches without wrapping, and an index past the end does nothing', async () => {
@@ -214,6 +234,16 @@ describe('FakeBridge M4 spaces', () => {
     expect(active()).toBe(reading)
     await ui.commands.run({ id: 'spaces.prev' })
     expect(active()).toBe(work)
+  })
+
+  it('runs the Spaces menu items: Rename Space asks the sidebar, Manage Spaces… opens the profiles', async () => {
+    const host = createFakeHost()
+    const ui = host.connect({ surface: 'ui' })
+    const w = () => host.state().windows[FAKE.window]
+    await ui.commands.run({ id: 'spaces.renameSpace' })
+    expect(w()?.sidebarRequest).toMatchObject({ seq: 1, kind: 'renameSpace', nodeId: home })
+    await ui.commands.run({ id: 'spaces.manageSpaces' })
+    expect(w()?.overlay.surfaces.at(-1)?.props).toMatchObject({ spaceId: home, view: 'profiles' })
   })
 
   it('follows a swipe in windows[id].swipe, ignores momentum, and switches one space on the end', async () => {
@@ -271,13 +301,13 @@ describe('FakeBridge M4 spaces', () => {
   })
 })
 
-describe('FakeBridge M12 updates', () => {
+describe('FakeBridge updates', () => {
   const texts = (host: ReturnType<typeof createFakeHost>) => (host.state().windows[FAKE.window]?.toasts ?? []).map((t) => t.text)
 
   it('has no updater by default, and says so for a check', async () => {
     const host = createFakeHost()
     const overlay = host.connect({ surface: 'overlay' })
-    expect(host.state().app.update).toEqual({ status: 'unavailable', version: null, checkedAt: null, dismissed: false })
+    expect(host.state().app.update).toEqual({ status: 'unavailable', version: null, checkedAt: null, dismissed: false, installing: false })
     expect(await overlay.platform.checkForUpdates()).toEqual({ ok: true, value: { status: 'unavailable' } })
     expect(await overlay.platform.installUpdate()).toEqual({ ok: true, value: { status: 'not-ready' } })
     expect(texts(host)).toEqual(["Updates are off in this copy of Rio"])
@@ -303,8 +333,10 @@ describe('FakeBridge M12 updates', () => {
   it('starts ready with a version and installs from the sidebar', async () => {
     const host = createFakeHost(undefined, { update: 'ready' })
     const ui = host.connect({ surface: 'ui' })
-    expect(host.state().app.update).toMatchObject({ status: 'ready', version: '158.0.8127.19' })
+    expect(host.state().app.update).toMatchObject({ status: 'ready', version: '158.0.8127.18 (build 1350)' })
+    expect(host.state().app.update.installing).toBe(false)
     expect(await ui.platform.installUpdate()).toEqual({ ok: true, value: { status: 'installing' } })
+    expect(host.state().app.update.installing).toBe(true)
     expect(await ui.platform.checkForUpdates()).toEqual({ ok: true, value: { status: 'ready' } })
     expect(texts(host)).toEqual(['Relaunch Rio to install the update'])
     // Surfaces the contract does not allow are refused before the handler runs.
@@ -318,11 +350,11 @@ describe('FakeBridge M12 updates', () => {
     const host = createFakeHost(undefined, { update: 'ready' })
     expect(await host.connect({ surface: 'overlay' }).platform.dismissUpdate()).toMatchObject({ ok: false, error: { code: 'not-allowed' } })
     expect(await host.connect({ surface: 'ui' }).platform.dismissUpdate()).toEqual({ ok: true, value: { status: 'dismissed' } })
-    expect(host.state().app.update).toMatchObject({ status: 'ready', version: '158.0.8127.19', dismissed: true })
+    expect(host.state().app.update).toMatchObject({ status: 'ready', version: '158.0.8127.18 (build 1350)', dismissed: true })
   })
 })
 
-describe('FakeBridge M9 downloads', () => {
+describe('FakeBridge downloads', () => {
   const id = (n: number) => `00000000-0000-4000-8000-0007${n.toString(16).padStart(8, '0')}`
 
   it('acts on rows by id with the browser rules and refuses what a row cannot do now', async () => {
@@ -353,9 +385,9 @@ describe('FakeBridge M9 downloads', () => {
   })
 })
 
-// M8: the fake answers theme, onboarding, clear data and import as CluThemeHandler, CluOnboardingHandler,
+// The fake answers theme, onboarding, clear data and import as CluThemeHandler, CluOnboardingHandler,
 // CluBrowsingDataHandler and CluImportHandler do, so the harness specs mean what the browser tests do.
-describe('FakeBridge M8 data and theme', () => {
+describe('FakeBridge data and theme', () => {
   const home = FAKE.spaces.home
   const ember = { colors: [{ h: 12, s: 0.82 }, { h: 36, s: 0.88 }], intensity: 0.5, grain: 0 }
 
@@ -381,6 +413,26 @@ describe('FakeBridge M8 data and theme', () => {
     expect(await ui.theme.setSpaceTheme({ spaceId: FAKE.tab(99), theme: ember })).toMatchObject({ ok: false, error: { code: 'not-found' } })
     // The guard refuses a theme the browser would: 4 colors, h 360.
     expect(await ui.theme.setSpaceTheme({ spaceId: home, theme: { ...ember, colors: [{ h: 360, s: 0.5 }] } })).toMatchObject({ ok: false, error: { code: 'bad-payload' } })
+  })
+
+  // A row that kept the default's colors follows Edit Space…'s color change, as CluSpaceThemes::Recolor does.
+  it('recolors a default-colors row on spaces.update and leaves a moved-handle row alone', async () => {
+    const host = createFakeHost()
+    const ui = host.connect({ surface: 'ui' })
+    const from = host.state().spaces[home]?.color ?? 'blue'
+    const to = from === 'red' ? 'teal' : 'red'
+    await ui.theme.setSpaceTheme({ spaceId: home, theme: { ...defaultThemeFor(from), grain: 0.3 } })
+    expect(await ui.spaces.update({ spaceId: home, color: to })).toMatchObject({ ok: true })
+    expect(host.state().spaces[home]?.theme).toEqual({ ...defaultThemeFor(to), grain: 0.3 })
+    expect(host.state().spaces[home]?.accent).toBe(SPACE_COLOR_HEX[to])
+    await ui.theme.setSpaceTheme({ spaceId: home, theme: ember })
+    expect(await ui.spaces.update({ spaceId: home, color: from })).toMatchObject({ ok: true })
+    expect(host.state().spaces[home]?.theme).toEqual(ember)
+    // No row: the accent follows the named color.
+    await ui.theme.resetSpaceTheme({ spaceId: home })
+    expect(await ui.spaces.update({ spaceId: home, color: to })).toMatchObject({ ok: true })
+    expect(host.state().spaces[home]?.theme).toBeNull()
+    expect(host.state().spaces[home]?.accent).toBe(SPACE_COLOR_HEX[to])
   })
 
   it('ends onboarding once, with completedAt in settings.global', async () => {
@@ -416,10 +468,17 @@ describe('FakeBridge M8 data and theme', () => {
     expect(await overlay.import.detect()).toMatchObject({ ok: false, error: { code: 'not-allowed' } })
     const detected = await settings.import.detect()
     expect(detected).toMatchObject({ ok: true, value: { arc: { found: true }, currentSpaceId: home } })
-    const run = { source: 'chrome' as const, profileDir: 'Profile 1', bookmarks: true, history: true, passwords: true, cookies: true, autofill: true, searchEngine: true, targetSpaceId: home }
+    const run = { source: 'chrome' as const, channel: 'stable' as const, profileDir: 'Profile 1', bookmarks: true, history: true, passwords: true, cookies: true, autofill: true, searchEngine: true, targetSpaceId: home }
     expect(await settings.import.run(run)).toMatchObject({ ok: true, value: { bookmarks: 13, history: 4, passwords: 3, cookies: 2, secretsDenied: false, siteStorage: 2, permissions: 1, addresses: 1 } })
     expect(await settings.import.run(run)).toMatchObject({ ok: true, value: { bookmarks: 0, history: 0, passwords: 0, cookies: 0 } })
-    expect(await settings.import.run({ ...run, profileDir: '../Chrome' })).toMatchObject({ ok: false, error: { code: 'bad-payload' } })
+    for (const profileDir of ['../Chrome', '.', '', 'a/b', 'x\u0000', 'p'.repeat(256)]) {
+      expect(await settings.import.run({ ...run, profileDir })).toMatchObject({ ok: false, error: { code: 'bad-payload' } })
+    }
+    // A --profile-directory name and a 4-digit Profile N pass the payload rule, on any channel.
+    for (const profileDir of ['Profile 1234', 'Work profile', 'Café']) {
+      expect(await settings.import.run({ ...run, channel: 'canary' as const, profileDir })).toMatchObject({ ok: true })
+    }
+    expect(await settings.import.run({ ...run, channel: 'nightly' as never })).toMatchObject({ ok: false, error: { code: 'bad-payload' } })
     // The sign-ins are part of the request.
     const { passwords: _p, ...noPasswords } = run
     expect(await settings.import.run(noPasswords as typeof run)).toMatchObject({ ok: false, error: { code: 'bad-payload' } })
@@ -427,7 +486,7 @@ describe('FakeBridge M8 data and theme', () => {
 
   it('a denied keychain prompt brings the rest of the Chrome import and says the sign-ins were skipped', async () => {
     const settings = createFakeHost(undefined, { keychainDenied: true }).connect({ surface: 'internal:settings' })
-    const run = { source: 'chrome' as const, profileDir: 'Profile 1', bookmarks: true, history: true, passwords: true, cookies: true, autofill: true, searchEngine: true, targetSpaceId: home }
+    const run = { source: 'chrome' as const, channel: 'stable' as const, profileDir: 'Profile 1', bookmarks: true, history: true, passwords: true, cookies: true, autofill: true, searchEngine: true, targetSpaceId: home }
     expect(await settings.import.run(run)).toMatchObject({ ok: true, value: { bookmarks: 13, history: 4, passwords: 0, cookies: 0, secretsDenied: true, siteStorage: 2, permissions: 1 } })
   })
 })

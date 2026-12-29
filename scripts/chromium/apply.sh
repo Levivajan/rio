@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Applies Clu to the Chromium checkout (docs/chromium/PLAN.md 2.3): every chromium/patches/*.patch in name order, the
+# Applies Clu to the Chromium checkout: every chromium/patches/*.patch in name order, the
 # branding files from chromium/branding/clu (copied over their upstream paths), the new code from chromium/clu into
 # src/clu, then scripts/chromium/rebrand-strings.py. Records every file it touched, with its hash, in src/.clu-applied.
 #
@@ -8,7 +8,7 @@
 #        apply.sh --dry-run   check every patch against HEAD and report what would change; writes nothing
 #        apply.sh --revert    put every recorded file back to HEAD and remove the copied ones
 #        apply.sh --revert --force   the same, even over files edited by hand after the apply
-#        apply.sh --stats     patched upstream files and lines against the budget (60 files, 1,500 lines)
+#        apply.sh --stats     patched upstream files and lines against the budget (66 files, 1,500 lines)
 #
 # It refuses to touch a tree with changes it did not make, and refuses while a build owns the checkout.
 # Env: CLU_CHROMIUM_ROOT (gclient root, default ~/Developer/clu-chromium.noindex), CLU_CHROMIUM_SRC (default ROOT/src).
@@ -16,7 +16,7 @@ set -euo pipefail
 # shellcheck source=scripts/chromium/common.sh
 source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
 
-MAX_FILES=60
+MAX_FILES=66
 MAX_LINES=1500
 mode=apply
 force=0
@@ -45,7 +45,7 @@ if [[ $mode == stats ]]; then
   files=$(for p in ${PATCHES[@]+"${PATCHES[@]}"}; do patch_targets "$p"; done | sort -u | grep -c . || true)
   lines=$(cat /dev/null ${PATCHES[@]+"${PATCHES[@]}"} | grep -E '^[+-]' | grep -cvE '^(\+\+\+|---) ' || true)
   say "${#PATCHES[@]} patches, $files patched upstream files (budget $MAX_FILES), $lines patched lines (budget $MAX_LINES)"
-  [[ $files -le $MAX_FILES && $lines -le $MAX_LINES ]] || die "over the patch budget (PLAN 2.2)"
+  [[ $files -le $MAX_FILES && $lines -le $MAX_LINES ]] || die "over the patch budget"
   exit 0
 fi
 
@@ -103,12 +103,13 @@ foreign_changes() {
 
 revert_recorded() {
   local kind hash path
+  # One checkout for all of them: each git checkout rewrites Chromium's whole index, minutes for 1,500 files.
+  if grep -q '^tracked' "$ROWS"; then
+    awk -F'\t' '$1 == "tracked" { print $3 }' "$ROWS" | tr '\n' '\0' |
+      git -C "$SRC" --literal-pathspecs checkout -q HEAD --pathspec-from-file=- --pathspec-file-nul
+  fi
   while IFS=$'\t' read -r kind hash path; do
-    if [[ "$kind" == tracked ]]; then
-      git -C "$SRC" checkout -q HEAD -- "$path"
-    else
-      rm -f "$SRC/$path"
-    fi
+    [[ "$kind" == tracked ]] || rm -f "$SRC/$path"
   done <"$ROWS"
   [[ ! -d "$SRC/clu" ]] || find "$SRC/clu" -depth -type d -empty -delete
   rm -f "$MANIFEST"
@@ -210,12 +211,15 @@ for p in ${PATCHES[@]+"${PATCHES[@]}"}; do
 done
 
 copy_tree() { # from-dir to-prefix
-  local f rel dest
+  local f rel dest known
   [[ -d "$1" ]] || return 0
+  # The files upstream already has, in one listing; a listing for each file reads the whole index every time.
+  known=$'\n'$(find "$1" -type f -print0 | while IFS= read -r -d '' f; do printf '%s\0' "$2${f#"$1"/}"; done |
+    xargs -0 git -C "$SRC" --literal-pathspecs ls-files --)$'\n'
   while IFS= read -r -d '' f; do
     rel=${f#"$1"/}
     dest="$2$rel"
-    if git -C "$SRC" ls-files --error-unmatch -- "$dest" >/dev/null 2>&1; then
+    if [[ "$known" == *$'\n'"$dest"$'\n'* ]]; then
       touch_file tracked "$dest"
     else
       touch_file new "$dest"

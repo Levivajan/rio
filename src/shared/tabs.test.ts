@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { describe, expect, it } from 'vitest'
 import { defaultSpaceState, defaultState, defaultTabState, defaultWindowState, type CluState, type NodeRef } from './state'
-import { cleanName, FOLDER_PEEK, folderPeekCard, folderPeekRect, folderPeekTabs, HOVER_CARD, hostAndPath, hoverCardModel, hoverCardRect, hoverChips, isMailPreview, isOffPinned, LIVE_PREVIEW, MAIL_CARD, mailCardAnchor, mailCardHeight, previewSite, isOneEmoji, MAX_FOLDER_NAME, middleTruncate, sidebarOrder, timeAgo, typedPinnedUrl, unreadCount } from './tabs'
+import { cleanName, FOLDER_LOADED_TABS_KEY, FOLDER_PEEK, folderIcons, folderPeekCard, folderPeekRect, folderPeekTabs, HOVER_CARD, hostAndPath, hoverCardModel, hoverCardRect, type HoverCardModel, hoverChips, googleAccount, gmailTitleUnread, gmailUnread, isMailPreview, livePreviewUrl, isOffPinned, LIVE_PREVIEW, MAIL_CARD, mailCardAnchor, mailCardHeight, previewSite, isOneEmoji, MAX_FOLDER_NAME, middleTruncate, sidebarOrder, timeAgo, typedPinnedUrl, unreadCount } from './tabs'
 
 describe('typedPinnedUrl', () => {
   it('adds https:// to a bare host, keeps a scheme, and handles host:port', () => {
@@ -19,6 +19,18 @@ describe('isOffPinned', () => {
     expect(isOffPinned('https://a.com/x/#top', 'https://a.com/x')).toBe(false)
     expect(isOffPinned('https://a.com/y', 'https://a.com/x')).toBe(true)
     expect(isOffPinned('https://a.com/y', null)).toBe(false)
+  })
+  it("keeps Google Calendar's views of the pinned account on the pinned page", () => {
+    const pinned = 'https://calendar.google.com/calendar/u/0/r'
+    for (const url of ['https://calendar.google.com/calendar/u/0/r/week/2026/11/11', 'https://calendar.google.com/calendar/r/day', 'https://calendar.google.com/calendar/u/0', 'https://calendar.google.com/calendar/u/0/r#x', 'https://calendar.google.com/calendar/u/0/r/customweek/2026/11/9', 'https://calendar.google.com/']) {
+      expect(isOffPinned(url, pinned)).toBe(false)
+    }
+    for (const url of ['https://calendar.google.com/calendar/u/1/r/week', 'https://calendar.google.com/calendar/u/0/settings', 'https://calendar.google.com/calendar/u/0/r/settings', 'https://calendar.google.com/calendar/u/0/r/settings/export', 'https://calendar.google.com/calendar/u/0/r/eventedit/abc123', 'https://calendar.google.com/calendar/r/settings', 'https://calendar.google.com/calendar/u/0/r/week/x1', 'https://calendar.google.com/calendar/u/0/r?authuser=1', 'https://mail.google.com/calendar/u/0/r', 'not a url']) {
+      expect(isOffPinned(url, pinned)).toBe(true)
+    }
+    // A pin at Calendar's root (it opens /calendar/u/0/r) follows account 0's views.
+    expect(isOffPinned('https://calendar.google.com/calendar/u/0/r/week/2026/11/11', 'https://calendar.google.com/')).toBe(false)
+    expect(isOffPinned('https://calendar.google.com/calendar/u/1/r', 'https://calendar.google.com/')).toBe(true)
   })
 })
 
@@ -81,34 +93,150 @@ describe('hover card', () => {
     const full = hoverCardModel({ ...base, title: 'A title that is long enough to wrap onto a second line', pinnedUrl: 'https://example.com/home', offPinned: true, audible: true })
     expect(full).toMatchObject({ titleLines: 1, pinned: 'example.com/home', chips: ['Playing'], width: one.width, height: one.height })
   })
-  it('gives Gmail the mail card with the title count until the feed answers, never a live page, and the plain card for a title with no count', () => {
-    const mail = hoverCardModel({ ...base, title: 'Inbox (12) - me@example.com - Mail', url: 'https://mail.google.com/mail/u/0/#inbox', audible: true, lifecycle: 'unloaded' })
+  it('gives Gmail the mail card with the live title count until the feed answers, never a live page, and the plain card for a title with no count', () => {
+    const mail = hoverCardModel({ ...base, title: 'Inbox (12) - me@example.com - Gmail', url: 'https://mail.google.com/mail/u/0/#inbox', audible: true, lifecycle: 'live', titleUnread: 12, titleAt: 1 })
     expect(mail).toMatchObject({ kind: 'mail', unread: 12, chips: [], site: 'Gmail', mailSource: 'title', mailItems: [], width: MAIL_CARD.width + 2 * HOVER_CARD.margin, height: MAIL_CARD.short + 2 * HOVER_CARD.margin })
-    // A title without a count says nothing about the mail, loaded or asleep (a message view, a label, a search, a
-    // page still loading): the plain card, never a made-up "No unread emails".
-    for (const title of ['Inbox - Mail', 'Re: invoice - me@x.com - Gmail', 'Gmail', ''])
-      for (const lifecycle of ['live', 'unloaded', 'hibernated'])
-        expect(hoverCardModel({ ...base, title, url: 'https://mail.google.com/', lifecycle }), `${title} ${lifecycle}`).toMatchObject({ kind: 'title', unread: 0, site: null, height: HOVER_CARD.pill + 2 * HOVER_CARD.margin })
-    expect(hoverCardModel({ ...base, title: '(2) Gmail', url: 'https://mail.google.com/', lifecycle: 'hibernated' })).toMatchObject({ kind: 'mail', unread: 2, mailSource: 'title' })
+    // A title without a count, or no title count, says nothing about the mail on its own (a message view, a label, a
+    // search, an asleep row): the plain card, never a made-up "No unread emails".
+    for (const titleUnread of [0, null])
+      expect(hoverCardModel({ ...base, title: 'Inbox - me@x.com - Gmail', url: 'https://mail.google.com/', lifecycle: 'live', titleUnread }), `${titleUnread}`).toMatchObject({ kind: 'title', unread: 0, site: null, height: HOVER_CARD.pill + 2 * HOVER_CARD.margin })
+    // The card reads the browser's title count, never the row's title text (an off-pinned row shows its stored title).
+    for (const lifecycle of ['live', 'unloaded', 'hibernated', 'restoring'])
+      expect(hoverCardModel({ ...base, title: 'Inbox (2) - me@x.com - Gmail', url: 'https://mail.google.com/', lifecycle }), lifecycle).toMatchObject({ kind: 'title', unread: 0, site: null })
     expect([0, 3, 5, 40, -1, Number.NaN].map(mailCardHeight)).toEqual([64, 6 + 30 + 3 * 44 + 6, 6 + 30 + 5 * 44 + 6, 6 + 30 + 5 * 44 + 6, 64, 64])
     expect(hoverCardModel(base).kind).toBe('title')
     expect(isMailPreview('not a url')).toBe(false)
     for (const [t, n] of [['(3) Inbox', 3], ['Inbox (99+)', 99], ['Inbox (0)', 0], ['f(3) x', 0], ['(3)x', 0], ['(1234567) x', 0], ['('.repeat(400), 0]] as const) expect(unreadCount(t), t).toBe(n)
   })
-  it('gives a live page on a preview site the 239 x 256 live card named for its site', () => {
+  // One rule for a Gmail row's tile dot and card (gmailUnread), the same table as GmailDotAndCardFollowTheNewerSource in
+  // clu_overlay_rects_unittest.cc: the newer of a fresh feed answer and a live page's title count decides both; a newer
+  // title that disagrees shows its count and asks the feed again; a stale, failed or missing answer (which the browser
+  // publishes as null) leaves the title, which counts only above 0; an asleep row has no title count.
+  it('gives a Gmail tile dot and card one count from the newer of the fresh feed and the live title', () => {
+    const fresh = 60_000
+    const feeds = [['fresh 3', 10_000, 3], ['fresh 0', 10_000, 0], ['stale', 61_000, 3], ['failed', 5_000, null], ['none', null, null]] as const
+    const titles = [
+      ['Inbox (3) - me@x.com - Gmail', 3], ['Inbox (2) - me@x.com - Gmail', 2], ['Inbox - me@x.com - Gmail', 0],
+      ['Posteingang (3) - me@x.com - Gmail', 3], ['Posteingang (2) - me@x.com - Gmail', 2], ['Posteingang - me@x.com - Gmail', 0],
+      ['Boîte de réception (3) - me@x.com - Gmail', 3], ['Boîte de réception (2) - me@x.com - Gmail', 2], ['Settings', null], ['', null]
+    ] as const
+    const now = 3_600_000
+    for (const [name, age, count] of feeds)
+      for (const [title, titleCount] of titles)
+        for (const titleNewer of [true, false])
+          for (const lifecycle of ['live', 'unloaded']) {
+            const label = `${name} / ${title} / ${titleNewer ? 'title newer' : 'title older'} / ${lifecycle}`
+            // What the browser publishes: the feed's count only while fresh, the title's count only from a live page.
+            const feedFresh = age !== null && age < fresh && count !== null
+            const mailUnread = feedFresh ? count : null
+            const mailAt = now - (age ?? 0)
+            const titleAt = titleNewer ? mailAt + 1000 : mailAt - 1000
+            const titleUnread = lifecycle === 'live' ? gmailTitleUnread('https://mail.google.com/mail/u/0/#inbox', title) : null
+            const shown = gmailUnread({ mailUnread, mailAt, titleUnread, titleAt })
+            const card = hoverCardModel({ ...base, title, url: 'https://mail.google.com/mail/u/0/#inbox', lifecycle, mailUnread, mailAt, titleUnread, titleAt })
+
+            const tc = lifecycle === 'live' ? titleCount : null
+            const titleWins = feedFresh && tc !== null && titleNewer && tc !== count
+            const want = titleWins ? tc : feedFresh ? count : tc !== null && tc > 0 ? tc : null
+            expect(titleUnread, label).toBe(tc)
+            expect(shown, label).toEqual({ unread: want, source: want === null ? null : feedFresh && !titleWins ? 'feed' : 'title', askFeed: titleWins })
+            // The card shows the dot's count; the dot is on exactly when the card shows unread mail.
+            expect(card.kind, label).toBe(want === null ? 'title' : 'mail')
+            expect(card.unread, label).toBe(want ?? 0)
+            expect(card.mailSource, label).toBe(shown.source ?? undefined)
+            expect((want ?? 0) > 0, label).toBe(card.kind === 'mail' && card.unread > 0)
+          }
+  })
+  // The same table as GmailTitleUnreadReadsOnlyTheInboxInAnyLanguage in clu_overlay_rects_unittest.cc.
+  it('reads the count from Gmail\'s inbox title in any language, and from no other view', () => {
+    const inbox = 'https://mail.google.com/mail/u/0/#inbox'
+    for (const [t, n] of [
+      ['Inbox (3) - me@x.com - Gmail', 3], ['Inbox (99+) - me@x.com - Gmail', 99], ['Inbox (1,234) - me@x.com - Gmail', 1234],
+      ['Posteingang (1.234) - me@x.com - Gmail', 1234], ['Recibidos (3) - me@x.com - Gmail', 3], ['Inbox (0) - me@x.com - Gmail', 0],
+      ['Inbox - me@x.com - Gmail', 0],
+      // Digit groups with a space, a no-break, narrow no-break or thin space, or an apostrophe.
+      ['Boîte de réception (1 234) - moi@x.com - Gmail', 1234], ['Boîte de réception (1\u00A0234) - moi@x.com - Gmail', 1234],
+      ['Boîte de réception (1\u202F234) - moi@x.com - Gmail', 1234], ['Boîte de réception (1\u2009234) - moi@x.com - Gmail', 1234],
+      ["Posteingang (1'234) - me@x.com - Gmail", 1234], ['Posteingang (1\u2019234) - me@x.com - Gmail', 1234],
+      // A Workspace brand after the address.
+      ['Inbox (3) - me@acme.com - Acme Mail', 3], ['Inbox - me@acme.com - Acme Mail', 0], ['Inbox (3) - me@x.com - Gmail Help', 3],
+      // Junk counts say nothing.
+      ['Inbox (3)x - me@x.com - Gmail', null], ['Inbox (x) - me@x.com - Gmail', null], ['Inbox (1,) - me@x.com - Gmail', null],
+      ['Inbox (,1) - me@x.com - Gmail', null], ['Inbox (1,,234) - me@x.com - Gmail', null], ['Inbox (1\u00A0) - me@x.com - Gmail', null],
+      ['Inbox (1234567) - me@x.com - Gmail', null], [`Inbox (${'1'.repeat(400)}) - me@x.com - Gmail`, null],
+      // Not Gmail's own title.
+      ['Inbox (12)', null], ['(2) Gmail', null], ['Inbox (3) - Gmail', null], ['Inbox (3) - not an address - Gmail', null],
+      ['Inbox (3) - me@x.com - ', null], [' - Gmail', null], ['', null]
+    ] as const) expect(gmailTitleUnread(inbox, t), t).toBe(n)
+    // Only the inbox view of an account is read: a message, a search, a label, settings and compose title themselves
+    // the same way with their own text and their own "(N)".
+    const invoice = 'Invoice (2) - me@x.com - Gmail'
+    for (const [url, n] of [
+      ['https://mail.google.com/mail/u/0/#inbox', 2], ['https://mail.google.com/mail/u/0/', 2], ['https://mail.google.com/mail/u/0', 2],
+      ['https://mail.google.com/mail/u/0/?ogbl', 2], ['https://mail.google.com/mail/', 2], ['https://mail.google.com/mail/u/me@x.com/#inbox', 2],
+      ['https://mail.google.com/a/acme.com/#inbox', 2], ['https://mail.google.com/mail/u/0/?tab=rm&ogbl#inbox', 2],
+      ['https://mail.google.com/mail/u/0/?view=cm&fs=1&to=x@y.com', null],
+      ['https://mail.google.com/mail?account_id=me@x.com&message_id=abc&view=conv', null],
+      ['https://mail.google.com/mail/u/0/?search=inbox', null],
+      ['https://mail.google.com/mail/u/0/#inbox/FMfcgzQXJGmv', null], ['https://mail.google.com/mail/u/0/#search/invoice', null],
+      ['https://mail.google.com/mail/u/0/#label/Work', null], ['https://mail.google.com/mail/u/0/#settings/general', null],
+      ['https://mail.google.com/mail/u/0/#inbox?compose=new', null], ['https://mail.google.com/mail/u/0/#sent', null],
+      ['https://mail.google.com/mail/u/0/h/', null], ['https://example.com/mail/u/0/#inbox', null], ['not a url', null], ['', null]
+    ] as const) expect(gmailTitleUnread(url, invoice), url).toBe(n)
+  })
+  it('gives a live page on a preview site the 240 x 257 live card named for its site', () => {
     const cal = hoverCardModel({ ...base, title: 'Google Calendar - Today', url: 'https://calendar.google.com/calendar/u/0/r/day', audible: true })
     expect(cal).toMatchObject({ kind: 'preview', site: 'Google Calendar', unread: 0, chips: [], width: LIVE_PREVIEW.width + 2 * HOVER_CARD.margin, height: LIVE_PREVIEW.height + 2 * HOVER_CARD.margin })
-    expect(hoverCardModel({ ...base, title: 'Inbox (3) - Mail', url: 'https://mail.google.com/mail/' })).toMatchObject({ kind: 'mail', site: 'Gmail', unread: 3 })
-    // An asleep Calendar or Meet row (a restored pinned row) gets the live card as a loaded one does.
+    expect(hoverCardModel({ ...base, title: 'Inbox (3) - me@x.com - Gmail', url: 'https://mail.google.com/mail/', titleUnread: 3 })).toMatchObject({ kind: 'mail', site: 'Gmail', unread: 3 })
+    // An asleep Calendar row (a restored pinned row) gets the live card as a loaded one does. Google Meet has no
+    // card, so a Meet row, live or asleep, has the title pill.
     for (const lifecycle of ['unloaded', 'hibernated', 'restoring']) {
       expect(hoverCardModel({ ...base, url: 'https://calendar.google.com/', lifecycle }).kind, lifecycle).toBe('preview')
-      expect(hoverCardModel({ ...base, url: 'https://meet.google.com/', lifecycle }).kind, lifecycle).toBe('preview')
+      expect(hoverCardModel({ ...base, url: 'https://meet.google.com/', lifecycle }).kind, lifecycle).toBe('title')
     }
+    expect(hoverCardModel({ ...base, url: 'https://meet.google.com/abc-defg-hij?authuser=1' })).toMatchObject({ kind: 'title', site: null })
     expect(hoverCardModel({ ...base, url: 'https://example.com/', lifecycle: 'unloaded' }).kind).toBe('title')
-    const sites = { 'https://meet.google.com/abc-defg-hij': 'Google Meet', 'https://calendar.google.com/calendar/u/0/r': 'Google Calendar', 'https://mail.google.com/mail/u/1/#inbox': 'Gmail' }
+    const sites = { 'https://calendar.google.com/calendar/u/0/r': 'Google Calendar', 'https://mail.google.com/mail/u/1/#inbox': 'Gmail' }
     for (const [url, site] of Object.entries(sites)) expect(previewSite(url), url).toBe(site)
-    for (const url of ['https://example.com/', 'ftp://github.com/', 'not a url', '', 'https://calendar.google.com.evil.test/', 'https://evil.test/calendar.google.com', 'https://constructor.github.io/', 'https://github.com/x', 'https://outlook.office.com/calendar/', 'https://www.notion.so/p']) expect(previewSite(url), url).toBeNull()
+    for (const url of ['https://example.com/', 'ftp://github.com/', 'not a url', '', 'https://calendar.google.com.evil.test/', 'https://evil.test/calendar.google.com', 'https://constructor.github.io/', 'https://github.com/x', 'https://outlook.office.com/calendar/', 'https://www.notion.so/p', 'https://meet.google.com/abc-defg-hij']) expect(previewSite(url), url).toBeNull()
     expect(hoverCardModel({ ...base, url: 'https://calendar.google.com.evil.test/' }).kind).toBe('title')
+  })
+  // The same table as HoverCardKindFollowsTheReadableAccount in clu_overlay_rects_unittest.cc: BuildHoverCard and this
+  // mirror agree on the kind for readable and unreadable Calendar and Gmail rows and for Meet rows, which have no card
+  // (asleep, so Gmail's stored title count does not count).
+  it('keeps the title pill for a Calendar row whose account cannot be read and for Meet, as BuildHoverCard does', () => {
+    const rows: [string, string | null, HoverCardModel['kind']][] = [
+      ['https://calendar.google.com/calendar/u/1/r/week', 'https://calendar.google.com/calendar/u/1/r/day', 'preview'],
+      ['https://calendar.google.com/', 'https://calendar.google.com/calendar/u/0/r/day', 'preview'],
+      ['https://calendar.google.com/calendar/u/Work@Company.com/r', 'https://calendar.google.com/calendar/u/work@company.com/r/day', 'preview'],
+      ['https://meet.google.com/abc-defg-hij?authuser=2', null, 'title'],
+      ['https://meet.google.com/?account_id=work%40company.com', null, 'title'],
+      ['https://calendar.google.com/calendar/u/1/r?authuser=2', null, 'title'],
+      ['https://calendar.google.com/calendar/u/abc/r', null, 'title'],
+      ['https://calendar.google.com/a/company.com/', null, 'title'],
+      ['https://calendar.google.com/calendar/a/company.com/r', null, 'title'],
+      ['https://meet.google.com/?authuser=abc', null, 'title'],
+      ['https://meet.google.com/?authuser=1&authuser=2', null, 'title'],
+      ['https://meet.google.com/?authuser=1&account_id=2', null, 'title'],
+      ['https://mail.google.com/mail/u/1/#inbox', null, 'title'],
+      ['https://mail.google.com/a/company.com/', null, 'title'],
+      ['https://mail.google.com/mail/u/1/?authuser=2', null, 'title']
+    ]
+    for (const [url, live, kind] of rows) {
+      expect(livePreviewUrl(url), url).toBe(live)
+      const m = hoverCardModel({ ...base, title: '(3) Inbox', url, lifecycle: 'unloaded' })
+      expect(m.kind, url).toBe(kind)
+      if (kind === 'title') expect(m, url).toMatchObject({ site: null, width: HOVER_CARD.maxPill + 2 * HOVER_CARD.margin, height: HOVER_CARD.pill + 2 * HOVER_CARD.margin })
+    }
+    // Calendar's card always reads the account's day view of today, whatever view or day the tab is on.
+    for (const url of ['https://calendar.google.com/calendar/u/1/r/week/2026/11/11?pli=1#x', 'https://calendar.google.com/calendar/u/1/r/eventedit/a%2Fb', 'https://calendar.google.com/calendar/u/1/settings', 'https://calendar.google.com/calendar/r?authuser=1']) {
+      expect(livePreviewUrl(url), url).toBe('https://calendar.google.com/calendar/u/1/r/day')
+    }
+    // A live Gmail row's own title count gives the mail card whatever its account; the feed is what needs the account.
+    expect(hoverCardModel({ ...base, title: 'Inbox (3) - me@company.com - Gmail', url: 'https://mail.google.com/a/company.com/', lifecycle: 'live', titleUnread: 3 }).kind).toBe('mail')
+    expect(googleAccount('https://mail.google.com/mail/u/0/?account_id=Bob%40X.com')).toBeNull()
+    expect(googleAccount('https://mail.google.com/mail?account_id=Bob@X.com&authuser=bob@x.com')).toBe('bob@x.com')
+    for (const junk of ['not a url', '', 'https://meet.google.com/?authuser=', 'https://meet.google.com/?authuser=a@b@c', 'https://calendar.google.com/calendar/u/123/']) expect(googleAccount(junk), junk).toBeNull()
   })
   it('hangs the card 11 right of and 12 below the pointer, inside the window', () => {
     const m = hoverCardModel(base)
@@ -127,7 +255,7 @@ describe('hover card', () => {
   })
 })
 
-// ---- F12 row order: favorites, visible pinned rows, Today; folders collapsed and expanded, active descendant counted.
+// ---- Row order: favorites, visible pinned rows, Today; folders collapsed and expanded, active descendant counted.
 
 const P = randomUUID()
 const Q = randomUUID()
@@ -156,7 +284,45 @@ function fixture() {
   return { s, ids, A, B, names, folder }
 }
 
-describe('sidebarOrder (F12)', () => {
+describe('closed folders (Settings, Advanced, Sidebar)', () => {
+  // clu_tab_tree_unittest.cc has the same case for the browser's row keys.
+  it('list their loaded tabs with the active one, in the folder’s order, while the setting is on', () => {
+    const { s, ids, A, names, folder } = fixture()
+    folder(A).collapsed = true
+    const live = (name: string) => {
+      const t = s.tabs[ids[name] ?? '']
+      if (t) t.lifecycle = 'live'
+    }
+    live('b1')
+    live('a2')
+    const w = s.windows[W]
+    if (w) w.activeTabId = ids.a1 ?? null
+    const asleep = s.tabs[ids.b2 ?? '']
+    if (asleep) asleep.lifecycle = 'hibernated'
+    expect(names(sidebarOrder(s, W))).toEqual(['f1', 'f2', 'p1', 'a1', 'p2', 't1', 't2'])
+    s.settings.global[FOLDER_LOADED_TABS_KEY] = true
+    expect(names(sidebarOrder(s, W))).toEqual(['f1', 'f2', 'p1', 'a1', 'b1', 'a2', 'p2', 't1', 't2'])
+  })
+
+  it('name at most three different icons, subfolders included', () => {
+    const { s, ids, A } = fixture()
+    const icon = (name: string, src: string | null) => {
+      const t = s.tabs[ids[name] ?? '']
+      if (t) t.favicon = src
+    }
+    icon('a1', 'data:a')
+    icon('b1', 'data:a')
+    icon('b2', null)
+    icon('a2', 'data:b')
+    expect(folderIcons(s, A)).toEqual(['data:a', 'data:b'])
+    icon('b1', 'data:c')
+    icon('b2', 'data:d')
+    expect(folderIcons(s, A)).toEqual(['data:a', 'data:c', 'data:d'])
+    expect(folderIcons(s, 'gone')).toEqual([])
+  })
+})
+
+describe('sidebarOrder', () => {
   it('expanded: favorites, every pinned tab depth first, then Today; folder rows do not count', () => {
     const { s, names } = fixture()
     expect(names(sidebarOrder(s, W))).toEqual(['f1', 'f2', 'p1', 'a1', 'b1', 'b2', 'a2', 'p2', 't1', 't2'])

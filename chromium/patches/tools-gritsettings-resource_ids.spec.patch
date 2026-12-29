@@ -23,7 +23,7 @@ index 3d8a3243322e2160ef29f062a6072ef0ce7094db..2cd432423c45eba789da8016affcf88e
 +    "META": {"sizes": {"includes": [500]}},
 +    "includes": [10220],
 +  },
-+  # Clu: the alternate app icons (docs/chromium/icons.md).
++  # Clu: the alternate app icons.
 +  "clu/browser/app_icon/clu_app_icon_resources.grd": {
 +    "includes": [10240],
 +  },

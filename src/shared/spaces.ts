@@ -1,4 +1,4 @@
-// Spaces types and validators (docs/plan/03-spaces.md "Shared types"). Pure; used by main and the UI.
+// Spaces types and validators. Pure; used by main and the UI.
 import { isUuid } from './schema'
 import { SPACE_COLORS, type SpaceColor } from './types'
 
@@ -75,7 +75,7 @@ export function spaceLetter(name: string): string {
 /** A new space's color when none is chosen: the lavender default (`#dadbf1` to `#efe4e4`). */
 export const NEW_SPACE_COLOR: SpaceColor = 'indigo'
 
-/** Hex fill for each named color (the theme lane derives the accent from it when no theme is set). */
+/** Hex fill for each named color (the theme module derives the accent from it when no theme is set). */
 export const SPACE_COLOR_HEX: Record<SpaceColor, string> = {
   slate: '#64748b', red: '#ef4444', orange: '#f97316', amber: '#f59e0b', lime: '#84cc16', green: '#22c55e',
   teal: '#14b8a6', cyan: '#06b6d4', blue: '#3b82f6', indigo: '#6366f1', violet: '#8b5cf6', pink: '#ec4899'
@@ -87,7 +87,7 @@ export interface SpaceEditorProps { spaceId: string | null; view: 'space' | 'pro
 
 const tabsWord = (n: number, kind: string) => `${n} ${kind} ${n === 1 ? 'tab' : 'tabs'}`
 
-/** Title and body of the delete-space confirmation (docs/plan/03-spaces.md "Delete space"). */
+/** Title and body of the delete-space confirmation. */
 export function deleteSpaceText(name: string, pinned: number, today: number): { title: string; body: string } {
   const p = Math.max(0, Math.trunc(pinned) || 0)
   const t = Math.max(0, Math.trunc(today) || 0)

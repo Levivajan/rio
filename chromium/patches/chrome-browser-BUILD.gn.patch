@@ -1,29 +1,32 @@
 diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
-index f0f5299..28e7f87 100644
+index b2a20a729e8ccc1cb85e9fa0391d15e8dc605d47..83da17178daaa93719d6a6a952021ac644b94c53 100644
 --- a/chrome/browser/BUILD.gn
 +++ b/chrome/browser/BUILD.gn
-@@ -600,6 +600,7 @@ if (!is_android) {
+@@ -598,6 +598,8 @@ if (!is_android) {
        "//chrome/browser/ui/webui_browser",
        "//chrome/browser/ui/webui_browser:headers",
        "//chrome/common:chrome_features",
 +      "//clu/browser/ui/webui",
++      "//clu/browser/system",
        "//components/autofill/core/browser/ml_model/logging:mojo_bindings",
        "//components/browser_apis/bookmarks:mojom",
        "//components/browser_apis/browser_controls:mojom",
-@@ -1287,6 +1288,9 @@ source_set("core") {
+@@ -1294,6 +1296,11 @@ source_set("core") {
      "//chrome/common:version_header",
      "//chrome/common/compose:mojo_bindings",
      "//chrome/services/speech/buildflags",
 +    "//clu/browser/site:hooks",
 +    "//clu/browser/multitask:hooks",
++    "//clu/browser/reading:hooks",
 +    "//clu/browser/settings:hooks",
++    "//clu/browser/system:hooks",
      "//components/actor/core",
      "//components/actor/public/mojom:mojo_bindings",
      "//components/application_locale_storage",
-@@ -1835,6 +1839,7 @@ source_set("core") {
-       "//chrome/browser/ui/browser_window:create_browser_window",
+@@ -1856,6 +1863,7 @@ source_set("core") {
        "//chrome/browser/ui/cocoa",
        "//chrome/browser/ui/views:color_provider_browser_helper",
+       "//chrome/browser/ui/waap:window_creation",
 +      "//clu/browser/ui/cocoa:main_menu",
        "//chrome/browser/web_applications/os_integration/mac:web_app_shortcut_copier_lib",
        "//chrome/browser/webshare",

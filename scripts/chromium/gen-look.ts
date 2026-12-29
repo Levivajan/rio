@@ -1,4 +1,4 @@
-// The look tokens for C++ (M11, docs/chromium/m11.md): src/shared/look/tokens.ts and targets.ts written as
+// The look tokens for C++: src/shared/look/tokens.ts and targets.ts written as
 // chromium/clu/browser/ui/views/frame/clu_look_tokens.h, so the native layout, the window buttons, dialogs, the color
 // mixer and the CluLook* browser tests read the numbers the WebUIs use. gen-mojom.ts writes it with the rest.
 import { probeId, probesFor } from '../../src/shared/look/compare'
@@ -62,6 +62,9 @@ inline constexpr float kTrafficLightFirstCenterX = ${f(tl.firstCenterX)};
 inline constexpr float kTrafficLightCenterY = ${f(tl.centerY)};
 inline constexpr float kTrafficLightDiameter = ${f(tl.diameter)};
 inline constexpr float kTrafficLightPitch = ${f(tl.pitch)};
+// The sidebar's top row (toggle, back, forward) centers this far below the window's top (--top-row-y plus half
+// --top-row-h in the WebUI).
+inline constexpr float kTopRowCenterY = ${f(LOOK.sidebar.topRow.centerY)};
 
 // The sidebar docks in kSidebarShowMs and hides in kSidebarHideMs (0 would be one frame).
 inline constexpr int kSidebarShowMs = ${LOOK.sidebar.showMs};
@@ -84,6 +87,12 @@ inline constexpr float kMenuRadius = ${f(LOOK.menu.radius)};
 inline constexpr float kSplitRadius = ${f(LOOK.split.radius)};
 inline constexpr float kPeekRadius = ${f(LOOK.peek.radius)};
 inline constexpr int kPeekInsetY = ${LOOK.peek.insetY};
+// The Peek's button rail just outside the card's top-right corner (Rail in PeekChrome.tsx): buttons this size on this
+// pitch, this far right of the card, the first centered this far below its top.
+inline constexpr int kPeekButtonSize = ${LOOK.peek.buttonSize};
+inline constexpr int kPeekButtonPitch = ${LOOK.peek.buttonPitch};
+inline constexpr int kPeekButtonGap = ${LOOK.peek.buttonGap};
+inline constexpr float kPeekFirstButtonCenterY = ${f(LOOK.peek.firstButtonCenterY)};
 
 // The fixed colors, light and dark (LOOK.color in tokens.ts, same order).
 struct Palette {

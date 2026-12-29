@@ -59,7 +59,9 @@ class CluLibraryBrowserTest : public InProcessBrowserTest {
     InProcessBrowserTest::SetUpOnMainThread();
     ASSERT_TRUE(CluShell::From(browser()));
     ASSERT_TRUE(content::WaitForLoadStop(shell().frame_contents()));
-    browser()->GetWindow()->SetBounds(gfx::Rect(40, 40, 1100, 760));
+    browser()->GetWindow()->SetBounds(
+        gfx::Rect(browser()->GetWindow()->GetBounds().origin(),
+                  gfx::Size(1100, 760)));
     ASSERT_TRUE(base::test::RunUntil([&] {
       views::test::RunScheduledLayout(
           BrowserView::GetBrowserViewForBrowser(browser()));
@@ -191,6 +193,13 @@ IN_PROC_BROWSER_TEST_F(CluLibraryBrowserTest, CluLibrarySpacesWideAfterQuickReop
     return !shell().sidebar_anim() &&
            shell().layout().sidebar_rect.width() > kLibraryWidth;
   }));
+  // The frame has the wide width before the close, or it sees no width change at all.
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return content::EvalJs(
+               frame(),
+               "document.querySelector('.clu-sidebar-frame').offsetWidth") ==
+           shell().layout().sidebar_rect.width();
+  }));
   const int wide = shell().layout().sidebar_rect.width();
 
   // Both in one task: the frame sees no closed state, only the width going back to 417.
@@ -261,6 +270,7 @@ IN_PROC_BROWSER_TEST_F(CluLibraryBrowserTest,
 // folder or names nothing is not found.
 IN_PROC_BROWSER_TEST_F(CluLibraryBrowserTest,
                        CluLibraryThumbnailsAreQuickLookPngDataUrls) {
+  base::ScopedAllowBlockingForTesting allow_blocking;
   base::ScopedTempDir downloads;
   base::ScopedTempDir media;
   {
@@ -303,6 +313,7 @@ IN_PROC_BROWSER_TEST_F(CluLibraryBrowserTest,
 // it at its own aspect inside a white frame, and no name under it (the tooltip carries the name).
 IN_PROC_BROWSER_TEST_F(CluLibraryBrowserTest,
                        CluLibraryMediaTileFramesTheThumbnailOnATintedTile) {
+  base::ScopedAllowBlockingForTesting allow_blocking;
   base::ScopedTempDir downloads;
   base::ScopedTempDir media;
   {
@@ -354,6 +365,7 @@ IN_PROC_BROWSER_TEST_F(CluLibraryBrowserTest,
 // inside the folder, refusing a taken name, a path and a rename without a name.
 IN_PROC_BROWSER_TEST_F(CluLibraryBrowserTest,
                        CluLibraryItemMenuRenamesInsideTheFolder) {
+  base::ScopedAllowBlockingForTesting allow_blocking;
   base::ScopedTempDir downloads;
   base::ScopedTempDir media;
   {
@@ -431,6 +443,7 @@ IN_PROC_BROWSER_TEST_F(CluLibraryBrowserTest,
 // names. With no press held (the drag ended before the file resolved) nothing drags and the file stays put; the drag
 // image is the QuickLook thumbnail fit in kLibraryDragPoints.
 IN_PROC_BROWSER_TEST_F(CluLibraryBrowserTest, CluLibraryFileDragIsTheFile) {
+  base::ScopedAllowBlockingForTesting allow_blocking;
   base::ScopedTempDir downloads;
   base::ScopedTempDir media;
   const std::string shot = "Screenshot 2026-11-10 at 18.00.00.png";
@@ -512,6 +525,7 @@ IN_PROC_BROWSER_TEST_F(CluLibraryBrowserTest,
 // the toast the URL copy shows, "Copied File" or "Copied Path", in the same toast stack. A missing file copies
 // nothing and shows no toast.
 IN_PROC_BROWSER_TEST_F(CluLibraryBrowserTest, CluLibraryCopyShowsACopiedToast) {
+  base::ScopedAllowBlockingForTesting allow_blocking;
   base::ScopedTempDir downloads;
   base::ScopedTempDir media;
   {
@@ -569,6 +583,7 @@ IN_PROC_BROWSER_TEST_F(CluLibraryBrowserTest, CluLibraryCopyShowsACopiedToast) {
 // data URL.
 IN_PROC_BROWSER_TEST_F(CluLibraryBrowserTest,
                        CluScreenshotArrivalHasAQuickLookThumbnail) {
+  base::ScopedAllowBlockingForTesting allow_blocking;
   base::ScopedTempDir downloads;
   base::ScopedTempDir media;
   {
@@ -611,7 +626,8 @@ IN_PROC_BROWSER_TEST_F(CluLibraryBrowserTest,
 // Right-click on a row of the bottom-left pop-up opens the Library's menu in a fixed layer that covers the
 // window. Once the row's rise animation filled forwards, and a filled transform animation keeps an element a
 // containing block in Blink, so the layer took the row's box and the menu opened off the window. With the shipped
-// frame CSS, once the rise ends a fixed layer inside a row covers the whole frame again.
+// frame CSS, once the rise ends a fixed layer inside a row covers the whole sidebar frame again, which starts at the
+// window's corner and is itself the containing block (will-change, for its slide); the page view covers the rest.
 IN_PROC_BROWSER_TEST_F(CluLibraryBrowserTest, CluArrivalMenuLayerCoversTheWindow) {
   ASSERT_EQ(true, content::EvalJs(frame(), content::JsReplace(
                                                kWaitForSelector,
@@ -638,7 +654,8 @@ IN_PROC_BROWSER_TEST_F(CluLibraryBrowserTest, CluArrivalMenuLayerCoversTheWindow
       const r = layer.getBoundingClientRect();
       anchor.remove();
       return [name, animations.length, Math.round(r.left), Math.round(r.top),
-              Math.round(r.width) === innerWidth,
+              Math.round(r.width) ===
+                  document.querySelector('.clu-sidebar-frame').offsetWidth,
               Math.round(r.height) === innerHeight].join('|');
     })())"));
 }
@@ -647,6 +664,7 @@ IN_PROC_BROWSER_TEST_F(CluLibraryBrowserTest, CluArrivalMenuLayerCoversTheWindow
 // that is not being renamed; the renamed row keeps its field and the typed name, and Enter renames the real file.
 IN_PROC_BROWSER_TEST_F(CluLibraryBrowserTest, CluArrivalRenameSurvivesANewArrival) {
   gfx::Animation::SetPrefersReducedMotionForTesting(true);
+  base::ScopedAllowBlockingForTesting allow_blocking;
   base::ScopedTempDir downloads;
   base::ScopedTempDir media;
   {
@@ -737,6 +755,7 @@ IN_PROC_BROWSER_TEST_F(CluLibraryBrowserTest, CluArrivalRenameSurvivesANewArriva
 // screenshots land and the rows shift, and the Library hover peek stays shut while the field is open.
 IN_PROC_BROWSER_TEST_F(CluLibraryBrowserTest, CluArrivalRenameActsOnTheRowClicked) {
   gfx::Animation::SetPrefersReducedMotionForTesting(true);
+  base::ScopedAllowBlockingForTesting allow_blocking;
   base::ScopedTempDir downloads;
   base::ScopedTempDir media;
   {
@@ -858,7 +877,7 @@ IN_PROC_BROWSER_TEST_F(CluLibraryBrowserTest, CluLibrarySpacesAreTintedCards) {
                                                kWaitForSelector, ".clu-space-card")));
   EXPECT_EQ(true, content::EvalJs(
                       frame(), content::JsReplace(
-                                   "!!document.querySelector(`.clu-space-card[data-space-id=\"${$1}\"]`)",
+                                   "!!document.querySelector('.clu-space-card[data-space-id=\"' + $1 + '\"]')",
                                    window().space_id())));
   EXPECT_EQ("163px|true|true|true|true|true|true", content::EvalJs(frame(), R"(
     (() => {

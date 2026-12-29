@@ -5,6 +5,7 @@
 #ifndef CLU_BROWSER_UI_WEBUI_BRIDGE_BRIDGE_VALIDATORS_H_
 #define CLU_BROWSER_UI_WEBUI_BRIDGE_BRIDGE_VALIDATORS_H_
 
+#include "clu/common/mojom/agent.mojom-forward.h"
 #include "clu/common/mojom/archive.mojom-forward.h"
 #include "clu/common/mojom/bridge.mojom-forward.h"
 #include "clu/common/mojom/capabilities.mojom-forward.h"
@@ -13,9 +14,11 @@
 #include "clu/common/mojom/data.mojom-forward.h"
 #include "clu/common/mojom/engine.mojom-forward.h"
 #include "clu/common/mojom/extensions.mojom-forward.h"
+#include "clu/common/mojom/groups.mojom-forward.h"
 #include "clu/common/mojom/multitask.mojom-forward.h"
 #include "clu/common/mojom/platform.mojom-forward.h"
 #include "clu/common/mojom/quality.mojom-forward.h"
+#include "clu/common/mojom/reading.mojom-forward.h"
 #include "clu/common/mojom/shell.mojom-forward.h"
 #include "clu/common/mojom/spaces.mojom-forward.h"
 #include "clu/common/mojom/split.mojom-forward.h"
@@ -52,6 +55,7 @@ bool IsValid(const mojom::TweakControls& value);
 bool IsValid(const mojom::OverlayRespondInput& value);
 bool IsValid(const mojom::OverlayCloseInput& value);
 bool IsValid(const mojom::CommandsRunInput& value);
+bool IsValid(const mojom::PlatformSetOpenAtLoginInput& value);
 bool IsValid(const mojom::ExternalAppRespondInput& value);
 bool IsValid(const mojom::LogWriteInput& value);
 bool IsValid(const mojom::HistoryQueryInputCursor& value);
@@ -60,15 +64,24 @@ bool IsValid(const mojom::HistoryDeleteVisitsInput& value);
 bool IsValid(const mojom::HistoryDeleteUrlInput& value);
 bool IsValid(const mojom::SettingsOpenInput& value);
 bool IsValid(const mojom::SettingsOpenBrowserInput& value);
+bool IsValid(const mojom::SettingsReadProfileInput& value);
+bool IsValid(const mojom::SettingsAddEngineInput& value);
+bool IsValid(const mojom::SettingsRemoveEngineInput& value);
+bool IsValid(const mojom::SettingsReadProfileTabsInput& value);
 bool IsValid(const mojom::SettingsSetInput& value);
 bool IsValid(const mojom::BrowsingDataOpenInput& value);
 bool IsValid(const mojom::BrowsingDataClearInputTypes& value);
 bool IsValid(const mojom::BrowsingDataClearInput& value);
+bool IsValid(const mojom::ImportDetectInput& value);
 bool IsValid(const mojom::ImportRunInputChrome& value);
 bool IsValid(const mojom::ImportRunInputArc& value);
+bool IsValid(const mojom::ImportRunInputBrowser& value);
+bool IsValid(const mojom::ImportRunInputFile& value);
+bool IsValid(const mojom::ImportRunInputSystem& value);
 bool IsValid(const mojom::ImportRunInput& value);
 bool IsValid(const mojom::SpacesCreateInput& value);
 bool IsValid(const mojom::SpacesUpdateInput& value);
+bool IsValid(const mojom::SpacesSetPrivacyInput& value);
 bool IsValid(const mojom::SpacesReorderInput& value);
 bool IsValid(const mojom::SpacesDeleteInput& value);
 bool IsValid(const mojom::SpacesSwitchInputSpaceId& value);
@@ -96,9 +109,6 @@ bool IsValid(const mojom::ZoomStepInput& value);
 bool IsValid(const mojom::MenuInvokeInput& value);
 bool IsValid(const mojom::PromptRespondInput& value);
 bool IsValid(const mojom::IssueActInput& value);
-bool IsValid(const mojom::PagePrintInput& value);
-bool IsValid(const mojom::PageDevtoolsInput& value);
-bool IsValid(const mojom::PageSavePageInput& value);
 bool IsValid(const mojom::DownloadActInput& value);
 bool IsValid(const mojom::DownloadFilesInput& value);
 bool IsValid(const mojom::DownloadFileActInput& value);
@@ -112,7 +122,12 @@ bool IsValid(const mojom::BlockingSetSiteEnabledInput& value);
 bool IsValid(const mojom::SiteControlsOpenInput& value);
 bool IsValid(const mojom::SiteControlsShareInput& value);
 bool IsValid(const mojom::SiteControlsSetDevModeInput& value);
+bool IsValid(const mojom::SiteControlsSetIgnoreCacheInput& value);
 bool IsValid(const mojom::SiteControlsDevToolInput& value);
+bool IsValid(const mojom::SiteControlsOpenPopupsInput& value);
+bool IsValid(const mojom::SiteControlsShowPopupsInput& value);
+bool IsValid(const mojom::SiteControlsAllowPopupsInput& value);
+bool IsValid(const mojom::SiteControlsShowCertificateInput& value);
 bool IsValid(const mojom::ExtensionsListInput& value);
 bool IsValid(const mojom::ExtensionsRemoveInput& value);
 bool IsValid(const mojom::ExtensionsOpenOptionsInput& value);
@@ -120,6 +135,7 @@ bool IsValid(const mojom::ExtensionsSetEnabledInput& value);
 bool IsValid(const mojom::ExtensionsInstallFromStoreInput& value);
 bool IsValid(const mojom::ExtensionsRespondInstallInput& value);
 bool IsValid(const mojom::ExtensionsRunActionInput& value);
+bool IsValid(const mojom::ExtensionsOpenActionMenuInput& value);
 bool IsValid(const mojom::ExtensionsSetPinnedInput& value);
 bool IsValid(const mojom::ExtensionsOpenMenuInput& value);
 bool IsValid(const mojom::TweaksGetInput& value);
@@ -136,6 +152,11 @@ bool IsValid(const mojom::TweaksClearZapsInput& value);
 bool IsValid(const mojom::TweaksListInput& value);
 bool IsValid(const mojom::TweaksSetEnabledForSiteInput& value);
 bool IsValid(const mojom::TweaksDeleteForSiteInput& value);
+bool IsValid(const mojom::CapturePreviewInput& value);
+bool IsValid(const mojom::CaptureCopyInput& value);
+bool IsValid(const mojom::WatchesListInput& value);
+bool IsValid(const mojom::WatchesUpdateInput& value);
+bool IsValid(const mojom::WatchesRemoveInput& value);
 bool IsValid(const mojom::TabsCreateInput& value);
 bool IsValid(const mojom::TabsActivateInput& value);
 bool IsValid(const mojom::TabsCloseInput& value);
@@ -167,13 +188,14 @@ bool IsValid(const mojom::ArchiveRestoreInput& value);
 bool IsValid(const mojom::ArchiveDeleteInput& value);
 bool IsValid(const mojom::ArchiveSetWidthInput& value);
 bool IsValid(const mojom::ArchiveClearTodayInput& value);
+bool IsValid(const mojom::ArchiveShareRioInput& value);
 bool IsValid(const mojom::SwitcherRespondInput& value);
 bool IsValid(const mojom::ShellSetSidebarWidthInput& value);
 bool IsValid(const mojom::ShellSetSidebarPeekInput& value);
 bool IsValid(const mojom::ShellHoldSidebarPeekInput& value);
 bool IsValid(const mojom::ShellOpenNavHistoryInput& value);
-bool IsValid(const mojom::ShellOpenToolbarMenuInput& value);
 bool IsValid(const mojom::ShellTooltipInput& value);
+bool IsValid(const mojom::ShellSetChromeInput& value);
 bool IsValid(const mojom::ThemeSetModeInput& value);
 bool IsValid(const mojom::ThemePreviewSpaceThemeInput& value);
 bool IsValid(const mojom::ThemeSetSpaceThemeInput& value);
@@ -188,6 +210,9 @@ bool IsValid(const mojom::CommandActionsInput& value);
 bool IsValid(const mojom::CommandSuggestInput& value);
 bool IsValid(const mojom::CommandDeleteEntryInput& value);
 bool IsValid(const mojom::CommandCopyUrlInput& value);
+bool IsValid(const mojom::CommandRunSkillInput& value);
+bool IsValid(const mojom::CommandAskPageInput& value);
+bool IsValid(const mojom::CommandShowOnPageInput& value);
 bool IsValid(const mojom::SplitCreateInput& value);
 bool IsValid(const mojom::SplitDropTabInput& value);
 bool IsValid(const mojom::SplitSwapInput& value);
@@ -202,12 +227,50 @@ bool IsValid(const mojom::SplitDragStateInput& value);
 bool IsValid(const mojom::MediaToggleInput& value);
 bool IsValid(const mojom::MediaPreviousInput& value);
 bool IsValid(const mojom::MediaNextInput& value);
+bool IsValid(const mojom::MediaDismissInput& value);
 bool IsValid(const mojom::MediaFocusInput& value);
+bool IsValid(const mojom::MediaPictureInPictureInput& value);
+bool IsValid(const mojom::MediaSeekInput& value);
+bool IsValid(const mojom::PeekSwipeInput& value);
+bool IsValid(const mojom::PeekExpandInput& value);
 bool IsValid(const mojom::PeekNavInput& value);
+bool IsValid(const mojom::PeekReaderInput& value);
 bool IsValid(const mojom::PeekAnimationDoneInput& value);
 bool IsValid(const mojom::MiniOpenInput& value);
 bool IsValid(const mojom::MiniMoveToSpaceInput& value);
 bool IsValid(const mojom::PerfMarkInput& value);
+bool IsValid(const mojom::AgentDecideInput& value);
+bool IsValid(const mojom::AgentStopInput& value);
+bool IsValid(const mojom::AgentResumeInput& value);
+bool IsValid(const mojom::AgentCopyLogInput& value);
+bool IsValid(const mojom::AgentStopSessionInput& value);
+bool IsValid(const mojom::AgentRemoveAlwaysInput& value);
+bool IsValid(const mojom::AgentAllowSpaceInput& value);
+bool IsValid(const mojom::AgentPlanSetupInput& value);
+bool IsValid(const mojom::AgentApplySetupInput& value);
+bool IsValid(const mojom::AgentDeleteNoteInput& value);
+bool IsValid(const mojom::GroupsCreateInput& value);
+bool IsValid(const mojom::GroupsUpdateInput& value);
+bool IsValid(const mojom::GroupsAddInput& value);
+bool IsValid(const mojom::GroupsRemoveTabsInput& value);
+bool IsValid(const mojom::GroupsMoveInput& value);
+bool IsValid(const mojom::GroupsUngroupInput& value);
+bool IsValid(const mojom::GroupsCloseInput& value);
+bool IsValid(const mojom::ContainersCreateInput& value);
+bool IsValid(const mojom::ContainersUpdateInput& value);
+bool IsValid(const mojom::ContainersRemoveInput& value);
+bool IsValid(const mojom::ContainersClearDataInput& value);
+bool IsValid(const mojom::ContainersSetTabsInput& value);
+bool IsValid(const mojom::ContainersSetSiteInput& value);
+bool IsValid(const mojom::ContainersSetSpaceDefaultInput& value);
+bool IsValid(const mojom::ReaderToggleInput& value);
+bool IsValid(const mojom::ReaderOpenLookInput& value);
+bool IsValid(const mojom::TranslateOpenInput& value);
+bool IsValid(const mojom::TranslateStartInput& value);
+bool IsValid(const mojom::TranslateShowOriginalInput& value);
+bool IsValid(const mojom::TranslateSetRuleInput& value);
+bool IsValid(const mojom::TranslateRulesInput& value);
+bool IsValid(const mojom::TranslateRemoveRuleInput& value);
 
 }  // namespace clu
 

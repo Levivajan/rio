@@ -1,4 +1,4 @@
-// Payload schemas used by more than one lane's contract.
+// Payload schemas used by more than one module's contract.
 import { finite, id, int, json, point, rect, str, url, z } from '../schema'
 import { SPACE_COLORS, SPACE_SYMBOLS } from '../types'
 
@@ -18,11 +18,12 @@ export const spaceTheme = () =>
       grain: finite().pipe(z.number().min(0).max(1))
     })
     .strict()
+/** `groupId`: the tab group the row joins there. Without it the row joins one only between two of its rows. */
 export const dropTarget = () =>
   z.union([
     z.object({ section: z.literal('favorite'), index: int(0, 10_000) }).strict(),
-    z.object({ section: z.literal('pinned'), spaceId: id(), parentId: id().nullable(), index: int(0, 10_000) }).strict(),
-    z.object({ section: z.literal('today'), spaceId: id(), index: int(0, 10_000) }).strict()
+    z.object({ section: z.literal('pinned'), spaceId: id(), parentId: id().nullable(), index: int(0, 10_000), groupId: id().optional() }).strict(),
+    z.object({ section: z.literal('today'), spaceId: id(), index: int(0, 10_000), groupId: id().optional() }).strict()
   ])
 export const commandId = () => z.string().regex(/^[a-zA-Z][a-zA-Z0-9]*(\.[a-zA-Z][a-zA-Z0-9]*)+$/).max(64)
 export const commandResult = () =>

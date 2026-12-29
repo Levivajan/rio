@@ -17,6 +17,14 @@ describe('TooltipSurface', () => {
     expect(tip).toHaveAttribute('data-closing')
   })
 
+  it('draws the chip and the second line', () => {
+    render(<TooltipSurface instance={instance({ label: 'Work', chip: 'Personal', detail: 'Below', keys: ['⌃', '1'] })} windowId={WIN} />)
+    const tip = screen.getByRole('tooltip')
+    expect(tip.querySelector('.clu-tooltip-chip')).toHaveTextContent('Personal')
+    expect(tip.querySelector('.clu-tooltip-detail')).toHaveTextContent('Below')
+    expect(tip).toHaveAttribute('data-detail')
+  })
+
   it('draws nothing for junk props and skips junk keys', () => {
     const { container } = render(<TooltipSurface instance={instance(null)} windowId={WIN} />)
     expect(container).toBeEmptyDOMElement()

@@ -17,7 +17,7 @@ index 08df6d9f5521d2c36f1e25c15ee7f6f6054c74fb..8b9736bffd05d8c7b6c0615c6ef00159
        case BrowserWindowInterface::Type::TYPE_NORMAL:
 -        return std::make_unique<BrowserViewTabbedLayoutImpl>(
 -            std::move(delegate), std::move(views));
-+        // Clu: normal windows use the Clu shell layout (docs/chromium/m2-shell.md).
++        // Clu: normal windows use the Clu shell layout.
 +        return clu::CreateBrowserViewCluLayout(std::move(delegate), browser,
 +                                               std::move(views));
        case BrowserWindowInterface::Type::TYPE_APP:
@@ -27,7 +27,7 @@ index 08df6d9f5521d2c36f1e25c15ee7f6f6054c74fb..8b9736bffd05d8c7b6c0615c6ef00159
              std::move(delegate), std::move(views), is_web_app);
        }
        case BrowserWindowInterface::Type::TYPE_POPUP:
-+        // Clu: its Mini window is a popup with the Clu layout (docs/chromium/m6.md).
++        // Clu: its Mini window is a popup with the Clu layout.
 +        if (clu::IsCreatingMiniWindow()) {
 +          return clu::CreateBrowserViewCluLayout(std::move(delegate), browser,
 +                                                 std::move(views));

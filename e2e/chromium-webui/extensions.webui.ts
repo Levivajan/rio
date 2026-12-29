@@ -1,10 +1,11 @@
-// M7 flows in the frame and overlay WebUIs over the FakeBridge (docs/chromium/m7.md): the action row with pinned
-// extensions inside Site controls (the sidebar has none) and its menu (pin, unpin, open), Site controls with the blocked count and the switch, the zap banner,
+// Extension flows in the frame and overlay WebUIs over the FakeBridge: the pinned extensions in the URL
+// pill, every extension in Site controls and its menu (pin, unpin, open), Site controls with the blocked count and the switch, the zap banner,
 // and an accessibility audit of the extensions menu. The browser side is clu_browsertests CluExtensions*,
 // CluBlocker* and CluTweaks*. Screenshots go to $CLU_SHOTS_DIR/chromium-m7-ui.
 import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import type { Frame, Page } from '@playwright/test'
+import { devHostText, devUrlText } from '../../src/shared/shell/urlDisplay'
 import { expect, harnessTest, state, WINDOW } from './fixture'
 
 const test = harnessTest('chromium-m7-ui')
@@ -49,7 +50,22 @@ async function openAllSettings(popover: import('@playwright/test').Locator) {
 
 test('the action row shows pinned actions; the menu lists, pins and opens every extension', async ({ ui }) => {
   await withExtensions(ui.page, ui.frame)
-  await expect(ui.frame.locator('[data-action-row]')).toHaveCount(0)
+  // The two pins sit in the pill and show with its buttons while the pointer is over the sidebar.
+  const pins = ui.frame.locator('[data-pinned-actions]')
+  await expect(pins.locator('[data-action]')).toHaveCount(2)
+  await expect(pins).toHaveCSS('opacity', '0')
+  await ui.page.mouse.move(130, 25)
+  await expect(pins).toHaveCSS('opacity', '1')
+  await ui.shot('pinned-in-pill')
+  const box = async (l: import('@playwright/test').Locator) => (await l.boundingBox()) ?? { x: 0, y: 0, width: 0, height: 0 }
+  const host = await box(ui.frame.locator('[data-shell="url-host"]'))
+  const first = await box(pins)
+  const copy = await box(ui.frame.locator('[data-shell="copy-url"]'))
+  expect(first.x).toBeGreaterThan(host.x + 40)
+  expect(first.x + first.width).toBeLessThanOrEqual(copy.x)
+  await pins.locator(`[data-action="${NOTES}"]`).click({ button: 'right' })
+  expect(((await hostCalls(ui.page, 'extensions.openActionMenu')) as { id: string }[]).map((c) => c.id)).toEqual([NOTES])
+  expect(await hostCalls(ui.page, 'tabs.openMenu')).toEqual([])
   let row = await openActionRow(ui)
   // The panel shows every extension with an action, pinned or not.
   await expect(row.locator('[data-action]')).toHaveCount(3)
@@ -73,16 +89,43 @@ test('the action row shows pinned actions; the menu lists, pins and opens every 
   await expect(menu.getByRole('button', { name: 'Unpin Research panel' })).toHaveAttribute('aria-pressed', 'true')
   await ui.shot('extensions-menu-pinned')
 
-  // Esc closes the menu; the new pin shows in the row.
+  // Esc closes the menu; the new pin shows in the row, with its mark.
   await ui.page.keyboard.press('Escape')
   await expect(menu).toHaveCount(0)
   row = await openActionRow(ui)
-  await expect(row.locator(`[data-action="${PANEL}"]`)).toBeVisible()
+  await expect(row.locator(`[data-action="${PANEL}"] .clu-site-controls-pin`)).toBeVisible()
 
   await openExtensionsMenu(ui)
   await menu.getByText('Research panel').click()
   await expect(menu).toHaveCount(0)
   expect(((await hostCalls(ui.page, 'extensions.runAction')) as { id: string }[]).at(-1)?.id).toBe(PANEL)
+})
+
+test('a blocked pop-up shows a sign in the URL pill, whose list opens it or allows the site', async ({ ui }) => {
+  await withExtensions(ui.page, ui.frame)
+  const sign = ui.frame.locator('[data-shell="blocked-popups"]')
+  await expect(sign).toHaveCount(0)
+  const tabId = (await state(ui)).windows[WINDOW]?.activeTabId ?? ''
+  const block = (n: number) =>
+    ui.page.evaluate(
+      ([id, count]) => (window as unknown as { cluFakeHost: { edit(path: string[], value: unknown): void } }).cluFakeHost.edit(['tabs', id, 'blockedPopups'], Array.from({ length: count }, (_, i) => ({ id: i + 1, url: `https://www.popup${i + 1}.example/offer` }))),
+      [tabId, n] as const
+    )
+  await block(2)
+  // No hover needed: the sign stays.
+  await ui.page.mouse.move(700, 400)
+  await expect(sign).toBeVisible()
+  await sign.click()
+  const list = ui.overlay.locator('.clu-blocked-popups')
+  await expect(list.locator('[data-popup]')).toHaveCount(2)
+  await settled(list)
+  await ui.shot('blocked-popups')
+  await list.getByRole('button', { name: 'Open popup1.example/offer' }).click()
+  await expect(list.locator('[data-popup]')).toHaveCount(1)
+  await list.getByRole('button', { name: /^Always Allow Pop-ups from / }).click()
+  await expect(list).toHaveCount(0)
+  await expect(sign).toHaveCount(0)
+  expect(await hostCalls(ui.page, 'siteControls.allowPopups')).toEqual([{ tabId }])
 })
 
 test('Site controls shows the blocked count and turns blocking off for the site', async ({ ui }) => {
@@ -122,18 +165,85 @@ test('the Developer Mode row turns on the strip above the card, whose tools run 
   const strip = ui.frame.locator('[data-shell="dev-strip"]')
   await expect(strip).toBeVisible()
   const before = await state(ui)
-  await expect(strip.locator('[data-dev-url]')).toHaveText(before.tabs[before.windows[WINDOW]?.activeTabId ?? '']?.url ?? '')
+  const url = before.tabs[before.windows[WINDOW]?.activeTabId ?? '']?.url ?? ''
+  await expect(strip.locator('[data-dev-url]')).toHaveText(devUrlText(url))
+  // Its row in the sidebar names the server.
+  await expect(ui.frame.locator('.clu-row-subtitle', { hasText: devHostText(url) ?? '' }).first()).toBeVisible()
   // The card sits under the 38 px band.
   expect(before.windows[WINDOW]?.shell.layout.pageRect.y).toBe(48)
   await ui.shot('dev-strip')
   await strip.getByRole('button', { name: 'Console' }).click()
+  // The globe opens DevTools on its Network panel (clu_site_handlers.cc, CluExtensionsDevModeStrip).
+  await strip.getByRole('button', { name: 'Network' }).click()
   await strip.getByRole('button', { name: 'Inspect element' }).click()
-  expect(await hostCalls(ui.page, 'siteControls.devTool')).toEqual([{ tool: 'console' }, { tool: 'inspect' }])
+  expect(await hostCalls(ui.page, 'siteControls.devTool')).toEqual([{ tool: 'console' }, { tool: 'network' }, { tool: 'inspect' }])
+  // The split button asks the browser for its native menu (SplitMenuItems in clu_menu_items.cc, covered by
+  // clu_menu_items_unittest), anchored at the button; no overlay menu opens.
+  const split = strip.getByRole('button', { name: 'Split' })
+  await split.click()
+  const box = await split.boundingBox()
+  const asks = ((await hostCalls(ui.page, 'tabs.openMenu')) as { menu: string; anchor: { width: number; height: number } }[]).filter((c) => c.menu === 'split')
+  expect(asks).toHaveLength(1)
+  const [ask] = asks
+  expect(ask?.anchor.width).toBeCloseTo(box?.width ?? 0, 0)
+  expect(ask?.anchor.height).toBeCloseTo(box?.height ?? 0, 0)
+  await expect(ui.overlay.getByRole('menu')).toHaveCount(0)
   await ui.page.mouse.move(130, 25)
   await ui.frame.locator('[data-site-controls-button]').click()
   await popover.locator('[data-dev-mode]').click()
   await expect(strip).toHaveCount(0)
   expect((await state(ui)).windows[WINDOW]?.shell.layout.pageRect.y).toBe(10)
+})
+
+// Turns on Developer Mode for the front page and returns the strip.
+async function devStrip(ui: { page: Page; frame: import('@playwright/test').FrameLocator; overlay: import('@playwright/test').FrameLocator }) {
+  await withExtensions(ui.page, ui.frame)
+  await ui.page.mouse.move(130, 25)
+  await ui.frame.locator('[data-site-controls-button]').click()
+  const popover = ui.overlay.locator('.clu-site-controls')
+  await popover.locator('[data-dev-mode]').click()
+  await ui.page.keyboard.press('Escape')
+  await expect(popover).toHaveCount(0)
+  const strip = ui.frame.locator('[data-shell="dev-strip"]')
+  await expect(strip).toBeVisible()
+  return strip
+}
+
+test("the strip's puzzle opens the extensions popover inside the window, every row ending in its pin", async ({ ui }) => {
+  const strip = await devStrip(ui)
+  await strip.getByRole('button', { name: 'Extensions' }).click()
+  const menu = ui.overlay.getByRole('dialog', { name: 'Extensions' })
+  await expect(menu).toBeVisible()
+  await settled(menu)
+  const box = await menu.boundingBox()
+  const width = await ui.page.evaluate(() => window.innerWidth)
+  expect((box?.x ?? 0) + (box?.width ?? 0)).toBeLessThanOrEqual(width - 8 + 0.5)
+  const rows = menu.locator('.clu-extensions-menu-item')
+  expect(await rows.count()).toBeGreaterThan(0)
+  for (const row of await rows.all()) {
+    const pin = row.locator('.clu-extensions-menu-pin')
+    await expect(pin).toBeInViewport({ ratio: 1 })
+    await expect(pin.locator('svg')).toBeVisible()
+  }
+  await expect(menu.locator('.clu-extensions-menu-pin[data-pinned="true"]').first()).toBeVisible()
+  await expect(menu.locator('.clu-extensions-menu-pin[data-pinned="false"]').first()).toBeVisible()
+  await ui.shot('dev-strip-puzzle')
+})
+
+test("the strip's puzzle opens on a profile with no extensions: the pill, a separator, Add Extension... and Manage Extensions...", async ({ ui }) => {
+  const strip = await devStrip(ui)
+  await ui.page.evaluate((id) => (window as unknown as { cluFakeHost: { edit(path: string[], value: unknown): void } }).cluFakeHost.edit(['windows', id, 'actionRow'], null), WINDOW)
+  await strip.getByRole('button', { name: 'Extensions' }).click()
+  const menu = ui.overlay.getByRole('dialog', { name: 'Extensions' })
+  await expect(menu).toBeVisible()
+  await expect(menu.locator('[data-profile-pill]')).not.toHaveText('')
+  await expect(menu.locator('.clu-extensions-menu-list')).toHaveCount(0)
+  await expect(menu.locator('.clu-extensions-menu-footer')).toHaveCSS('border-top-width', '1px')
+  await expect(menu.locator('.clu-extensions-menu-footer button')).toHaveText(['Add Extension...', 'Manage Extensions...'])
+  await settled(menu)
+  await ui.shot('dev-strip-puzzle-empty')
+  await menu.getByRole('button', { name: 'Manage Extensions...' }).click()
+  await expect(menu).toHaveCount(0)
 })
 
 test('Site controls lists the site\'s permissions, and a Block sticks when it opens again', async ({ ui }) => {

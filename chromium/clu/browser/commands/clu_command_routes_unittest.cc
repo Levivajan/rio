@@ -9,7 +9,9 @@
 
 #include "base/strings/strcat.h"
 #include "base/strings/string_number_conversions.h"
+#include "base/functional/bind.h"
 #include "chrome/app/chrome_command_ids.h"
+#include "clu/browser/commands/clu_shortcuts.h"
 #include "clu/browser/commands/command_table.h"
 #include "testing/gtest/include/gtest/gtest.h"
 
@@ -105,20 +107,35 @@ TEST(CluCommandRoutesTest, NoCommandBouncesBetweenCluAndChromium) {
   // Bookmarking and the avatar menu stay Chromium's.
   EXPECT_TRUE(CluCommandForChromeCommand(IDC_BOOKMARK_THIS_TAB).empty());
   EXPECT_TRUE(CluCommandForChromeCommand(IDC_SHOW_AVATAR_MENU).empty());
-  // Cmd+Shift+S is Save Page As again: Cmd+S is the sidebar key, never IDC_SAVE_PAGE (docs/chromium/m2-shell.md).
+  // Cmd+Shift+S is Save Page As again: Cmd+S is the sidebar key, never IDC_SAVE_PAGE.
   EXPECT_TRUE(CluCommandForChromeCommand(IDC_SAVE_PAGE).empty());
   EXPECT_EQ(ChromeCommandFor("page.savePage"), IDC_SAVE_PAGE);
-  // File ▸ Capture… is Chromium's region capture.
-  EXPECT_EQ(ChromeCommandFor("page.capture"), IDC_SHARING_HUB_SCREENSHOT);
+  // File ▸ Capture… is Clu's: it runs Chromium's region capture only when the window shows a page.
+  EXPECT_EQ(ChromeCommandFor("page.capture"), 0);
+  EXPECT_EQ(MenuTagFor(*FindCommand("page.capture")),
+            FindCommand("page.capture")->idc);
+  // View ▸ Developer's items are Chromium's, and the command bar and Settings, Shortcuts run the same ones.
+  for (const auto& [idc, id] : {std::pair(IDC_DEV_TOOLS, "page.devtools"),
+                                std::pair(IDC_DEV_TOOLS_CONSOLE, "page.console"),
+                                std::pair(IDC_DEV_TOOLS_INSPECT, "page.inspect"),
+                                std::pair(IDC_VIEW_SOURCE, "page.viewSource")}) {
+    EXPECT_EQ(ChromeCommandFor(id), idc) << id;
+    ASSERT_TRUE(FindCommand(id)) << id;
+    EXPECT_EQ(MenuTagFor(*FindCommand(id)), idc) << id;
+  }
+  // F12 opens Developer Tools too.
+  ASSERT_EQ(FindCommand("page.devtools")->alts.size(), 1u);
+  EXPECT_EQ(FindCommand("page.devtools")->alts[0].accelerator.key,
+            ui::VKEY_F12);
   EXPECT_EQ(ChromeCommandFor("commandbar.newTab"), 0);
   EXPECT_EQ(ChromeCommandFor("junk"), 0);
-  // M9: Cmd+Shift+J opens Chromium's downloads bubble through Clu (Chromium's command opens only the page), and
+  // Cmd+Shift+J opens Chromium's downloads bubble through Clu (Chromium's command opens only the page), and
   // Passwords is Chromium's password manager.
   EXPECT_EQ(CluCommandForChromeCommand(IDC_SHOW_DOWNLOADS), "downloads.open");
   EXPECT_EQ(ChromeCommandFor("downloads.open"), 0);
   EXPECT_EQ(MenuTagFor(*FindCommand("downloads.open")), IDC_SHOW_DOWNLOADS);
   EXPECT_EQ(ChromeCommandFor("passwords.open"), IDC_SHOW_PASSWORD_MANAGER);
-  // M8: History, Settings and Clear Browsing Data are Clu's own, on Chromium's menu items.
+  // History, Settings and Clear Browsing Data are Clu's own, on Chromium's menu items.
   EXPECT_EQ(CluCommandForChromeCommand(IDC_SHOW_HISTORY), "history.open");
   EXPECT_EQ(CluCommandForChromeCommand(IDC_OPTIONS), "settings.open");
   EXPECT_EQ(CluCommandForChromeCommand(IDC_CLEAR_BROWSING_DATA), "browsingData.open");
@@ -126,7 +143,7 @@ TEST(CluCommandRoutesTest, NoCommandBouncesBetweenCluAndChromium) {
   EXPECT_EQ(MenuTagFor(*FindCommand("settings.open")), IDC_OPTIONS);
 }
 
-// A focused Peek takes Chromium's page commands (docs/chromium/m6.md): each is a table command whose menu item is
+// A focused Peek takes Chromium's page commands: each is a table command whose menu item is
 // that Chromium command, so the menu, its key equivalent and Clu's own paths name the same id.
 TEST(CluCommandRoutesTest, PageCommandsMapChromiumMenuItemsToTableCommands) {
   constexpr std::pair<int, std::string_view> kExpected[] = {
@@ -157,7 +174,7 @@ TEST(CluCommandRoutesTest, PageCommandsMapChromiumMenuItemsToTableCommands) {
   }
 }
 
-// PLAN 8: router chords never reach the page, menu chords reach it first. Each menu item's tag answers
+// Router chords never reach the page, menu chords reach it first. Each menu item's tag answers
 // IsReservedCommandOrKey() the same way its route says.
 TEST(CluCommandRoutesTest, MenuTagsAreReservedExactlyForRouterChords) {
   for (const CommandSpec& spec : CommandTable()) {
@@ -185,6 +202,32 @@ TEST(CluCommandRoutesTest, MenuTagsAreReservedExactlyForRouterChords) {
   EXPECT_FALSE(IsReservedChromeCommand(IDC_BACK));
   EXPECT_FALSE(IsReservedChromeCommand(IDC_FIND));
   EXPECT_FALSE(IsReservedChromeCommand(0));
+}
+
+// Settings, Shortcuts, "…", Rio gets the keys first: every table key is reserved, the page sees none of them
+// first; back to the page's first, the menu keys reach the page again. Either change rebinds the key table.
+TEST(CluCommandRoutesTest, BrowserKeysFirstReservesEveryEntry) {
+  ResetShortcutsForTesting();
+  int changes = 0;
+  base::CallbackListSubscription subscription = AddShortcutsChangedCallback(
+      base::BindRepeating([](int* n) { ++*n; }, &changes));
+  ASSERT_FALSE(BrowserKeysFirst());
+  SetBrowserKeysFirst(true);
+  EXPECT_EQ(changes, 1);
+  for (const CommandSpec& spec : CommandTable()) {
+    EXPECT_TRUE(IsReservedEntry(spec)) << spec.id;
+  }
+  EXPECT_TRUE(IsReservedChromeCommand(IDC_FIND));
+  EXPECT_TRUE(IsReservedChromeCommand(IDC_BACK));
+  EXPECT_TRUE(
+      IsReservedChromeCommand(MenuTagFor(*FindCommand("sidebar.toggle"))));
+  SetBrowserKeysFirst(true);
+  EXPECT_EQ(changes, 1);
+  SetBrowserKeysFirst(false);
+  EXPECT_EQ(changes, 2);
+  EXPECT_FALSE(IsReservedEntry(*FindCommand("sidebar.toggle")));
+  EXPECT_FALSE(IsReservedChromeCommand(IDC_FIND));
+  ResetShortcutsForTesting();
 }
 
 TEST(CluCommandRoutesTest, RouterEntriesHaveMenusAndRouterAltsKeepTheirRoute) {

@@ -28,11 +28,15 @@ const surface = (instanceId: string, name: string, openedFrom: string | null, sl
   props: {}
 })
 
-function mount(children: OverlaySurfaceState[] = [], props: OverlaySurfaceState['props'] = {}, library = false) {
+// Main's answer to a close: { kept: true } when it keeps the peek under the pointer.
+let closeReply: { kept: boolean } | null = null
+
+function mount(children: OverlaySurfaceState[] = [], props: OverlaySurfaceState['props'] = {}, library = false, fullscreen = false) {
   const stub = stubClu({
-    'shell.setSidebarPeek': () => null,
+    'shell.setSidebarPeek': () => closeReply,
     'shell.holdSidebarPeek': () => null,
     'shell.pointerAlive': () => null,
+    'tabs.openMenu': () => ({ rename: null }),
     'archive.close': () => null,
     'window.close': () => null,
     'window.minimize': () => null,
@@ -45,6 +49,7 @@ function mount(children: OverlaySurfaceState[] = [], props: OverlaySurfaceState[
   const win = defaultWindowState({ id: WIN, kind: 'main', private: false, activeSpaceId: WIN })
   win.shell.sidebar.hidden = true
   win.shell.sidebar.peeking = true
+  win.fullscreen = fullscreen
   win.overlay.surfaces = [peek, ...children]
   state.windows = { [WIN]: win }
   state.archivePanel = library ? { [WIN]: true } : {}
@@ -67,7 +72,10 @@ function mount(children: OverlaySurfaceState[] = [], props: OverlaySurfaceState[
   return { stub, el, closes, holds, closeLibrary, setProps }
 }
 
-beforeEach(() => vi.useFakeTimers())
+beforeEach(() => {
+  vi.useFakeTimers()
+  closeReply = null
+})
 afterEach(() => vi.useRealTimers())
 
 describe('SidebarPeek', () => {
@@ -87,6 +95,19 @@ describe('SidebarPeek', () => {
       'window.minimize',
       'window.toggleFullscreen'
     ])
+  })
+
+  // Every close names this peek, so main drops a late one meant for an older peek; Escape says so, and
+  // only Escape closes the peek under the pointer.
+  it('a close names this peek and whether Escape asked', () => {
+    const { closes } = mount()
+    fireEvent.keyDown(window, { key: 'Escape' })
+    expect(closes()).toEqual([{ name: 'shell.setSidebarPeek', payload: { open: false, instanceId: PEEK, escape: true } }])
+  })
+
+  it('In full screen it draws no window buttons; the window has none until macOS slides its bar down', () => {
+    const { el } = mount([], {}, false, true)
+    expect(el.querySelector('[data-shell="peek-lights"]')).toBeNull()
   })
 
   it('pinned (no page open): floats in place with no slide and never slides out or closes', () => {
@@ -150,7 +171,7 @@ describe('SidebarPeek', () => {
     act(() => vi.advanceTimersByTime(PEEK_SLIDE_OUT_DONE_MS - 1))
     expect(closes()).toHaveLength(0)
     act(() => vi.advanceTimersByTime(1))
-    expect(closes()).toEqual([{ name: 'shell.setSidebarPeek', payload: { open: false } }])
+    expect(closes()).toEqual([{ name: 'shell.setSidebarPeek', payload: { open: false, instanceId: PEEK, escape: false } }])
   })
 
   it('main seeing the pointer back during the slide brings it back in', () => {
@@ -186,7 +207,39 @@ describe('SidebarPeek', () => {
     // The slide's last frame shows before it asks.
     expect(closes()).toHaveLength(0)
     act(() => vi.advanceTimersByTime(PEEK_SLIDE_OUT_DONE_MS - PEEK_SLIDE_OUT_MS))
-    expect(closes()).toEqual([{ name: 'shell.setSidebarPeek', payload: { open: false } }])
+    expect(closes()).toEqual([{ name: 'shell.setSidebarPeek', payload: { open: false, instanceId: PEEK, escape: false } }])
+  })
+
+  it('main keeping the peek under the pointer slides it back in, and a later leave slides it out again', async () => {
+    closeReply = { kept: true }
+    const { el, closes, setProps } = mount()
+    fireEvent.pointerEnter(el)
+    fireEvent.pointerLeave(el)
+    act(() => vi.advanceTimersByTime(PEEK_GRACE_MS + PEEK_SLIDE_OUT_DONE_MS))
+    expect(closes()).toHaveLength(1)
+    await act(async () => {
+      await Promise.resolve()
+    })
+    expect(el.dataset.leaving).toBe('false')
+    // Main's grace then runs out: the leaving prop slides it out again and asks once more.
+    closeReply = { kept: false }
+    act(() => setProps({ pinned: false, leaving: true }))
+    expect(el.dataset.leaving).toBe('true')
+    act(() => vi.advanceTimersByTime(PEEK_SLIDE_OUT_DONE_MS))
+    expect(closes()).toHaveLength(2)
+  })
+
+  it('a close main carries out leaves the panel slid out', async () => {
+    closeReply = { kept: false }
+    const { el, closes } = mount()
+    fireEvent.pointerEnter(el)
+    fireEvent.pointerLeave(el)
+    act(() => vi.advanceTimersByTime(PEEK_GRACE_MS + PEEK_SLIDE_OUT_DONE_MS))
+    expect(closes()).toHaveLength(1)
+    await act(async () => {
+      await Promise.resolve()
+    })
+    expect(el.dataset.leaving).toBe('true')
   })
 
   it('coming back during the slide keeps it', () => {
@@ -228,7 +281,7 @@ describe('SidebarPeek', () => {
     // Main finds the pointer off it (Escape or a page click with the pointer over the page): it slides out and closes.
     setProps({ leaving: true })
     act(() => vi.advanceTimersByTime(PEEK_SLIDE_OUT_DONE_MS))
-    expect(closes()).toEqual([{ name: 'shell.setSidebarPeek', payload: { open: false } }])
+    expect(closes()).toEqual([{ name: 'shell.setSidebarPeek', payload: { open: false, instanceId: PEEK, escape: false } }])
   })
 
   it("a row's rename field (Tabs ▸ New Folder… asked here) holds it and takes the keyboard until the rename ends", () => {
@@ -339,7 +392,7 @@ describe('SidebarPeek', () => {
       expect(el.dataset.leaving).toBe('true')
       setProps({ leaving: true })
       act(() => vi.advanceTimersByTime(PEEK_SLIDE_OUT_DONE_MS))
-      expect(closes()).toEqual([{ name: 'shell.setSidebarPeek', payload: { open: false } }])
+      expect(closes()).toEqual([{ name: 'shell.setSidebarPeek', payload: { open: false, instanceId: PEEK, escape: false } }])
     })
   }
 
@@ -355,7 +408,7 @@ describe('SidebarPeek', () => {
     setProps({ leaving: true })
     expect(el.dataset.leaving).toBe('true')
     act(() => vi.advanceTimersByTime(PEEK_SLIDE_OUT_DONE_MS))
-    expect(closes()).toEqual([{ name: 'shell.setSidebarPeek', payload: { open: false } }])
+    expect(closes()).toEqual([{ name: 'shell.setSidebarPeek', payload: { open: false, instanceId: PEEK, escape: false } }])
     expect(holds()).toHaveLength(2)
   })
 
@@ -375,6 +428,44 @@ describe('SidebarPeek', () => {
     act(() => vi.advanceTimersByTime(PEEK_SLIDE_OUT_DONE_MS))
     expect(closes()).toHaveLength(1)
     expect(holds()).toEqual([{ held: true }, { held: false }])
+  })
+
+  it("a row's native menu: the leave its closing sends starts no grace here; main decides through leaving", () => {
+    const { stub, el, closes, setProps } = mount()
+    act(() => vi.advanceTimersByTime(50))
+    fireEvent.pointerEnter(el)
+    const row = document.createElement('div')
+    row.dataset.tabId = 'tab-1'
+    el.appendChild(row)
+    fireEvent.contextMenu(row)
+    expect(stub.calls.filter((c) => c.name === 'tabs.openMenu').map((c) => (c.payload as { openedFrom?: string }).openedFrom)).toEqual([PEEK])
+    // Reveal Tab ran from it: the menu closes and sends a leave with the pointer still on the panel.
+    fireEvent.pointerLeave(el)
+    act(() => vi.advanceTimersByTime((PEEK_GRACE_MS + PEEK_SLIDE_OUT_DONE_MS) * 4))
+    expect(el.dataset.leaving).toBe('false')
+    expect(closes()).toHaveLength(0)
+    // Main's hold ended and it saw the pointer go: one slide, one close.
+    act(() => setProps({ pinned: false, leaving: true }))
+    expect(el.dataset.leaving).toBe('true')
+    act(() => vi.advanceTimersByTime(PEEK_SLIDE_OUT_DONE_MS))
+    expect(closes()).toEqual([{ name: 'shell.setSidebarPeek', payload: { open: false, instanceId: PEEK, escape: false } }])
+  })
+
+  it("after a row's native menu the pointer's next enter brings back the overlay's own grace", () => {
+    const { el, closes } = mount()
+    act(() => vi.advanceTimersByTime(50))
+    fireEvent.pointerEnter(el)
+    const row = document.createElement('div')
+    row.dataset.tabId = 'tab-1'
+    el.appendChild(row)
+    fireEvent.contextMenu(row)
+    fireEvent.pointerLeave(el)
+    act(() => vi.advanceTimersByTime(PEEK_GRACE_MS * 4))
+    expect(closes()).toHaveLength(0)
+    fireEvent.pointerEnter(el)
+    fireEvent.pointerLeave(el)
+    act(() => vi.advanceTimersByTime(PEEK_GRACE_MS + PEEK_SLIDE_OUT_DONE_MS))
+    expect(closes()).toHaveLength(1)
   })
 
   it('a surface opened from elsewhere is no child of it', () => {

@@ -62,8 +62,9 @@
 .clu-menu-popover-row[data-active] {
   background: color-mix(in srgb, var(--popover-accent, var(--accent)) 62%, #000);
 }
+/* A dimmed row: an opaque gray #797880 on the panel. */
 .clu-menu-popover-row:disabled {
-  color: rgb(244 244 246 / 40%);
+  color: #797880;
 }
 .clu-menu-popover-icon {
   display: inline-flex;
@@ -89,6 +90,6 @@
 }
 .clu-menu-popover-sep {
   height: 1px;
-  margin: 7.5px 16px;
+  margin: 8px 12px;
   background: rgb(255 255 255 / 14%);
 }

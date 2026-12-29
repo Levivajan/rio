@@ -1,0 +1,177 @@
+diff --git a/chrome/browser/renderer_context_menu/render_view_context_menu.cc b/chrome/browser/renderer_context_menu/render_view_context_menu.cc
+--- a/chrome/browser/renderer_context_menu/render_view_context_menu.cc
++++ b/chrome/browser/renderer_context_menu/render_view_context_menu.cc
+@@ -179,6 +179,8 @@
+ #include "chrome/common/webui_url_constants.h"
+ #include "chrome/grit/branded_strings.h"
+ #include "chrome/grit/generated_resources.h"
++#include "clu/browser/multitask/clu_multitask_hooks.h"
++#include "clu/browser/reading/clu_reading_hooks.h"
+ #include "components/autofill/content/browser/content_autofill_client.h"
+ #include "components/autofill/content/browser/content_autofill_driver.h"
+ #include "components/autofill/core/browser/suggestions/suggestion_hiding_reason.h"
+@@ -1197,7 +1199,10 @@ RenderViewContextMenu::RenderViewContextMenu(
+   observers_.AddObserver(&autofill_context_menu_manager_);
+ }
+ 
+-RenderViewContextMenu::~RenderViewContextMenu() = default;
++RenderViewContextMenu::~RenderViewContextMenu() {
++  // Clu: the rows of Open Link in Space go with the menu.
++  clu::ReleaseOpenLinkInSpaceMenu(this);
++}
+ 
+ void RenderViewContextMenu::MenuClosed(ui::SimpleMenuModel* source) {
+   if (source == &menu_model_) {
+@@ -1365,6 +1370,8 @@ void RenderViewContextMenu::InitMenu() {
+                                       params_.selection_text.empty() &&
+                                       !params_.is_editable;
+     AppendPageItems();
++    // Clu: Add Split View and Open Page in Mini Window.
++    clu::AppendPageItems(embedder_web_contents_, &menu_model_);
+   }
+ 
+   if (content_type_->SupportsGroup(ContextMenuContentType::ITEM_GROUP_LINK)) {
+@@ -1622,6 +1629,9 @@ void RenderViewContextMenu::InitMenu() {
+     AppendPrintPreviewItems();
+   }
+ 
++  // Clu: Search before Copy, and Capture Image under Save Image As.
++  clu::ArrangePageMenu(embedder_web_contents_, params_, &menu_model_);
++
+   // Remove any redundant trailing separator.
+   size_t count = menu_model_.GetItemCount();
+   if (count > 0 &&
+@@ -2071,6 +2081,15 @@ void RenderViewContextMenu::AppendLinkItems() {
+           IDC_CONTENT_CONTEXT_OPENLINKNEWTAB,
+           in_app ? IDS_CONTENT_CONTEXT_OPENLINKNEWTAB_INAPP
+                  : IDS_CONTENT_CONTEXT_OPENLINKNEWTAB);
++      // Clu: Open Link in Space.
++      if (ui::MenuModel* clu_spaces = clu::OpenLinkInSpaceMenu(
++              this, embedder_web_contents_, params_.link_url)) {
++        menu_model_.AddSubMenu(clu::kOpenLinkInSpaceCommandId,
++                               u"Open Link in Space", clu_spaces);
++      }
++      // Clu: Open Link in Peek and in Mini Window.
++      clu::AppendLinkItems(embedder_web_contents_, params_.link_url,
++                           &menu_model_);
+     }
+ 
+     if (show_open_in_new_window) {
+@@ -2274,6 +2293,9 @@ void RenderViewContextMenu::AppendCopyLinkLocationItem() {
+                                   params_.link_url.SchemeIs(url::kMailToScheme)
+                                       ? IDS_CONTENT_CONTEXT_COPYEMAILADDRESS
+                                       : IDS_CONTENT_CONTEXT_COPYLINKLOCATION);
++  // Clu: Copy Link as Markdown.
++  clu::AppendCopyLinkItems(embedder_web_contents_, params_.link_url,
++                           &menu_model_);
+   if (features::IsMenuSimplificationEnabled() && !params_.has_image_contents &&
+       GetLoadedReadingListModelForUrl(browser_context_, params_.link_url)) {
+     menu_model_.AddItemWithStringIdAndIcon(
+@@ -2968,13 +2990,8 @@ void RenderViewContextMenu::AppendTranslateItem() {
+     return;
+   }
+ 
+-  menu_model_.AddItemWithIcon(
+-      IDC_CONTENT_CONTEXT_TRANSLATE,
+-      l10n_util::GetStringFUTF16(
+-          IDS_CONTENT_CONTEXT_TRANSLATE,
+-          GetTargetLanguageDisplayName(/*is_full_page_translation=*/true)),
+-      ui::ImageModel::FromVectorIcon(vector_icons::kGTranslateIcon,
+-                                     ui::kColorMenuIcon, kTabMenuIconSize));
++  // Clu: opens Rio's Translate panel, which names the languages.
++  menu_model_.AddItem(IDC_CONTENT_CONTEXT_TRANSLATE, u"Translate Page\u2026");
+ }
+ 
+ void RenderViewContextMenu::AppendTranslateOrPartialTranslateItem() {
+@@ -3015,6 +3032,15 @@ void RenderViewContextMenu::AppendReadAnythingItem() {
+     return;
+   }
+ 
++  // Clu: Rio's Reader, not the side panel's reading mode.
++  if (const std::optional<std::u16string> reader =
++          clu::ReaderMenuTitle(embedder_web_contents_)) {
++    if (!reader->empty()) {
++      menu_model_.AddItem(IDC_CONTENT_CONTEXT_OPEN_IN_READING_MODE, *reader);
++    }
++    return;
++  }
++
+   // Show Read Anything option if it's not already open.
+   if (IsNormalBrowser() &&
+       !read_anything::ReadAnythingEntryPointController::IsUIShowing(
+@@ -3646,6 +3672,12 @@ bool RenderViewContextMenu::IsCommandIdEnabled(int id) const {
+     return params_.link_url.is_valid();
+   }
+ 
++  // Clu: Rio's items show only where they run (the submenu's rows run through
++  // their own model).
++  if (clu::IsPageMenuCommand(id)) {
++    return true;
++  }
++
+   // On ChromeOS a dedicated OTR profile is used for captive portal signin to
+   // protect user privacy. Since some policies prevent Incognito browsing,
+   // disable options that trigger navigation in the context menu.
+@@ -3684,7 +3716,7 @@ bool RenderViewContextMenu::IsCommandIdEnabled(int id) const {
+       return IsDevCommandEnabled(id);
+ 
+     case IDC_CONTENT_CONTEXT_TRANSLATE:
+-      return navigation_allowed && IsTranslateEnabled();
++      return navigation_allowed && clu::CanTranslatePage(embedder_web_contents_);
+ 
+     case IDC_CONTENT_CONTEXT_PARTIAL_TRANSLATE:
+       return navigation_allowed;
+@@ -4000,6 +4032,11 @@ void RenderViewContextMenu::OpenURLWithExtraHeaders(
+ }
+ 
+ void RenderViewContextMenu::ExecuteCommand(int id, int event_flags) {
++  // Clu: before the histogram of Chromium's ids, which stops at an unknown one.
++  if (clu::RunPageMenuCommand(id, embedder_web_contents_, params_)) {
++    return;
++  }
++
+   RenderViewContextMenuBase::ExecuteCommand(id, event_flags);
+   if (command_executed_) {
+     return;
+@@ -4391,7 +4428,7 @@ void RenderViewContextMenu::ExecuteCommand(int id, int event_flags) {
+       break;
+ 
+     case IDC_CONTENT_CONTEXT_TRANSLATE:
+-      ExecTranslate();
++      clu::TranslatePage(embedder_web_contents_);
+       break;
+ 
+     case IDC_CONTENT_CONTEXT_PARTIAL_TRANSLATE:
+@@ -5220,6 +5257,9 @@ void RenderViewContextMenu::ExecOpenCompose() {
+ #endif
+ 
+ void RenderViewContextMenu::ExecOpenInReadAnything() {
++  if (clu::ToggleReader(embedder_web_contents_)) {
++    return;
++  }
+   read_anything::ReadAnythingEntryPointController::ShowUI(
+       GetBrowser(),
+       read_anything::mojom::ReadAnythingOpenTrigger::kReadAnythingContextMenu);
+@@ -6258,19 +6298,12 @@ ToastController* RenderViewContextMenu::GetToastController() const {
+ }
+ 
+ bool RenderViewContextMenu::CanTranslate(bool menu_logging) {
+-  ChromeTranslateClient* chrome_translate_client =
+-      ChromeTranslateClient::FromWebContents(embedder_web_contents_);
+-  return chrome_translate_client &&
+-         chrome_translate_client->GetTranslateManager()->CanManuallyTranslate(
+-             menu_logging);
++  // Clu: Rio translates on the Mac; Google's servers refuse it.
++  return clu::CanTranslatePage(embedder_web_contents_);
+ }
+ 
+ bool RenderViewContextMenu::CanPartiallyTranslate() {
+-  ChromeTranslateClient* chrome_translate_client =
+-      ChromeTranslateClient::FromWebContents(embedder_web_contents_);
+-  return chrome_translate_client &&
+-         chrome_translate_client->GetTranslateManager()
+-             ->CanPartiallyTranslate();
++  return false;
+ }
+ 
+ void RenderViewContextMenu::MaybePrepareForLensQuery() {

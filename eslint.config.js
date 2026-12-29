@@ -31,7 +31,7 @@ export default tseslint.config(
       'no-restricted-imports': [
         'error',
         {
-          // The UI runs as Chromium WebUI with no Node (docs/chromium/m2-ui-bridge.md).
+          // The UI runs as Chromium WebUI with no Node.
           paths: [...builtinModules.map((name) => ({ name, message: 'No Node modules in the UI.' }))],
           patterns: [{ group: ['node:*'], message: 'No Node modules in the UI.' }]
         }

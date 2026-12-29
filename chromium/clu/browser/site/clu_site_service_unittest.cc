@@ -121,6 +121,27 @@ TEST_F(CluSiteServiceTest, SaveKeepsZapsAndTheSwitchAndReportsTheOldJs) {
   EXPECT_EQ(service->SetTweakEnabled("none.test", false), std::nullopt);
 }
 
+TEST_F(CluSiteServiceTest, AnImportedTweakNeverReplacesTheUsersOwn) {
+  std::unique_ptr<CluSiteService> service = Open();
+  SiteTweak tweak;
+  tweak.site = "a.test";
+  EXPECT_FALSE(service->AddImportedTweak(tweak));
+  tweak.css = "h1{}";
+  tweak.js = "x()";
+  tweak.enabled = false;
+  tweak.zaps.push_back(Zap{.selector = "#ad"});
+  EXPECT_TRUE(service->AddImportedTweak(tweak));
+  EXPECT_FALSE(service->Tweak("a.test")->enabled);
+  EXPECT_EQ(service->Tweak("a.test")->zaps[0].created_at, 1'800'000'000'000);
+  tweak.css = "h2{}";
+  EXPECT_FALSE(service->AddImportedTweak(tweak));
+  EXPECT_EQ(service->Tweak("a.test")->css, "h1{}");
+  tweak.site = "not a site";
+  EXPECT_FALSE(service->AddImportedTweak(tweak));
+  Close(std::move(service));
+  EXPECT_EQ(Open()->Tweak("a.test")->js, "x()");
+}
+
 TEST_F(CluSiteServiceTest, CodeOverTheCapIsRefusedAndNothingChanges) {
   std::unique_ptr<CluSiteService> service = Open();
   const std::string big(kMaxTweakCodeBytes + 1, 'a');

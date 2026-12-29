@@ -2,20 +2,66 @@ diff --git a/chrome/app/app-Info.plist b/chrome/app/app-Info.plist
 index 6fada0a2b1a1f4b5675fc657a3a7b2337e43c4a1..98fed6738876a9a3004002f169c4963555e9f9c9 100644
 --- a/chrome/app/app-Info.plist
 +++ b/chrome/app/app-Info.plist
-@@ -161,6 +161,12 @@
+@@ -161,6 +161,58 @@
  	<string>APPL</string>
  	<key>CFBundleSignature</key>
  	<string>${CHROMIUM_CREATOR}</string>
-+	<!-- Rio: user data in ~/Library/Application Support/Rio (docs/chromium/PLAN.md). -->
++	<!-- Rio: user data in ~/Library/Application Support/Rio. -->
 +	<key>CrProductDirName</key>
 +	<string>Rio</string>
-+	<!-- Rio: the Dock tile plug-in shows the chosen app icon while Rio is closed (docs/chromium/icons.md). -->
++	<!-- Rio: the Dock tile plug-in shows the chosen app icon while Rio is closed. -->
 +	<key>NSDockTilePlugIn</key>
 +	<string>RioDockTile.docktileplugin</string>
++	<!-- Rio: the Services Open in Rio and Send to Rio Space, for a selected web address (beta.shareToRio). -->
++	<key>NSServices</key>
++	<array>
++		<dict>
++			<key>NSMenuItem</key>
++			<dict>
++				<key>default</key>
++				<string>Open in ${CHROMIUM_SHORT_NAME}</string>
++			</dict>
++			<key>NSMessage</key>
++			<string>openInRio</string>
++			<key>NSPortName</key>
++			<string>${CHROMIUM_SHORT_NAME}</string>
++			<key>NSRequiredContext</key>
++			<dict>
++				<key>NSTextContent</key>
++				<string>URL</string>
++			</dict>
++			<key>NSSendTypes</key>
++			<array>
++				<string>public.utf8-plain-text</string>
++				<string>public.url</string>
++			</array>
++		</dict>
++		<dict>
++			<key>NSMenuItem</key>
++			<dict>
++				<key>default</key>
++				<string>Send to ${CHROMIUM_SHORT_NAME} Space</string>
++			</dict>
++			<key>NSMessage</key>
++			<string>sendToRioSpace</string>
++			<key>NSPortName</key>
++			<string>${CHROMIUM_SHORT_NAME}</string>
++			<key>NSRequiredContext</key>
++			<dict>
++				<key>NSTextContent</key>
++				<string>URL</string>
++			</dict>
++			<key>NSSendTypes</key>
++			<array>
++				<string>public.utf8-plain-text</string>
++				<string>public.url</string>
++			</array>
++		</dict>
++	</array>
  	<key>NSAppleScriptEnabled</key>
  	<true/>
  	<key>OSAScriptingDefinition</key>
-@@ -234,7 +240,7 @@
+@@ -234,7 +286,7 @@
  				<string>public.content</string>
  			</array>
  			<key>UTTypeDescription</key>
@@ -24,7 +70,7 @@ index 6fada0a2b1a1f4b5675fc657a3a7b2337e43c4a1..98fed6738876a9a3004002f169c49635
  			<key>UTTypeIcons</key>
  			<dict>
  				<key>UTTypeIconBadgeName</key>
-@@ -262,7 +268,7 @@
+@@ -262,7 +314,7 @@
  				<string>com.apple.web-internet-location</string>
  			</array>
  			<key>UTTypeDescription</key>

@@ -2,7 +2,7 @@
 // non-empty snapshot commit.
 import { useEffect, useRef } from 'react'
 import { markAfterPaint } from '../common/perf'
-import { useAppearance, useReducedMotion } from '../common/useReducedMotion'
+import { useAppearance, useReducedMotion, useReducedTransparency } from '../common/useReducedMotion'
 import { useCluState, useHasSnapshot, useWindowId } from '../common/useCluState'
 import { Frame } from './frame/Frame'
 import { Sidebar } from './sidebar/Sidebar'
@@ -12,7 +12,7 @@ import { MiniApp } from './multitask/MiniApp'
 // #endregion clu:multitask
 // #region clu:theme (edit only inside this block)
 import { Onboarding } from './theme/onboarding/Onboarding'
-import { useTintChrome } from './theme/ThemeBackground'
+import { usePublishChrome, useTintChrome } from './theme/ThemeBackground'
 // #endregion clu:theme
 
 const mode = new URLSearchParams(window.location.search).get('mode') === 'mini' ? 'mini' : 'main'
@@ -22,11 +22,15 @@ export function App() {
   const hasSnapshot = useHasSnapshot()
   const hasWindow = useCluState((s) => (windowId ? s.windows[windowId] !== undefined : false))
   const isPrivate = useCluState((s) => (windowId ? (s.windows[windowId]?.private ?? false) : false))
+  const isBlank = useCluState((s) => (windowId ? (s.windows[windowId]?.blank ?? false) : false))
   const announced = useRef(false)
   useReducedMotion()
+  useReducedTransparency()
   // #region clu:theme (edit only inside this block)
-  // The frame's chrome follows the space's tint, not only the mode.
-  useAppearance(useTintChrome())
+  // The frame's chrome follows the space's tint, not only the mode; the two-pane split's native pill follows it too.
+  const chrome = useTintChrome()
+  useAppearance(chrome)
+  usePublishChrome(chrome, mode === 'main' && hasSnapshot && hasWindow)
   // #endregion clu:theme
 
   useEffect(() => {
@@ -53,7 +57,7 @@ export function App() {
       {/* #region clu:platform (edit only inside this block) */}
       {/* #endregion clu:platform */}
       <Frame>
-        <Sidebar mode={isPrivate ? 'private' : 'main'} />
+        <Sidebar mode={isPrivate ? 'private' : isBlank ? 'blank' : 'main'} />
       </Frame>
     </>
   )

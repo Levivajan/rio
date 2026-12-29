@@ -10,6 +10,7 @@
 #include "base/time/time.h"
 #include "base/timer/timer.h"
 #include "clu/browser/ui/views/frame/clu_layout.h"
+#include "ui/gfx/geometry/point.h"
 #include "ui/gfx/geometry/point_f.h"
 #include "ui/gfx/geometry/rect.h"
 
@@ -17,7 +18,7 @@ namespace base {
 class TickClock;
 }  // namespace base
 
-// Hover peek (docs/plan/01-shell.md F4, docs/PLAN.md 12.3 third box), with the renderer's twin in
+// Hover peek, with the renderer's twin in
 // src/shared/shell/peek.ts. While the sidebar is hidden (or in focus mode) the layout
 // leaves a hot zone at the window's left edge (x 0 to 5, kPeekZoneX). The pointer reaching it, or moving left fast
 // enough to cross it between two samples, opens after kPeekDwell, with no button held. It opens the
@@ -65,6 +66,10 @@ inline constexpr base::TimeDelta kPeekReleaseSettle = base::Milliseconds(500);
 inline constexpr int kPeekBleed = 16;
 // A menu action's scroll in the open peek (Reveal Tab in Sidebar) holds it this long, then the grace applies.
 inline constexpr base::TimeDelta kPeekRevealSettle = base::Milliseconds(800);
+// A native menu opened from the peek sends its widget a leave when it closes, at a point that need not be the pointer's
+// (one left of the window with the pointer on the panel). A leave while a menu action holds the peek, or this soon after
+// a menu closed, is checked against the system pointer.
+inline constexpr base::TimeDelta kPeekMenuSettle = base::Milliseconds(500);
 
 // Where the peek goes for `layout`, in window coordinates: the sidebar rect plus the bleed, from the window's left
 // edge. Empty while the layout has no hot zone (the sidebar shows) or no sidebar width: nothing to peek.
@@ -79,6 +84,22 @@ bool ReachesPeekZone(const gfx::Rect& zone,
                      const std::optional<gfx::PointF>& previous,
                      base::TimeDelta gap,
                      bool buttons_down);
+
+// In full screen the pointer reaching the screen's top goes to macOS's bar window, and the floating
+// sidebar slid out and back during the bar's slide. A leave the peek's widget hears across the `panel`'s top edge
+// (at or above it, within its columns) while the window is `fullscreen` is the bar taking the pointer, not the pointer
+// going: the system pointer decides, as for a leave sent on the panel.
+bool LeaveIntoFullScreenBar(const gfx::Rect& panel,
+                            const gfx::PointF& at,
+                            bool fullscreen);
+
+// The system pointer at `cursor` (screen coordinates) in the coordinates of the window whose frame is at `frame` on
+// screen. In full screen the only place above the window is macOS's bar (the menu bar over a window placed
+// under a camera housing), so a pointer there counts at the window's top row: over the floating sidebar's column it is
+// still on the panel.
+gfx::Point PointerInWindow(const gfx::Point& cursor,
+                           const gfx::Rect& frame,
+                           bool fullscreen);
 
 // Whether a window surface closes the open peek when it shows (CluWindowSidebarPeek::Reconcile): a toast never does,
 // nor the peek itself, a surface opened from it, or one already open when it opened.
@@ -104,9 +125,12 @@ class CluSidebarPeek {
     // Whether the system pointer is inside `rect` (window coordinates) right now. A pointer that rests on the peek
     // without moving sends nothing, so the guard asks before it closes.
     virtual bool PointerInside(const gfx::Rect& rect) = 0;
-    // Whether the system pointer is over the open peek's panel `rect` (window coordinates, the bleed left out), asked
-    // every kPeekLeaveCheck while the pointer is on it.
+    // Whether the pointer is over the open peek's panel `rect` (window coordinates, the bleed left out), for the
+    // release decisions. The panel's own last event may answer it.
     virtual bool PointerOnPeek(const gfx::Rect& rect) = 0;
+    // Whether the system pointer is over the panel `rect` right now, asked every kPeekLeaveCheck while the pointer is
+    // on it. Never the panel's last event: that stays on the panel until the widget's late leave comes.
+    virtual bool PointerOnPanel(const gfx::Rect& rect) = 0;
     virtual bool PrefersReducedMotion() = 0;
     // The window shows no page: the hidden sidebar then floats and never retracts.
     virtual bool PinsPeek() = 0;
@@ -149,7 +173,8 @@ class CluSidebarPeek {
   // The pointer in the peek's WebUI at `x` (peek coordinates): over its sidebar it is inside, over the bleed it has
   // left.
   void PeekPointerAt(float x);
-  // The pointer left the peek's WebUI.
+  // The pointer left the peek's WebUI. While a menu action holds the peek, or within kPeekMenuSettle of a native menu
+  // closing, the system pointer decides: still on the panel, it is PeekLeaveWithPointerOn().
   void PeekPointerLeft();
   // The peek's WebUI said the pointer left, but the system pointer is still on the panel: it stays hovered and the
   // leave check watches the system pointer.
@@ -158,10 +183,10 @@ class CluSidebarPeek {
   void Alive();
   // Surfaces opened from the peek: its hover card and its row menu. While any is open the grace cannot close the peek
   // and the guard waits. When the last one closes, `pointer_taken` says it took the pointer (the native menu): the
-  // peek then counts as left until the pointer moves over it again.
+  // system pointer then says whether it is still on the panel.
   void SetChildren(int count, bool pointer_taken);
-  // A menu action acting inside the open peek (Reveal Tab's scroll) holds it as a child for `settle`; then the grace
-  // applies as when a child closes.
+  // A menu action acting inside the open peek (Reveal Tab's scroll) holds it as a child for `settle`; then the system
+  // pointer decides (CheckPointer()): on the panel it stays, off it the grace runs.
   void HoldForAction(base::TimeDelta settle);
   // A hold just ended under a narrower panel (the Library's Back, Escape or its button): asks where the pointer
   // is, since the panel may have narrowed out from under it with no event. Off the panel the grace runs; on it the
@@ -179,6 +204,8 @@ class CluSidebarPeek {
   bool hovered() const { return hovered_; }
   // The grace ran out and the peek is sliding out.
   bool leaving() const { return leaving_; }
+  // The grace runs or the peek is sliding out: it goes unless the pointer comes back.
+  bool retracting() const { return grace_.IsRunning() || leaving_; }
   int children() const { return children_; }
   bool dwell_running_for_testing() const { return dwell_.IsRunning(); }
   bool grace_running_for_testing() const { return grace_.IsRunning(); }
@@ -253,6 +280,8 @@ class CluSidebarPeek {
   base::TimeTicks leave_check_until_;
   // When the last hold ended (HoldReleased()).
   base::TimeTicks released_at_;
+  // When a native menu opened from the peek last closed (SetChildren() with `pointer_taken`).
+  base::TimeTicks menu_closed_at_;
 };
 
 }  // namespace clu

@@ -1,4 +1,4 @@
-/* Space theme editor (docs/chromium/parity-theme.md). The popover is a solid neutral gray whatever the space's
+/* Space theme editor. The popover is a solid neutral gray whatever the space's
    colors: #5f5f5f in dark, #f3eae8 in light with dark glyphs. It stays opaque: at 90% the page's text would
    show through the canvas, since the overlay has nothing behind it to blur. Its controls are the ink (--tp-ink) at alphas. */
 .clu-theme-picker {
@@ -15,8 +15,8 @@
   color: rgb(var(--tp-ink) / 62%);
   font-size: var(--fs-row);
   user-select: none;
-  /* Opening and closing are transitions, so Esc during the opening shrinks from wherever it is (docs/chromium/motion.md,
-     the theme editor). The whole popover scales up from its left middle out of 0.1 and fades in; the
+  /* Opening and closing are transitions, so Esc during the opening shrinks from wherever it is.
+     The whole popover scales up from its left middle out of 0.1 and fades in; the
      scale is a spring, at full size at 183 ms, 1.5% over at 240 ms, settled at 440 ms; the fade ends at 180 ms. */
   transform-origin: 0 50%;
   transform: scale(0.1);
@@ -24,6 +24,12 @@
   transition:
     transform 440ms linear(0, 0.1 4%, 0.3 9%, 0.5 13%, 0.66 18%, 0.77 23%, 0.85 27%, 0.9 31%, 0.95 36%, 1 42%, 1.012 50%, 1.017 56%, 1.015 64%, 1.009 71%, 1.004 80%, 1.001 91%, 1),
     opacity 180ms linear(0, 0.2 9%, 0.33 22%, 0.46 32%, 0.62 45%, 0.78 55%, 0.89 64%, 0.95 73%, 0.98 86%, 1);
+}
+/* From the space menu it starts 290 ms after the menu closes, so the menu's selection blink and fade finish first
+   and the editor shows about 0.56 s after the click. A button or a command has no menu to wait for and opens at
+   once. */
+.clu-theme-picker[data-after-menu] {
+  transition-delay: 290ms, 290ms;
 }
 .clu-theme-picker[data-shown] {
   transform: none;
@@ -250,6 +256,7 @@
   transition-property: transform;
   transition-timing-function: var(--ease-out);
 }
+/* The picked swatch wears no ring; aria-pressed still marks it. */
 .clu-tp-swatch {
   flex: none;
   width: 24px;
@@ -257,8 +264,21 @@
   border-radius: 50%;
   box-shadow: inset 0 0 0 1px rgb(0 0 0 / 14%);
 }
-.clu-tp-swatch[aria-pressed='true'] {
-  box-shadow: inset 0 0 0 1px rgb(0 0 0 / 14%), 0 0 0 2px rgb(var(--tp-ink) / 90%);
+/* Onboarding's swatches wear the space's grain: the window's 64 px tile at the window's opacity, sized back up
+   against the card's zoom so a grain dot is as big as in the window. */
+.clu-theme-picker[data-inline] .clu-tp-swatch {
+  position: relative;
+  overflow: hidden;
+}
+.clu-theme-picker[data-inline] .clu-tp-swatch::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background-image: var(--clu-tp-swatch-grain, none);
+  background-size: calc(64px / var(--clu-ob-look-zoom, 1));
+  opacity: var(--clu-tp-swatch-grain-opacity, 0);
+  pointer-events: none;
 }
 
 /* The intensity slider: a white 6% pill, the wave (white 62% left of the thumb, 25% right of it) and the thumb. */
@@ -301,10 +321,13 @@
   cursor: grab;
   touch-action: none;
 }
-/* The knob is a dark shaded sphere lit from above with a lighter rim. */
-.clu-tp-knob {
-  position: relative;
+/* The knob is a dark shaded sphere lit from above with a lighter rim, and the "Cycle noise texture" button, the
+   dial's sibling over its center, above the ring: scoped to the picker so its button reset leaves the fill alone. */
+.clu-theme-picker .clu-tp-knob {
+  position: absolute;
+  z-index: 1;
   border-radius: 50%;
+  cursor: pointer;
   background: radial-gradient(circle at 50% 28%, #4d4d4d, #2a2a2a 62%, #1f1f1f);
   box-shadow:
     inset 0 0 0 1px rgb(255 255 255 / 16%),
@@ -325,6 +348,8 @@
   position: absolute;
   inset: 0;
   overflow: visible;
+  /* Presses on the ring reach the dial under it. */
+  pointer-events: none;
 }
 .clu-tp-dot-on {
   fill: rgb(var(--tp-ink) / 55%);

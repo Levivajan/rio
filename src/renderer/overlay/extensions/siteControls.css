@@ -12,7 +12,7 @@
   border-radius: 21px;
   /* Tinted with the space color. Opaque: the overlay widget has no window behind it to blur, so any
      translucency shows the sidebar's rows sharp through the panel. */
-  background: color-mix(in srgb, var(--tint) 30%, var(--surface));
+  background: var(--panel-bg);
   backdrop-filter: blur(24px) saturate(1.4);
   box-shadow: 0 0.5px 1.5px rgb(0 0 0 / 14%);
   color: var(--ink);
@@ -147,7 +147,7 @@
 .clu-site-controls .clu-site-controls-tile:hover {
   background: color-mix(in srgb, var(--ink) 10%, var(--surface));
 }
-.clu-site-controls-tile[aria-disabled='true'] img {
+.clu-site-controls-tile[data-idle='true'] img {
   opacity: 0.45;
 }
 /* The extension icon is about 14 pt, its badge chip on the icon's bottom right corner. */
@@ -167,6 +167,13 @@
   font-size: 8px;
   font-weight: 600;
   line-height: 10px;
+}
+/* A pinned extension (it shows in the URL field too) carries a small pin on its tile's top right corner. */
+.clu-site-controls-pin {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  color: color-mix(in srgb, var(--ink) 55%, transparent);
 }
 .clu-site-controls-section h2 {
   margin: 4px 0 8px;
@@ -246,6 +253,14 @@
   background: color-mix(in srgb, var(--ink) 6%, transparent);
   font-size: 13px;
   font-weight: 600;
+}
+button.clu-site-controls-security {
+  border: 0;
+  color: inherit;
+  font-family: inherit;
+}
+button.clu-site-controls-security:hover {
+  background: color-mix(in srgb, var(--ink) 11%, transparent);
 }
 .clu-site-controls .clu-site-controls-more {
   width: 32px;

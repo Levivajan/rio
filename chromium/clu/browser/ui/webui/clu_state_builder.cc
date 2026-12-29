@@ -27,6 +27,12 @@ base::Value Null() {
   return base::Value();
 }
 
+// A time on the browser's monotonic clock, in milliseconds; null without one.
+base::Value BrowserClockMs(const std::optional<base::TimeTicks>& at) {
+  return at ? base::Value((*at - base::TimeTicks()).InMillisecondsF())
+            : Null();
+}
+
 base::Value OptionalString(const std::optional<std::string>& value) {
   return value ? base::Value(*value) : Null();
 }
@@ -66,6 +72,7 @@ base::DictValue UpdateValue(const UpdateSnapshot& update) {
   value.Set("checkedAt",
             update.checked_at ? base::Value(*update.checked_at) : Null());
   value.Set("dismissed", update.dismissed);
+  value.Set("installing", update.installing);
   return value;
 }
 
@@ -73,7 +80,12 @@ base::Value ImportValue(const std::optional<ImportProgressSnapshot>& p) {
   if (!p) {
     return Null();
   }
+  base::ListValue steps;
+  for (const ImportStepSnapshot& step : p->steps) {
+    steps.Append(base::DictValue().Set("id", step.id).Set("state", step.state).Set("count", step.count));
+  }
   return base::Value(base::DictValue()
+                         .Set("steps", std::move(steps))
                          .Set("source", p->source)
                          .Set("phase", p->phase)
                          .Set("done", p->done)
@@ -106,7 +118,13 @@ base::DictValue AppValue(const WindowSnapshot& s) {
                                   !s.off_the_record && s.persistent))
       .Set("import", ImportValue(s.import_progress))
       .Set("defaultBrowser", s.default_browser)
-      .Set("update", UpdateValue(s.update));
+      .Set("openAtLogin", s.open_at_login)
+      .Set("update", UpdateValue(s.update))
+      // A private window never shows the crash card.
+      .Set("crashNotice",
+           base::DictValue()
+               .Set("show", s.crash_notice && !s.off_the_record)
+               .Set("report", s.crash_report));
 }
 
 base::DictValue TabValue(const WindowSnapshot& s, const TabSnapshot& tab) {
@@ -146,14 +164,38 @@ base::DictValue TabValue(const WindowSnapshot& s, const TabSnapshot& tab) {
       .Set("favicon", OptionalString(tab.favicon))
       .Set("iconColor", OptionalString(tab.icon_color))
       .Set("unreadBadge", tab.unread_badge)
+      .Set("mailUnread", tab.mail_unread ? base::Value(*tab.mail_unread)
+                                         : Null())
+      .Set("mailAt", BrowserClockMs(tab.mail_at))
+      .Set("titleUnread", tab.title_unread ? base::Value(*tab.title_unread)
+                                           : Null())
+      .Set("titleAt", BrowserClockMs(tab.title_at))
       .Set("customIcon", OptionalString(tab.custom_icon))
       .Set("muted", tab.muted)
       .Set("lastActiveAt", tab.last_active_at)
       .Set("splitId", OptionalString(tab.split_id))
+      .Set("groupId", OptionalString(tab.group_id))
+      .Set("containerId", OptionalString(tab.container_id))
       .Set("internal", internal)
       // src/shared/state/split.ts
       .Set("mediaPlaying", tab.media_playing)
-      .Set("pip", OptionalString(tab.pip));
+      .Set("pip", OptionalString(tab.pip))
+      .Set("mediaPosition",
+           tab.media_position
+               ? base::Value(
+                     base::DictValue()
+                         .Set("positionMs", static_cast<double>(
+                                                tab.media_position->position_ms))
+                         .Set("durationMs", static_cast<double>(
+                                                tab.media_position->duration_ms))
+                         .Set("rate", tab.media_position->rate)
+                         .Set("at", tab.media_position->at))
+               : Null());
+  base::ListValue media_actions;
+  for (const std::string& action : tab.media_actions) {
+    media_actions.Append(action);
+  }
+  value.Set("mediaActions", std::move(media_actions));
   // src/shared/state/extensions.ts and tweaks.ts
   value.Merge(SiteTabValue(tab.site));
   return value;
@@ -187,7 +229,17 @@ base::DictValue SpaceValue(const WindowSnapshot& s, const SpaceSnapshot& space) 
       .Set("accent", SpaceAccentHex(space.theme, space.color))
       .Set("pinned", RefsValue(space.pinned))
       .Set("today", StringList(space.today))
-      .Set("pinnedCollapsed", space.pinned_collapsed);
+      .Set("pinnedCollapsed", space.pinned_collapsed)
+      .Set("containerId", OptionalString(space.container_id))
+      .Set("privacy", space.privacy
+                          ? base::Value(base::DictValue()
+                                            .Set("blockThirdPartyCookies",
+                                                 space.privacy->block_third_party_cookies)
+                                            .Set("keepNoHistory", space.privacy->keep_no_history)
+                                            .Set("archiveAfterHours",
+                                                 space.privacy->archive_after_hours)
+                                            .Set("allowAgents", space.privacy->allow_agents))
+                          : Null());
 }
 
 base::DictValue FolderValue(const FolderSnapshot& folder) {
@@ -198,6 +250,77 @@ base::DictValue FolderValue(const FolderSnapshot& folder) {
       .Set("icon", OptionalString(folder.icon))
       .Set("collapsed", folder.collapsed)
       .Set("children", RefsValue(folder.children));
+}
+
+base::DictValue GroupsValue(const std::vector<TabGroup>& groups) {
+  base::DictValue value;
+  for (const TabGroup& group : groups) {
+    value.Set(group.id, base::DictValue()
+                            .Set("id", group.id)
+                            .Set("spaceId", group.space_id)
+                            .Set("name", group.name)
+                            .Set("color", group.color)
+                            .Set("collapsed", group.collapsed));
+  }
+  return value;
+}
+
+base::DictValue ContainersValue(const WindowSnapshot& s) {
+  base::DictValue value;
+  for (const ProfileContainersSnapshot& profile : s.containers) {
+    base::ListValue list;
+    for (const Container& container : profile.containers) {
+      list.Append(base::DictValue()
+                      .Set("id", container.id)
+                      .Set("name", container.name)
+                      .Set("color", container.color));
+    }
+    value.Set(profile.profile_id, std::move(list));
+  }
+  return value;
+}
+
+base::DictValue ContainerSitesValue(const WindowSnapshot& s) {
+  base::DictValue value;
+  for (const ProfileContainersSnapshot& profile : s.containers) {
+    base::ListValue list;
+    for (const ContainerSite& site : profile.sites) {
+      list.Append(base::DictValue()
+                      .Set("host", site.host)
+                      .Set("containerId", site.container_id));
+    }
+    value.Set(profile.profile_id, std::move(list));
+  }
+  return value;
+}
+
+// spacePreviews: each row as the other profile's window would publish it, under that profile's id.
+base::DictValue SpacePreviewsValue(const WindowSnapshot& s) {
+  base::DictValue previews;
+  for (const SpacePreviewSnapshot& preview : s.space_previews) {
+    base::DictValue tabs;
+    for (const TabSnapshot& tab : preview.tabs) {
+      base::DictValue value = TabValue(s, tab);
+      value.Set("profileId", preview.profile_id);
+      tabs.Set(tab.id, std::move(value));
+    }
+    base::DictValue folders;
+    for (const FolderSnapshot& folder : preview.folders) {
+      folders.Set(folder.id, FolderValue(folder));
+    }
+    previews.Set(preview.space_id,
+                 base::DictValue()
+                     .Set("profileId", preview.profile_id)
+                     .Set("favorites", StringList(preview.favorites))
+                     .Set("pinned", RefsValue(preview.pinned))
+                     .Set("today", StringList(preview.today))
+                     .Set("pinnedCollapsed", preview.pinned_collapsed)
+                     .Set("activeTabId", OptionalString(preview.active_tab_id))
+                     .Set("tabs", std::move(tabs))
+                     .Set("folders", std::move(folders))
+                     .Set("groups", GroupsValue(preview.groups)));
+  }
+  return previews;
 }
 
 base::ListValue ToastsValue(const std::vector<ToastSnapshot>& toasts) {
@@ -244,6 +367,7 @@ base::DictValue ShellValue(const WindowSnapshot& s) {
       .Set("focusMode", s.chrome.focus_mode)
       .Set("toolbar", s.chrome.toolbar)
       .Set("titlebarReveal", s.titlebar_reveal)
+      .Set("titlebarCover", s.titlebar_cover)
       .Set("layout",
            base::DictValue()
                .Set("contentSize", base::DictValue()
@@ -391,12 +515,17 @@ base::Value PeekValue(const std::optional<PeekSnapshot>& peek) {
                          .Set("title", CapTitle(peek->title))
                          .Set("favicon", OptionalString(peek->favicon))
                          .Set("summary", OptionalString(peek->summary))
+                         .Set("reader", peek->reader ? base::Value(PeekReaderToValue(*peek->reader)) : Null())
                          .Set("canGoBack", peek->can_go_back)
+                         .Set("canGoForward", peek->can_go_forward)
+                         .Set("loading", peek->loading)
+                         .Set("blockedPopups",
+                              BlockedPopupsValue(peek->blocked_popups))
                          .Set("originRect", RectValue(peek->origin_rect))
                          .Set("cardRect", RectValue(peek->card_rect)));
 }
 
-// src/shared/state/extensions.ts ExtensionsTabFields of the Mini window's page.
+// src/shared/state/extensions.ts ExtensionsTabFields and PopupsTabFields of the Mini window's page.
 base::Value MiniPageValue(const std::optional<MiniSnapshot>& mini) {
   if (!mini) {
     return base::Value();
@@ -405,7 +534,14 @@ base::Value MiniPageValue(const std::optional<MiniSnapshot>& mini) {
                          .Set("site", OptionalString(mini->site.site))
                          .Set("blockedCount", mini->site.blocked_count)
                          .Set("blockingEnabled", mini->site.blocking_enabled)
-                         .Set("devMode", mini->site.dev_mode));
+                         .Set("devMode", mini->site.dev_mode)
+                         .Set("ignoreCache", mini->site.ignore_cache)
+                         .Set("blockedPopups",
+                              BlockedPopupsValue(mini->site.blocked_popups))
+                         // src/shared/state/reading.ts
+                         .Set("reader", ReaderValue(mini->site.reading))
+                         .Set("translation",
+                              TranslationValue(mini->site.reading)));
 }
 
 base::Value MiniValue(const std::optional<MiniSnapshot>& mini) {
@@ -418,6 +554,7 @@ base::Value MiniValue(const std::optional<MiniSnapshot>& mini) {
                          .Set("targetSpaceName", mini->target_space_name)
                          .Set("profileMismatch", mini->profile_mismatch)
                          .Set("confirming", mini->confirming)
+                         .Set("moving", mini->moving)
                          .Set("url", mini->url)
                          .Set("title", CapTitle(mini->title))
                          .Set("favicon", OptionalString(mini->favicon))
@@ -444,6 +581,7 @@ base::DictValue WindowValue(const WindowSnapshot& s) {
       .Set("id", s.window_id)
       .Set("kind", s.kind)
       .Set("private", s.off_the_record)
+      .Set("blank", s.blank)
       .Set("focused", s.focused)
       .Set("fullscreen", s.fullscreen)
       .Set("overlay",
@@ -455,10 +593,14 @@ base::DictValue WindowValue(const WindowSnapshot& s) {
       .Set("toasts", ToastsValue(s.toasts))
       // spaces.ts
       .Set("activeSpaceId", s.space_id)
+      .Set("spaceJump", s.space_jump)
+      .Set("switchTurns", s.switch_turns)
+      .Set("pageHeld", s.page_held)
       .Set("swipe", SwipeValue(s.swipe))
       .Set("wheel", base::DictValue()
                         .Set("phased", s.wheel.phased)
-                        .Set("lifts", s.wheel.lifts))
+                        .Set("lifts", s.wheel.lifts)
+                        .Set("touches", s.wheel.touches))
       // tabs.ts
       .Set("activeTabId", OptionalString(s.active_tab_id))
       .Set("sidebarRequest", SidebarRequestValue(s.sidebar_request))
@@ -474,6 +616,7 @@ base::DictValue WindowValue(const WindowSnapshot& s) {
       .Set("splitDrop", SplitDropValue(s.split_drop))
       .Set("splitView", SplitViewValue(s.split_view))
       .Set("mediaTabId", OptionalString(s.media_tab_id))
+      .Set("mediaBehind", StringList(s.media_behind))
       // multitask.ts
       .Set("peek", PeekValue(s.peek))
       .Set("mini", MiniValue(s.mini))
@@ -548,6 +691,13 @@ GlobalSettingsSnapshot& GlobalSettingsSnapshot::operator=(
 }
 GlobalSettingsSnapshot::~GlobalSettingsSnapshot() = default;
 
+SpacePreviewSnapshot::SpacePreviewSnapshot() = default;
+SpacePreviewSnapshot::SpacePreviewSnapshot(const SpacePreviewSnapshot&) =
+    default;
+SpacePreviewSnapshot& SpacePreviewSnapshot::operator=(
+    const SpacePreviewSnapshot&) = default;
+SpacePreviewSnapshot::~SpacePreviewSnapshot() = default;
+
 ProfileSnapshot::ProfileSnapshot() = default;
 ProfileSnapshot::ProfileSnapshot(const ProfileSnapshot&) = default;
 ProfileSnapshot& ProfileSnapshot::operator=(const ProfileSnapshot&) = default;
@@ -593,6 +743,13 @@ SpaceSnapshot::SpaceSnapshot() = default;
 SpaceSnapshot::SpaceSnapshot(const SpaceSnapshot&) = default;
 SpaceSnapshot& SpaceSnapshot::operator=(const SpaceSnapshot&) = default;
 SpaceSnapshot::~SpaceSnapshot() = default;
+
+ProfileContainersSnapshot::ProfileContainersSnapshot() = default;
+ProfileContainersSnapshot::ProfileContainersSnapshot(
+    const ProfileContainersSnapshot&) = default;
+ProfileContainersSnapshot& ProfileContainersSnapshot::operator=(
+    const ProfileContainersSnapshot&) = default;
+ProfileContainersSnapshot::~ProfileContainersSnapshot() = default;
 
 FolderSnapshot::FolderSnapshot() = default;
 FolderSnapshot::FolderSnapshot(const FolderSnapshot&) = default;
@@ -674,9 +831,13 @@ base::DictValue StateWithoutTabs(const WindowSnapshot& s) {
             .Set("tabs.archiveAfterHours", s.archive_after_hours)
             .Set("search.engineId", s.search_engine_id));
   } else {
-    // One unsaved space: "Private" in a private window (PLAN 3.15), never in the switcher order of other windows.
-    const char* name = s.off_the_record ? kPrivateSpaceName : kHomeSpaceName;
-    const char* color = s.off_the_record ? kPrivateSpaceColor : kHomeSpaceColor;
+    // One unsaved space: "Private" in a private window, "Blank Window" in one, never in the switcher order
+    // of other windows.
+    const char* name = s.off_the_record ? kPrivateSpaceName
+                       : s.blank        ? kBlankSpaceName
+                                        : kHomeSpaceName;
+    const char* color =
+        s.off_the_record || s.blank ? kPrivateSpaceColor : kHomeSpaceColor;
     space_order.push_back(s.space_id);
     spaces.Set(s.space_id,
                base::DictValue()
@@ -685,12 +846,13 @@ base::DictValue StateWithoutTabs(const WindowSnapshot& s) {
                    .Set("icon", base::DictValue().Set("kind", "letter"))
                    .Set("color", color)
                    .Set("profileId", s.profile_id)
-                   .Set("ephemeral", s.off_the_record)
+                   .Set("ephemeral", s.off_the_record || s.blank)
                    .Set("theme", Null())
                    .Set("accent", SpaceColorHex(color))
                    .Set("pinned", base::ListValue())
                    .Set("today", StringList(strip_order))
-                   .Set("pinnedCollapsed", false));
+                   .Set("pinnedCollapsed", false)
+                   .Set("containerId", Null()));
   }
 
   base::DictValue archive_panel;
@@ -705,7 +867,11 @@ base::DictValue StateWithoutTabs(const WindowSnapshot& s) {
       .Set("windows", base::DictValue().Set(s.window_id, WindowValue(s)))
       .Set("splits", SplitsValue(s.splits))
       .Set("folders", std::move(folders))
+      .Set("groups", GroupsValue(s.groups))
+      .Set("containers", ContainersValue(s))
+      .Set("containerSites", ContainerSitesValue(s))
       .Set("spaceOrder", StringList(space_order))
+      .Set("spacePreviews", SpacePreviewsValue(s))
       .Set("favorites",
            base::DictValue().Set(s.profile_id, StringList(s.favorites)))
       .Set("downloads", DownloadRows(s.downloads, s.profile_id))
@@ -715,7 +881,8 @@ base::DictValue StateWithoutTabs(const WindowSnapshot& s) {
       .Set("settings", base::DictValue()
                            .Set("global", s.global_settings.values.Clone())
                            .Set("byProfile", std::move(settings_by_profile)))
-      .Set("historyRevision", 0);
+      .Set("historyRevision", 0)
+      .Set("agent", s.agent.value.Clone());
 }
 
 }  // namespace

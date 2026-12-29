@@ -1,7 +1,7 @@
 // Copyright 2026 The Rio Authors. All rights reserved.
 
 // The Peek and Mini window hooks of clu/browser/multitask/clu_multitask_hooks.h
-// (docs/chromium/m6.md section 3): chrome::Navigate() asks InterceptNavigate()
+//: chrome::Navigate() asks InterceptNavigate()
 // first, and CreateAndAddChromeThrottlesForNavigation() adds CluPeekThrottle to
 // every primary main-frame navigation.
 
@@ -12,6 +12,8 @@
 #include "base/task/sequenced_task_runner.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/navigator/browser_navigator_params.h"
+#include "clu/browser/agent/clu_agent_controller.h"
+#include "clu/browser/agent/clu_agent_downloads.h"
 #include "clu/browser/model/clu_model_service.h"
 #include "clu/browser/multitask/clu_multitask_hooks.h"
 #include "clu/browser/multitask/clu_peek_rules.h"
@@ -19,6 +21,7 @@
 #include "clu/browser/settings/clu_settings_registry.h"
 #include "clu/common/clu_urls.h"
 #include "clu/browser/ui/views/frame/clu_shell.h"
+#include "clu/browser/ui/webui/clu_container_guard.h"
 #include "clu/browser/ui/webui/clu_mini_windows.h"
 #include "clu/browser/ui/webui/clu_peek.h"
 #include "clu/browser/ui/webui/clu_settings_window.h"
@@ -40,7 +43,7 @@ namespace clu {
 
 namespace {
 
-// Settings, Links (docs/chromium/parity-settings.md): whether a Shift-click and a link to another site from a pinned
+// Settings, Links: whether a Shift-click and a link to another site from a pinned
 // tab or favorite open in Peek.
 void ApplyLinkSettings(PeekInput& input) {
   if (CluAppSettings* settings = CluAppSettings::Get()) {
@@ -101,7 +104,7 @@ PeekDisposition DispositionOf(WindowOpenDisposition disposition) {
 
 // A plain cross-host link click in a pinned tab or a favorite: the navigation
 // is cancelled and the URL opens in the window's Peek, so the source tab's URL
-// and history stay as they were (05 "Trigger: plain link click"). Form posts,
+// and history stay as they were. Form posts,
 // GET forms, script redirects and navigations without a gesture go on.
 class CluPeekThrottle : public content::NavigationThrottle {
  public:
@@ -142,13 +145,19 @@ class CluPeekThrottle : public content::NavigationThrottle {
         FROM_HERE,
         base::BindOnce(
             [](base::WeakPtr<CluWindowState> window, std::string row_id,
-               GURL url, content::Referrer referrer) {
-              if (window) {
-                window->multitask().peek().Open(row_id, url, referrer);
+               GURL url, content::Referrer referrer, std::string agent_tab) {
+              if (!window) {
+                return;
+              }
+              CluPeek& peek = window->multitask().peek();
+              peek.Open(row_id, url, referrer);
+              if (!agent_tab.empty() && peek.page()) {
+                CluAgentDownloadWatch::Note(peek.page(), agent_tab);
               }
             },
             window->GetWeakPtr(), row->id, handle->GetURL(),
-            content::Referrer(handle->GetReferrer())));
+            content::Referrer(handle->GetReferrer()),
+            CluAgentDownloadWatch::AgentTabOf(contents)));
     return CANCEL_AND_IGNORE;
   }
   const char* GetNameForLogging() override { return "CluPeekThrottle"; }
@@ -158,10 +167,11 @@ class CluPeekThrottle : public content::NavigationThrottle {
 
 void MaybeAddPeekThrottle(content::NavigationThrottleRegistry& registry) {
   content::NavigationHandle& handle = registry.GetNavigationHandle();
-  if (!handle.IsInPrimaryMainFrame() || !WindowOfTab(handle.GetWebContents())) {
-    return;
+  if (handle.IsInPrimaryMainFrame() && WindowOfTab(handle.GetWebContents())) {
+    registry.AddThrottle(std::make_unique<CluPeekThrottle>(registry));
   }
-  registry.AddThrottle(std::make_unique<CluPeekThrottle>(registry));
+  // After the Peek's: a link that opens in Peek takes its container there.
+  MaybeAddContainerGuard(registry);
 }
 
 bool InterceptNavigate(NavigateParams* params) {
@@ -187,12 +197,25 @@ bool InterceptNavigate(NavigateParams* params) {
     }
     return true;
   }
+  // An agent clicked: the tab or window the page opens for it is a tab behind what the user looks at, never Peek, so an
+  // agent at work takes no focus.
+  if (CluAgentController::Get().ActingOn(source)) {
+    const WindowOpenDisposition d = params->disposition;
+    if (d == WindowOpenDisposition::kNewForegroundTab ||
+        d == WindowOpenDisposition::kNewWindow ||
+        d == WindowOpenDisposition::kNewPopup) {
+      params->disposition = WindowOpenDisposition::kNewBackgroundTab;
+      params->window_action = NavigateParams::WindowAction::kNoAction;
+    }
+    PlaceNewPageInContainer(params, source);
+    return false;
+  }
   const bool sized = params->window_features.has_width ||
                      params->window_features.has_height ||
                      params->window_features.is_popup;
 
   // A Mini window holds one page: a link it opens in a new tab or window opens
-  // in another Mini window (05 "Limits and lifecycle"). Pages the page made
+  // in another Mini window. Pages the page made
   // itself (window.open with an opener) and sized popups stay Chromium's.
   if (window->shell().is_mini()) {
     const WindowOpenDisposition d = params->disposition;
@@ -205,12 +228,13 @@ bool InterceptNavigate(NavigateParams* params) {
     // Handled whenever a page opened, in a Mini window or (at the cap) as a
     // Today tab, so Chromium never opens it a second time.
     params->navigated_or_inserted_contents = mini_windows::Open(
-        window->profile(), params->url, /*command_bar=*/false);
+        window->profile(), params->url, /*command_bar=*/false, source);
     return params->navigated_or_inserted_contents != nullptr;
   }
 
   const TabNode* row = RowOf(window, source);
   if (!row) {
+    PlaceNewPageInContainer(params, source);
     return false;
   }
   PeekInput input;
@@ -231,16 +255,19 @@ bool InterceptNavigate(NavigateParams* params) {
                            ? params->original_user_gesture
                            : params->user_gesture;
   if (!gesture || ShouldPeek(input) != PeekDecision::kPeek) {
+    PlaceNewPageInContainer(params, source);
     return false;
   }
   CluPeek& peek = window->multitask().peek();
   if (params->contents_to_insert) {
-    params->navigated_or_inserted_contents =
-        peek.Adopt(row->id, std::move(params->contents_to_insert));
-  } else {
-    peek.Open(row->id, params->url, params->referrer);
-    params->navigated_or_inserted_contents = peek.page();
+    // Taken either way: the page became the Peek, or the hover preview of the
+    // same link was kept and the page deleted (null).
+    params->navigated_or_inserted_contents = peek.Adopt(
+        row->id, params->url, std::move(params->contents_to_insert));
+    return true;
   }
+  peek.Open(row->id, params->url, params->referrer);
+  params->navigated_or_inserted_contents = peek.page();
   return params->navigated_or_inserted_contents != nullptr;
 }
 

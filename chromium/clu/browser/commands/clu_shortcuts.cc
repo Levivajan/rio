@@ -35,6 +35,12 @@ constexpr NamedKey kNamedKeys[] = {
     {"Backspace", ui::VKEY_BACK}, {"Enter", ui::VKEY_RETURN},
     {"Escape", ui::VKEY_ESCAPE}, {"Esc", ui::VKEY_ESCAPE},
     {"Space", ui::VKEY_SPACE},
+    {"F1", ui::VKEY_F1},         {"F2", ui::VKEY_F2},
+    {"F3", ui::VKEY_F3},         {"F4", ui::VKEY_F4},
+    {"F5", ui::VKEY_F5},         {"F6", ui::VKEY_F6},
+    {"F7", ui::VKEY_F7},         {"F8", ui::VKEY_F8},
+    {"F9", ui::VKEY_F9},         {"F10", ui::VKEY_F10},
+    {"F11", ui::VKEY_F11},       {"F12", ui::VKEY_F12},
 };
 
 constexpr std::string_view kReservedChords[] = {
@@ -54,6 +60,8 @@ bool Meet(CommandVariant a, CommandVariant b) {
 struct Store {
   base::DictValue custom;
   std::vector<CommandKeys> resolved;
+  std::vector<TabKey> tabs;
+  bool browser_first = false;
   base::RepeatingClosureList callbacks;
 };
 
@@ -68,6 +76,18 @@ const std::vector<CommandKeys>& Resolved() {
     store.resolved = ResolveShortcuts(CommandTable(), store.custom);
   }
   return store.resolved;
+}
+
+bool SameTabs(const std::vector<TabKey>& a, const std::vector<TabKey>& b) {
+  if (a.size() != b.size()) {
+    return false;
+  }
+  for (size_t i = 0; i < a.size(); ++i) {
+    if (a[i].id != b[i].id || !Same(a[i].accelerator, b[i].accelerator)) {
+      return false;
+    }
+  }
+  return true;
 }
 
 bool SameKeys(const std::vector<CommandKeys>& a,
@@ -125,8 +145,13 @@ std::optional<CommandAccelerator> ParseChord(std::string_view chord) {
       return std::nullopt;
     }
   }
+  // "Plus", "{" and "}" are Shift+=, Shift+[ and Shift+] (Next Tab is "Cmd+}").
   if (key == "Plus") {
     return CommandAccelerator{ui::VKEY_OEM_PLUS, modifiers | ui::EF_SHIFT_DOWN};
+  }
+  if (key == "{" || key == "}") {
+    return CommandAccelerator{key == "{" ? ui::VKEY_OEM_4 : ui::VKEY_OEM_6,
+                              modifiers | ui::EF_SHIFT_DOWN};
   }
   if (key.size() == 1 && key[0] >= 'A' && key[0] <= 'Z') {
     return CommandAccelerator{
@@ -182,8 +207,15 @@ bool IsValidCustomShortcuts(const base::Value& value) {
   return true;
 }
 
-std::vector<CommandKeys> ResolveShortcuts(base::span<const CommandSpec> table,
-                                          const base::DictValue& custom) {
+namespace {
+
+struct Resolution {
+  std::vector<CommandKeys> commands;
+  std::vector<TabKey> tabs;
+};
+
+Resolution Resolve(base::span<const CommandSpec> table,
+                   const base::DictValue& custom) {
   struct Claim {
     CommandAccelerator accelerator;
     CommandVariant variant;
@@ -226,7 +258,24 @@ std::vector<CommandKeys> ResolveShortcuts(base::span<const CommandSpec> table,
     chords[i] = accelerator;
   }
 
-  std::vector<CommandKeys> out(table.size());
+  // Rows live in the sidebar, so their keys meet a main window's and never a Mini window's. A dict iterates by key.
+  Resolution resolution;
+  for (const auto [id, value] : custom) {
+    if (!id.starts_with(kTabShortcutPrefix) ||
+        id.size() == kTabShortcutPrefix.size() || !value.is_string() ||
+        !IsAssignableChord(value.GetString())) {
+      continue;
+    }
+    const CommandAccelerator accelerator = *ParseChord(value.GetString());
+    if (taken(accelerator, CommandVariant::kMain)) {
+      continue;
+    }
+    claims.push_back({accelerator, CommandVariant::kMain});
+    resolution.tabs.push_back(TabKey{id, accelerator});
+  }
+
+  std::vector<CommandKeys>& out = resolution.commands;
+  out.resize(table.size());
   for (size_t i = 0; i < table.size(); ++i) {
     const CommandSpec& spec = table[i];
     if (own[i] == Own::kChord) {
@@ -245,7 +294,19 @@ std::vector<CommandKeys> ResolveShortcuts(base::span<const CommandSpec> table,
       }
     }
   }
-  return out;
+  return resolution;
+}
+
+}  // namespace
+
+std::vector<CommandKeys> ResolveShortcuts(base::span<const CommandSpec> table,
+                                          const base::DictValue& custom) {
+  return Resolve(table, custom).commands;
+}
+
+std::vector<TabKey> ResolveTabShortcuts(base::span<const CommandSpec> table,
+                                        const base::DictValue& custom) {
+  return Resolve(table, custom).tabs;
 }
 
 void SetCustomShortcuts(const base::DictValue& custom) {
@@ -253,10 +314,12 @@ void SetCustomShortcuts(const base::DictValue& custom) {
   if (store.custom == custom && !store.resolved.empty()) {
     return;
   }
-  std::vector<CommandKeys> next = ResolveShortcuts(CommandTable(), custom);
-  const bool changed = !SameKeys(next, Resolved());
+  Resolution next = Resolve(CommandTable(), custom);
+  const bool changed = !SameKeys(next.commands, Resolved()) ||
+                       !SameTabs(next.tabs, store.tabs);
   store.custom = custom.Clone();
-  store.resolved = std::move(next);
+  store.resolved = std::move(next.commands);
+  store.tabs = std::move(next.tabs);
   if (changed) {
     store.callbacks.Notify();
   }
@@ -265,6 +328,19 @@ void SetCustomShortcuts(const base::DictValue& custom) {
 base::CallbackListSubscription AddShortcutsChangedCallback(
     base::RepeatingClosure callback) {
   return GetStore().callbacks.Add(std::move(callback));
+}
+
+void SetBrowserKeysFirst(bool browser_first) {
+  Store& store = GetStore();
+  if (store.browser_first == browser_first) {
+    return;
+  }
+  store.browser_first = browser_first;
+  store.callbacks.Notify();
+}
+
+bool BrowserKeysFirst() {
+  return GetStore().browser_first;
 }
 
 CommandKeys KeysFor(const CommandSpec& spec) {
@@ -282,10 +358,16 @@ CommandKeys KeysFor(const CommandSpec& spec) {
   return keys;
 }
 
+const std::vector<TabKey>& TabKeys() {
+  return GetStore().tabs;
+}
+
 void ResetShortcutsForTesting() {
   Store& store = GetStore();
+  store.tabs.clear();
   store.custom = base::DictValue();
   store.resolved.clear();
+  store.browser_first = false;
 }
 
 }  // namespace clu

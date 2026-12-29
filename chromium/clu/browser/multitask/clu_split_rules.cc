@@ -323,6 +323,32 @@ DropPlacement PlaceDrop(SplitEdge edge) {
   return {};
 }
 
+SplitAddCheck CheckSplitAdd(bool has_model,
+                            bool has_shown_row,
+                            size_t shown_split_panes) {
+  if (!has_model || !has_shown_row) {
+    return SplitAddCheck::kRefused;
+  }
+  return shown_split_panes >= kMaxSplitPanes ? SplitAddCheck::kFull
+                                             : SplitAddCheck::kOpenBar;
+}
+
+PeekSplitCheck CheckPeekSplit(bool has_row,
+                              bool favorite,
+                              size_t source_panes) {
+  if (!has_row) {
+    return PeekSplitCheck::kNoRow;
+  }
+  if (favorite) {
+    return PeekSplitCheck::kFavorite;
+  }
+  if (source_panes == 0) {
+    return PeekSplitCheck::kNewSplit;
+  }
+  return source_panes >= kMaxSplitPanes ? PeekSplitCheck::kFull
+                                        : PeekSplitCheck::kJoin;
+}
+
 double ClampSplitRatio(double ratio, int avail, int min_pane, double current) {
   if (!std::isfinite(ratio) || ratio <= 0 || ratio >= 1) {
     return SaneRatio(current);
@@ -408,6 +434,27 @@ std::optional<std::string> StepPane(base::span<const std::string> panes,
   const int n = static_cast<int>(panes.size());
   const int i = static_cast<int>(it - panes.begin());
   return panes[(i + step + n) % n];
+}
+
+std::optional<std::string> PaneOnSide(base::span<const std::string> panes,
+                                      SplitDir dir,
+                                      std::string_view current,
+                                      SplitEdge side) {
+  const auto it = std::find(panes.begin(), panes.end(), current);
+  if (it == panes.end() || !SplitTakesSide(dir, side)) {
+    return std::nullopt;
+  }
+  const size_t i = static_cast<size_t>(it - panes.begin());
+  if (side == SplitEdge::kLeft || side == SplitEdge::kTop) {
+    return i == 0 ? std::nullopt : std::make_optional(panes[i - 1]);
+  }
+  return i + 1 == panes.size() ? std::nullopt
+                               : std::make_optional(panes[i + 1]);
+}
+
+bool SplitTakesSide(SplitDir dir, SplitEdge side) {
+  const bool sideways = side == SplitEdge::kLeft || side == SplitEdge::kRight;
+  return sideways == (dir == SplitDir::kRow);
 }
 
 }  // namespace clu

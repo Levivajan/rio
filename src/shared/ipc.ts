@@ -1,4 +1,4 @@
-// IPC contract composition. One region per lane; a lane edits only its own block.
+// IPC contract composition. One region per module, each with its own block.
 import type { z } from 'zod'
 import { coreIpc } from './ipc/core'
 import type { CommandDef, IpcResult } from './ipc/define'
@@ -47,6 +47,15 @@ import { multitaskIpc } from './ipc/multitask'
 // #region clu:quality (edit only inside this block)
 import { qualityIpc } from './ipc/quality'
 // #endregion clu:quality
+// #region clu:agent (edit only inside this block)
+import { agentIpc } from './ipc/agent'
+// #endregion clu:agent
+// #region clu:groups (edit only inside this block)
+import { groupsIpc } from './ipc/groups'
+// #endregion clu:groups
+// #region clu:reading (edit only inside this block)
+import { readingIpc } from './ipc/reading'
+// #endregion clu:reading
 
 export * from './ipc/define'
 
@@ -95,8 +104,17 @@ export const contract = {
   ...multitaskIpc,
   // #endregion clu:multitask
   // #region clu:quality (edit only inside this block)
-  ...qualityIpc
+  ...qualityIpc,
   // #endregion clu:quality
+  // #region clu:agent (edit only inside this block)
+  ...agentIpc,
+  // #endregion clu:agent
+  // #region clu:groups (edit only inside this block)
+  ...groupsIpc,
+  // #endregion clu:groups
+  // #region clu:reading (edit only inside this block)
+  ...readingIpc
+  // #endregion clu:reading
 } as const satisfies Record<string, CommandDef>
 
 export type Contract = typeof contract

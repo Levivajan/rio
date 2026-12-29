@@ -8,9 +8,12 @@ export interface ShellWindowFields {
     focusMode: boolean
     /** Toolbar mode: the URL bar across the top of the page instead of the pill in the sidebar (⇧⌘D). */
     toolbar: boolean
-    /** In the window's own full screen, the height the bar macOS slides down at the screen's top covers at the
-     *  window's top (the menu bar and the titlebar); 0 or absent otherwise. */
+    /** In the window's own full screen, how far the top row moves down while macOS's bar shows at the
+     *  screen's top: the menu bar's height on that screen, read on each step of its slide; 0 or absent otherwise. */
     titlebarReveal?: number
+    /** How far that bar covers a card with no sidebar row for the window buttons: the menu bar plus the buttons'
+     *  row, measured on each step of its slide; a hidden sidebar's card and focus mode's page move down by it. */
+    titlebarCover?: number
     layout: ShellLayout
   }
 }

@@ -33,7 +33,7 @@ std::vector<std::string> Urls(const std::vector<IndexRow>& rows) {
   return out;
 }
 
-// Junk rows (04-command "History index sync"): no URL, an unparseable one, a scheme other than http and https.
+// Junk rows: no URL, an unparseable one, a scheme other than http and https.
 TEST(CluIndexSyncTest, JunkRowsAreSkippedAndTitlesCleaned) {
   const base::Time at = base::Time::FromMillisecondsSinceUnixEpoch(5000);
   EXPECT_FALSE(CleanIndexRow(GURL(), u"x", 1, 0, at));

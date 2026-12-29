@@ -7,7 +7,7 @@
 
 #include "base/time/time.h"
 
-// Clear browsing data (docs/plan/07-data.md, docs/PLAN.md 12.13 fourth box): which of Chromium's
+// Clear browsing data: which of Chromium's
 // BrowsingDataRemover types and which time range a browsingData.clear payload means, plus whether Clu's archive rows
 // go too. Pure, so clu_unittests checks each box and range. Chromium clears cookies and cache by time.
 namespace clu {

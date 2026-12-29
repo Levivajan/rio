@@ -1,4 +1,4 @@
-// Icon (docs/chromium/parity-settings.md section 3, docs/chromium/icons.md): the App icon picker, laid out as the
+// Icon: the App icon picker, laid out as the
 // Icon tab: one card of rows 81 apart, each a radio, a 64 pt preview, the icon's
 // name, and "Current icon" under the one in use. A pick saves appearance.appIcon; the browser sets the Dock icon from it
 // right away and at every launch. A missing or junk value reads as the default.

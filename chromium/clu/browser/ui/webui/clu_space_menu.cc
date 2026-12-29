@@ -49,7 +49,7 @@ CluSpaceMenu::~CluSpaceMenu() = default;
 
 std::vector<MenuItem> CluSpaceMenu::BuildIconMenu(const std::string& space_id) {
   CluSpacesService* spaces = CluSpacesService::Get();
-  if (!spaces || window_->is_private()) {
+  if (!spaces || window_->has_own_tabs()) {
     return {};
   }
   const CluSpaceList& list = spaces->list();
@@ -68,7 +68,7 @@ std::vector<MenuItem> CluSpaceMenu::BuildIconMenu(const std::string& space_id) {
 std::vector<MenuItem> CluSpaceMenu::BuildSpaceMenu(
     const std::string& space_id) {
   CluSpacesService* spaces = CluSpacesService::Get();
-  if (!spaces || window_->is_private()) {
+  if (!spaces || window_->has_own_tabs()) {
     return {};
   }
   const CluSpaceList& list = spaces->list();
@@ -97,6 +97,17 @@ std::vector<MenuItem> CluSpaceMenu::BuildSpaceMenu(
   items.push_back(MenuItem::Item(kRename, "Rename Space…"));
   items.push_back(MenuItem::Item(kTheme, "Edit Theme Color…"));
   items.push_back(MenuItem::Submenu(kProfile, "Set Profile", std::move(profiles)));
+  // Default Container ▸: the space's own profile, which may be another than the window's.
+  if (CluModelService* owner = spaces->LoadedModel(space->profile_id)) {
+    MenuChoices containers;
+    for (const Container& container : owner->containers().list()) {
+      containers.emplace_back(container.id, container.name);
+    }
+    for (MenuItem& item : SpaceContainerItems(
+             containers, owner->containers().SpaceDefault(space_id))) {
+      items.push_back(std::move(item));
+    }
+  }
   items.push_back(MenuItem::Separator());
   const bool has_tree = m && m->FindSpace(space_id) != nullptr;
   items.push_back(MenuItem::Item(kNewFolder, "New Folder", has_tree));
@@ -142,7 +153,7 @@ std::optional<std::string> CluSpaceMenu::RunSpaceItem(
   } else if (picked == kRename) {
     return space_id;
   } else if (picked == kTheme) {
-    window_->OpenThemePicker(space_id, std::nullopt);
+    window_->OpenThemePicker(space_id, std::nullopt, /*after_menu=*/true);
   } else if (picked == kNewFolder) {
     CluModelService* m = window_->model();
     CluTabTree& tree = m->mutable_tree();
@@ -168,6 +179,17 @@ std::optional<std::string> CluSpaceMenu::RunSpaceItem(
     ExportSpace(space_id, picked.substr(sizeof(kExportPrefix) - 1));
   } else if (picked == kDelete) {
     space_actions::ConfirmDeleteSpace(&window_.get(), space_id);
+  } else if (picked == kMenuSpaceContainerNone ||
+             picked.starts_with(kMenuSpaceContainerPick)) {
+    const SpaceEntry* space = spaces->list().FindSpace(space_id);
+    if (CluModelService* owner =
+            space ? spaces->LoadedModel(space->profile_id) : nullptr) {
+      owner->SetSpaceContainer(
+          space_id, picked == kMenuSpaceContainerNone
+                        ? std::string()
+                        : picked.substr(sizeof(kMenuSpaceContainerPick) - 1));
+      window_->MarkDirty();
+    }
   } else if (picked.starts_with(kProfilePrefix)) {
     space_actions::SetSpaceProfile(
         space_id, picked.substr(sizeof(kProfilePrefix) - 1),
@@ -233,34 +255,7 @@ void CluSpaceMenu::ExportSpace(const std::string& space_id,
                        base::Milliseconds(1500));
     return;
   }
-  // Rows the tree refuses (a folder too deep, a URL the policy blocks) are left out; the rest still land.
-  auto copy = [&](auto& self, std::vector<std::string> ids,
-                  const std::string& parent) -> void {
-    for (const std::string& id : ids) {
-      const TabNode* node = tree.Get(id);
-      if (!node) {
-        continue;
-      }
-      if (node->is_folder()) {
-        base::expected<std::string, TreeError> sub = tree.CreateFolder(
-            target_id, parent, node->title_override.value_or(std::string()),
-            std::nullopt, now);
-        if (sub.has_value()) {
-          self(self, tree.Children(id), sub.value());
-        }
-        continue;
-      }
-      NewTab tab;
-      tab.url = node->pinned_url.value_or(node->url);
-      tab.title = node->title_override.value_or(node->title);
-      std::ignore = tree.InsertTab(
-          tab,
-          DropTarget::Pinned(target_id, parent,
-                             static_cast<int>(tree.Children(parent).size())),
-          now);
-    }
-  };
-  copy(copy, tree.Pinned(space_id), folder.value());
+  tree.CopyPinned(tree.Pinned(space_id), target_id, folder.value(), now);
   tree.MutableSpaceState(target_id).pinned_collapsed = false;
   m->Commit();
   window_->ShowToast(base::StrCat({"Exported to ", target->name}), std::nullopt,
@@ -270,7 +265,7 @@ void CluSpaceMenu::ExportSpace(const std::string& space_id,
 std::vector<MenuItem> CluSpaceMenu::BuildOverflow() {
   CluSpacesService* spaces = CluSpacesService::Get();
   std::vector<MenuItem> items;
-  if (!spaces || window_->is_private()) {
+  if (!spaces || window_->has_own_tabs()) {
     return items;
   }
   for (const SpaceEntry& space : spaces->list().spaces()) {

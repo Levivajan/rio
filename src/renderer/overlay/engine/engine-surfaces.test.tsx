@@ -6,7 +6,6 @@ import { stubClu } from '../../../test-utils/stubClu'
 import { stateMirror } from '../../common/store'
 import { AuthDialog } from './AuthDialog'
 import { ClientCertPrompt } from './ClientCertPrompt'
-import { ContextMenu } from './ContextMenu'
 import { FindBar } from './FindBar'
 import { FullscreenNotice } from './FullscreenNotice'
 import { LeaveSitePrompt } from './LeaveSitePrompt'
@@ -180,31 +179,5 @@ describe('FullscreenNotice', () => {
     expect(screen.getByRole('status')).toHaveTextContent('example.com is full screen. Press Esc to exit')
     rerender(<FullscreenNotice instance={notice('')} windowId={WIN} />)
     expect(screen.getByRole('status')).toHaveTextContent('This page is full screen. Press Esc to exit')
-  })
-})
-
-describe('ContextMenu', () => {
-  const menu = (x: number, y: number): OverlaySurfaceState => ({ instanceId: 'm', surface: 'page-menu', layer: 'top', modality: 'light-dismiss', rect: null, openedFrom: null, focus: true, slot: null, props: { menuId: 'menu-1', x, y, items: [{ kind: 'item', id: 'link.copy', label: 'Copy Link' }, { kind: 'separator' }, { kind: 'item', id: 'edit.undo', label: 'Undo', enabled: false }] } })
-
-  it('picks by id through menu.invoke and sends no URL', () => {
-    const { stub } = setup({})
-    render(<ContextMenu instance={menu(10, 20)} windowId={WIN} />)
-    fireEvent.click(screen.getByRole('menuitem', { name: 'Undo' }))
-    expect(stub.calls).toEqual([])
-    fireEvent.click(screen.getByRole('menuitem', { name: 'Copy Link' }))
-    expect(lastCall(stub)).toEqual({ name: 'menu.invoke', payload: { menuId: 'menu-1', itemId: 'link.copy' } })
-  })
-
-  it('opens at the click, keeps inside the window and Esc closes it', () => {
-    const { stub } = setup({})
-    const { container, rerender } = render(<ContextMenu instance={menu(10, 20)} windowId={WIN} />)
-    const box = container.querySelector('.clu-page-menu') as HTMLElement
-    expect(box.style.left).toBe('10px')
-    expect(box.style.top).toBe('20px')
-    rerender(<ContextMenu instance={menu(window.innerWidth + 500, window.innerHeight + 500)} windowId={WIN} />)
-    expect(parseInt(box.style.left)).toBeLessThanOrEqual(window.innerWidth)
-    expect(parseInt(box.style.top)).toBeLessThanOrEqual(window.innerHeight)
-    fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' })
-    expect(lastCall(stub)).toEqual({ name: 'overlay.close', payload: { instanceId: 'm' } })
   })
 })

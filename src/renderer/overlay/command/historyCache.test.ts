@@ -17,4 +17,16 @@ describe('overlay history cache', () => {
     applyIndexDelta(cache, { rev: 4, full: true, upserts: [row('https://z.test/')], deletes: [] })
     expect([...cache.rows.keys()]).toEqual(['https://z.test/'])
   })
+
+  it('drops an answer older than one already applied (two quick opens answered in reverse), and takes a lower rev from another profile', () => {
+    const cache = emptyHistoryCache()
+    const first = ++cache.asked
+    const second = ++cache.asked
+    const newer = applyIndexDelta(cache, { rev: 5, full: true, upserts: [row('https://a.test/'), row('https://new.test/')], deletes: [] }, second)
+    expect(applyIndexDelta(cache, { rev: 4, full: true, upserts: [row('https://a.test/')], deletes: [] }, first)).toBe(newer)
+    expect(cache.rev).toBe(5)
+    expect(cache.rows.has('https://new.test/')).toBe(true)
+    applyIndexDelta(cache, { rev: 2, full: true, upserts: [row('https://work.test/')], deletes: [] }, ++cache.asked)
+    expect([...cache.rows.keys()]).toEqual(['https://work.test/'])
+  })
 })

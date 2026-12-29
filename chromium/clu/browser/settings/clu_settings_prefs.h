@@ -3,9 +3,12 @@
 #ifndef CLU_BROWSER_SETTINGS_CLU_SETTINGS_PREFS_H_
 #define CLU_BROWSER_SETTINGS_CLU_SETTINGS_PREFS_H_
 
-class PrefRegistrySimple;
+#include <string_view>
 
-// Clu's app-wide settings in Local State (docs/chromium/m8.md). Its own target with no Clu dependencies, so the
+class PrefRegistrySimple;
+class PrefService;
+
+// Clu's app-wide settings in Local State. Its own target with no Clu dependencies, so the
 // Local State registration can call it without a cycle.
 namespace clu {
 
@@ -21,15 +24,36 @@ inline constexpr char kCluToolbarPref[] = "clu.shell.toolbar";
 // What the Chrome and sidebar-file imports made, so a re-import adds nothing: {source key: Clu id} for profiles and
 // spaces (rows are mapped in each profile's clu.db).
 inline constexpr char kCluImportMapPref[] = "clu.import_map";
+// The browsers the user imported from ("chrome", "arc", or an ImportSource key): their folders are the only ones the
+// native messaging links read (clu_native_messaging.h).
+inline constexpr char kCluImportedFromPref[] = "clu.imported_from";
+// First-run setup came up and wasn't finished or skipped yet, so the next launch shows it again.
+inline constexpr char kCluOnboardingStartedPref[] = "clu.onboarding_started";
 // Live Folders (clu_live_folders.h): {folder id: {kind, url, profile}}.
 inline constexpr char kCluLiveFoldersPref[] = "clu.live_folders";
 
 // Where the app settings window last stood, {x, y} in screen points: it opens there again, and centered on the asking
 // window when nothing is saved or the spot is on no display now.
 inline constexpr char kCluSettingsWindowOriginPref[] = "clu.settings_window.origin";
-// The update card's close button: the ready version the user closed it for. The card stays hidden for that
-// version (Sparkle still installs it on quit) and comes back for a newer one.
+// The update card's close button: the ready version the user closed it for, and when. The card stays hidden for that
+// version (Sparkle still installs it on quit) for a day (kUpdateDismissalLifetime) and comes back for a newer
+// one. A version stored without a time hides nothing.
 inline constexpr char kCluUpdateDismissedVersionPref[] = "clu.update_dismissed_version";
+inline constexpr char kCluUpdateDismissedAtPref[] = "clu.update_dismissed_at";
+
+// Per profile: the value of each Rio setting last written into one of Chromium's own settings of the profile, {key: bool}
+// (TakeAppliedChange()).
+inline constexpr char kCluAppliedSettingsPref[] = "clu.applied_settings";
+
+// Rio's app-wide switches that act through a setting of Chromium's (automatic picture in picture, restoring windows)
+// are applied to every profile as it opens. Writing them each time would undo what the user chose since in Chromium's
+// own pages, so a switch is written only when it is not what this profile last got. Records `on` as applied.
+enum class AppliedChange { kNone, kFirst, kChanged };
+AppliedChange TakeAppliedChange(PrefService* profile_prefs,
+                                std::string_view key,
+                                bool on);
+
+void RegisterCluSettingsProfilePrefs(PrefRegistrySimple* registry);
 
 // Called from RegisterCluLocalStatePrefs() (clu/browser/spaces/clu_spaces_prefs.cc).
 void RegisterCluSettingsLocalStatePrefs(PrefRegistrySimple* registry);

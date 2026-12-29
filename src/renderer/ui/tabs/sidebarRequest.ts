@@ -1,12 +1,12 @@
-// The sidebar's answer to a main menu command (Tabs ▸ New Folder…, Reveal Tab in Sidebar): the browser puts the ask in
-// windows[id].sidebarRequest and this acts on each new seq once. The ask present when the frame first shows its
-// sidebar is old (the frame reloaded), so it is skipped. The ask names its sidebar: with the floating sidebar open the
-// browser asks it (`floating`), otherwise it shows the docked sidebar first and asks that. Each list marks the other's
-// asks seen without acting, so neither replays one later. The warm-up copies never answer.
+// The sidebar's answer to a main menu command (Tabs ▸ New Folder…, Reveal Tab in Sidebar, Spaces ▸ Rename Space): the
+// browser puts the ask in windows[id].sidebarRequest and this acts on each new seq once. The ask present when the frame
+// first shows its sidebar is old (the frame reloaded), so it is skipped. The ask names its sidebar: with the floating
+// sidebar open the browser asks it (`floating`), otherwise it shows the docked sidebar first and asks that. Each list
+// marks the other's asks seen without acting, so neither replays one later. The warm-up copies never answer.
 import { useEffect } from 'react'
 import type { SidebarRequest } from '../../../shared/state'
 import { useCluState } from '../../common/useCluState'
-import { setRenaming } from './renaming'
+import { RENAME_SPACE_EVENT, setRenaming } from './renaming'
 
 // The last seq acted on, per window. It lives outside the tab list, which unmounts while the Library shows and mounts
 // again from the very patch that closes the Library and holds the new ask.
@@ -31,10 +31,14 @@ export function useFloatingRenamePending(windowId: string): boolean {
   return request?.kind === 'rename' && request.floating === true && seen !== undefined && request.seq > seen
 }
 
-/** Starts the row's inline rename, or scrolls its row into view. */
+/** Starts the row's or the space name's inline rename (Spaces ▸ Rename Space), or scrolls its row into view. */
 export function applySidebarRequest(request: SidebarRequest, root: ParentNode = document): void {
   if (request.kind === 'rename') {
     setRenaming(request.nodeId)
+    return
+  }
+  if (request.kind === 'renameSpace') {
+    window.dispatchEvent(new CustomEvent(RENAME_SPACE_EVENT, { detail: request.nodeId }))
     return
   }
   const id = CSS.escape(request.nodeId)

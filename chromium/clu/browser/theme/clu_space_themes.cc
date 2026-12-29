@@ -3,6 +3,7 @@
 #include "clu/browser/theme/clu_space_themes.h"
 
 #include <utility>
+#include <vector>
 
 namespace clu {
 
@@ -105,6 +106,22 @@ bool CluSpaceThemes::Retain(const std::set<std::string>& space_ids) {
     }
   }
   return changed;
+}
+
+bool CluSpaceThemes::Recolor(std::string_view space_id,
+                             std::string_view old_color,
+                             std::string_view new_color) {
+  const auto it = committed_.find(space_id);
+  if (it == committed_.end() || old_color == new_color ||
+      it->second.colors != DefaultThemeFor(old_color).colors) {
+    return false;
+  }
+  std::vector<ThemeColor> colors = DefaultThemeFor(new_color).colors;
+  if (colors == it->second.colors) {
+    return false;
+  }
+  it->second.colors = std::move(colors);
+  return true;
 }
 
 }  // namespace clu

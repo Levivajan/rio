@@ -1,7 +1,7 @@
 // Site permissions section of the Site controls popover (engine 2.9): camera, microphone,
 // location, notifications, clipboard and pop-ups for the tab's origin, then any other permission the site has a
 // decision for (sound, MIDI, sensors...), each Ask, Allow or Block, read and written through permission.*, which the
-// browser keeps in Chromium's own site settings (docs/chromium/fixes.md). A change on a live page shows "Reload to
+// browser keeps in Chromium's own site settings. A change on a live page shows "Reload to
 // apply".
 import { useCallback, useEffect, useState } from 'react'
 import { SITE_PERMISSIONS, originHost, permissionLabel, type PermissionRow } from '../../../shared/capabilities'

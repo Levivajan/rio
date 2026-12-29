@@ -5,12 +5,13 @@ import { leaves } from '../../../shared/split'
 import type { TabState } from '../../../shared/state'
 import { LetterTile } from '../../common/LetterTile'
 import { TreeRow } from '../../common/TreeRow'
+import { ContainerMark } from '../tabs/ContainerMark'
 import { indent } from '../tabs/FolderRow'
 import { useCluState } from '../../common/useCluState'
 import './split.css'
 import { clu } from '../../common/clu'
 
-export function SplitSidebarRow({ tabs, activeTabId, level = 1 }: { tabs: TabState[]; activeTabId: string | null; level?: number }) {
+export function SplitSidebarRow({ tabs, activeTabId, level = 1, inGroup, groupColor }: { tabs: TabState[]; activeTabId: string | null; level?: number; inGroup?: 'mid' | 'last'; groupColor?: string }) {
   const splitId = tabs[0]?.splitId ?? ''
   const split = useCluState((s) => s.splits[splitId])
   const first = tabs[0]
@@ -29,6 +30,8 @@ export function SplitSidebarRow({ tabs, activeTabId, level = 1 }: { tabs: TabSta
       className="clu-split-row"
       data-active={String(active)}
       data-split-id={splitId}
+      data-in-group={inGroup}
+      data-group-color={groupColor}
       onClick={() => void clu().tabs.activate({ tabId: target })}
       onKeyDown={(e) => {
         if (e.key === 'Enter') void clu().tabs.activate({ tabId: target })
@@ -40,6 +43,7 @@ export function SplitSidebarRow({ tabs, activeTabId, level = 1 }: { tabs: TabSta
           <span key={t.id} className="clu-split-member" data-split-member={t.id} data-first={String(i === 0)}>
             {t.favicon ? <img className="clu-row-favicon" src={t.favicon} alt="" draggable={false} /> : <LetterTile text={title} />}
             <span className="clu-split-title">{title}</span>
+            <ContainerMark tab={t} />
           </span>
         )
       })}

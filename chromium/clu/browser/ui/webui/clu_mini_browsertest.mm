@@ -18,9 +18,15 @@
 #include "base/time/time.h"
 #include "base/values.h"
 #import "chrome/browser/app_controller_mac.h"
+#include "chrome/browser/browser_process.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/profiles/profile_attributes_entry.h"
+#include "chrome/browser/profiles/profile_attributes_storage.h"
+#include "chrome/browser/profiles/profile_manager.h"
+#include "chrome/browser/signin/signin_util.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
+#include "chrome/browser/ui/profiles/profile_picker.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/common/chrome_switches.h"
 #include "chrome/test/base/in_process_browser_test.h"
@@ -50,12 +56,12 @@
 #include "ui/base/base_window.h"
 #include "ui/display/display.h"
 #include "ui/display/screen.h"
+#include "ui/views/controls/webview/webview.h"
 #include "url/gurl.h"
 #include "url/url_constants.h"
 
-// The CluMini* checks of the M6 "Done when" row (docs/chromium/PLAN.md section
-// 6): the second box of docs/PLAN.md 12.10, a link from another app through
-// AppController's open-url, the cap, the move into a space without a reload,
+// The Mini window: a link from another app through AppController's open-url, the cap, the move into a space without a
+// reload,
 // the confirm strip for another profile, and the archive on close and after 6
 // idle hours.
 namespace clu {
@@ -72,6 +78,20 @@ constexpr char kWaitForSelector[] = R"(
 
 bool IsOk(const mojom::CallResultPtr& result) {
   return result && result->is_value_json();
+}
+
+// Hides Chromium's Profile Picker once its page has loaded on its System Profile. Hidden while that profile still
+// loads, the profile is left with no keep-alive and goes, and upstream's BackgroundModeManager::OnExtensionsReady then
+// reaches it after its shutdown: a FATAL. A person cannot close the picker before its window shows.
+void HideProfilePickerOnceLoaded() {
+  ASSERT_TRUE(base::test::RunUntil([] {
+    views::WebView* view = ProfilePicker::GetWebViewForTesting();
+    content::WebContents* page = view ? view->GetWebContents() : nullptr;
+    return page && !page->GetLastCommittedURL().is_empty() &&
+           !page->IsLoading();
+  }));
+  ProfilePicker::Hide();
+  ASSERT_TRUE(base::test::RunUntil([] { return !ProfilePicker::IsOpen(); }));
 }
 
 // What app_controller_mac_browsertest.mm sends for a link opened in another
@@ -92,8 +112,7 @@ class CluMiniBrowserTest : public InProcessBrowserTest {
     ASSERT_TRUE(embedded_test_server()->Start());
     ASSERT_TRUE(base::test::RunUntil([&] { return window().model(); }));
     ASSERT_TRUE(content::WaitForLoadStop(shell().frame_contents()));
-    // Mini windows never take focus from the test (05 "In test mode it uses
-    // showInactive()").
+    // Mini windows never take focus from the test (in test mode they show with showInactive()).
     mini_windows::SetShowInactiveForTesting(true);
     std::ignore = AppController.sharedController;
   }
@@ -149,6 +168,42 @@ class CluMiniBrowserTest : public InProcessBrowserTest {
     return page.Take();
   }
 
+  // A new profile with one space; the space's id, or empty.
+  std::string SpaceOfNewProfile(const std::string& name) {
+    CluProfilesHandler profiles(window().GetWeakPtr());
+    CallFuture made;
+    profiles.Create(mojom::ProfilesCreateInput::New(name), made.GetCallback());
+    if (!IsOk(made.Get())) {
+      return std::string();
+    }
+    const std::string profile_id =
+        *base::JSONReader::ReadDict(made.Get()->get_value_json(),
+                                    base::JSON_PARSE_RFC)
+             ->FindString("profileId");
+    base::expected<std::string, SpacesError> space =
+        CluSpacesService::Get()->CreateSpace(name, std::nullopt, std::nullopt,
+                                             profile_id);
+    return space.value_or(std::string());
+  }
+
+  // The pages showing `url` in windows of profiles other than the test's.
+  std::vector<content::WebContents*> PagesOfOtherProfiles(const GURL& url) {
+    std::vector<content::WebContents*> pages;
+    for (CluWindowState* w : space_actions::AllWindows()) {
+      if (w->profile() == browser()->GetProfile()) {
+        continue;
+      }
+      TabStripModel* strip = w->browser()->GetTabStripModel();
+      for (int i = 0; i < strip->count(); ++i) {
+        content::WebContents* page = strip->GetWebContentsAt(i);
+        if (page->GetVisibleURL() == url) {
+          pages.push_back(page);
+        }
+      }
+    }
+    return pages;
+  }
+
   base::DictValue state_;
   base::SimpleTestTickClock clock_;
 };
@@ -193,7 +248,7 @@ IN_PROC_BROWSER_TEST_F(CluMiniBrowserTest,
 }
 
 // The Mini window opens and closes with AppKit's document-window motion (grow
-// from 0.98 with a 95 ms fade in, 150 ms fade out, docs/chromium/motion.md);
+// from 0.98 with a 95 ms fade in, 150 ms fade out);
 // main windows keep Chromium's none.
 IN_PROC_BROWSER_TEST_F(CluMiniBrowserTest, CluMiniOpensAndClosesWithTheWindowAnimation) {
   SendOpenUrlToAppController(Url("multitask/target.html"));
@@ -209,7 +264,7 @@ IN_PROC_BROWSER_TEST_F(CluMiniBrowserTest, CluMiniOpensAndClosesWithTheWindowAni
 }
 
 // A Mini window has no sidebar: one opened after the main window hid its sidebar keeps its window buttons and its
-// page rect, and the sidebar toggle and focus mode from it act on the main window.
+// page rect, and the sidebar toggle and focus mode from it do nothing.
 IN_PROC_BROWSER_TEST_F(CluMiniBrowserTest,
                        CluMiniKeepsItsLayoutWhenTheSidebarIsHidden) {
   const int toggle = FindCommand("sidebar.toggle")->idc;
@@ -221,22 +276,34 @@ IN_PROC_BROWSER_TEST_F(CluMiniBrowserTest,
   CluShell& mini_shell = mini->shell();
   ASSERT_TRUE(base::test::RunUntil(
       [&] { return !mini_shell.layout().content_size.IsEmpty(); }));
+  // The test server is this Mac, whose sites start in Developer Mode: the strip takes its band under the toolbar.
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return mini_shell.chrome_state().dev_strip; }));
   const gfx::Rect page =
-      MiniPageRect(mini_shell.layout().content_size, /*confirming=*/false);
+      MiniPageRect(mini_shell.layout().content_size, /*confirming=*/false,
+                   /*dev_strip=*/true);
   EXPECT_TRUE(mini_shell.layout().traffic_lights);
   EXPECT_FALSE(mini_shell.layout().hot_zone);
   EXPECT_EQ(mini_shell.layout().page_rect, page);
 
-  // Cmd+S and Cmd+Shift+F in the Mini window: its layout stays, the main
-  // window's sidebar comes back.
+  // Cmd+S and Cmd+Shift+F in the Mini window do nothing, there or in the main
+  // window behind it (MiniCommandOwnerFor()).
   ASSERT_TRUE(base::test::RunUntil([&] { return mini_shell.client(); }));
-  EXPECT_TRUE(HandleBrowserCommand(mini->browser(), toggle));
-  EXPECT_TRUE(HandleBrowserCommand(mini->browser(),
-                                   FindCommand("shell.focusMode")->idc));
+  EXPECT_FALSE(HandleBrowserCommand(mini->browser(), toggle));
+  EXPECT_FALSE(HandleBrowserCommand(mini->browser(),
+                                    FindCommand("shell.focusMode")->idc));
   EXPECT_EQ(mini_shell.layout().page_rect, page);
   EXPECT_TRUE(mini_shell.layout().traffic_lights);
   EXPECT_FALSE(mini_shell.layout().hot_zone);
-  EXPECT_FALSE(shell().chrome_state().sidebar_hidden);
+  EXPECT_TRUE(shell().chrome_state().sidebar_hidden);
+
+  // Developer Mode off from the Mini window gives the band back.
+  EXPECT_TRUE(mini->RunCommand("devMode.toggle"));
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return !mini_shell.chrome_state().dev_strip; }));
+  EXPECT_EQ(mini_shell.layout().page_rect,
+            MiniPageRect(mini_shell.layout().content_size,
+                         /*confirming=*/false));
 }
 
 IN_PROC_BROWSER_TEST_F(CluMiniBrowserTest,
@@ -359,6 +426,47 @@ IN_PROC_BROWSER_TEST_F(CluMiniBrowserTest,
   }
 }
 
+// Cmd+Shift+W, Stay On Top and Cmd+W act on the
+// Mini window in front, never on the main window behind it; sidebar, split and
+// row commands do nothing there; Cmd+L opens the main window's bar.
+IN_PROC_BROWSER_TEST_F(CluMiniBrowserTest,
+                       CluMiniWindowCommandsActOnTheMiniWindow) {
+  SendOpenUrlToAppController(Url("multitask/target.html"));
+  CluWindowState* mini = WaitForMini(1);
+  ASSERT_TRUE(mini);
+  ui::BaseWindow* mini_window = mini->browser()->GetWindow();
+  ui::BaseWindow* main_window = browser()->GetWindow();
+
+  EXPECT_TRUE(mini->RunCommand("window.stayOnTop"));
+  EXPECT_EQ(mini_window->GetZOrderLevel(), ui::ZOrderLevel::kFloatingWindow);
+  EXPECT_EQ(main_window->GetZOrderLevel(), ui::ZOrderLevel::kNormal);
+
+  const bool hidden = shell().chrome_state().sidebar_hidden;
+  EXPECT_FALSE(mini->RunCommand("sidebar.toggle"));
+  EXPECT_EQ(shell().chrome_state().sidebar_hidden, hidden);
+  EXPECT_FALSE(mini->CanRunCommand("split.add"));
+  EXPECT_FALSE(mini->CanRunCommand("tabs.togglePin"));
+
+  EXPECT_TRUE(mini->RunCommand("tabs.toggleMute"));
+  EXPECT_TRUE(mini->ActiveTab()->GetContents()->IsAudioMuted());
+
+  EXPECT_TRUE(mini->RunCommand("commandbar.editUrl"));
+  EXPECT_TRUE(window().command_session());
+  EXPECT_FALSE(mini->command_session());
+  window().CloseCommandBar();
+
+  // Cmd+W closes the Mini window's own bar before the window.
+  mini->OpenCommandBar(CommandBarMode::kMini);
+  EXPECT_TRUE(mini->RunCommand("tabs.close"));
+  EXPECT_FALSE(mini->command_session());
+  EXPECT_EQ(mini_windows::All().size(), 1u);
+
+  EXPECT_TRUE(mini->RunCommand("window.close"));
+  ASSERT_TRUE(
+      base::test::RunUntil([&] { return mini_windows::All().empty(); }));
+  EXPECT_TRUE(main_window->IsVisible());
+}
+
 IN_PROC_BROWSER_TEST_F(CluMiniBrowserTest,
                        CluMiniASpaceOfAnotherProfileAsksFirst) {
   // A second profile with its own space.
@@ -414,6 +522,158 @@ IN_PROC_BROWSER_TEST_F(CluMiniBrowserTest,
   ASSERT_TRUE(content::WaitForLoadStop(fresh));
   EXPECT_EQ(fresh->GetLastCommittedURL(), Url("command/loads.html"));
   EXPECT_NE(fresh->GetBrowserContext(), browser()->GetProfile());
+}
+
+// A space of a profile forced sign-in locked takes no page: Chromium opens no window for that profile, so the move is
+// refused before anything closes. The Mini window keeps its page, with or without the confirmation, and Chromium's
+// Profile Picker opens for the profile.
+IN_PROC_BROWSER_TEST_F(CluMiniBrowserTest,
+                       CluMiniALockedProfilesSpaceKeepsThePage) {
+  CluProfilesHandler profiles(window().GetWeakPtr());
+  CallFuture made;
+  profiles.Create(mojom::ProfilesCreateInput::New("Locked"),
+                  made.GetCallback());
+  ASSERT_TRUE(IsOk(made.Get()));
+  const std::string profile_id =
+      *base::JSONReader::ReadDict(made.Get()->get_value_json(),
+                                  base::JSON_PARSE_RFC)
+           ->FindString("profileId");
+  base::expected<std::string, SpacesError> locked =
+      CluSpacesService::Get()->CreateSpace("Locked", std::nullopt,
+                                           std::nullopt, profile_id);
+  ASSERT_TRUE(locked.has_value());
+  base::test::TestFuture<Profile*> loaded;
+  CluSpacesService::Get()->LoadProfile(profile_id, loaded.GetCallback());
+  ASSERT_TRUE(loaded.Get());
+  const size_t windows = space_actions::AllWindows().size();
+
+  SendOpenUrlToAppController(Url("command/loads.html"));
+  CluWindowState* mini = WaitForMini(1);
+  ASSERT_TRUE(mini);
+  content::WebContents* page = mini->ActiveTab()->GetContents();
+  ASSERT_TRUE(content::WaitForLoadStop(page));
+
+  signin_util::ScopedForceSigninSetterForTesting force_signin(true);
+  ProfileAttributesEntry* entry =
+      g_browser_process->profile_manager()
+          ->GetProfileAttributesStorage()
+          .GetProfileAttributesWithPath(loaded.Get()->GetPath());
+  ASSERT_TRUE(entry);
+  entry->LockForceSigninProfile(true);
+  const std::string target =
+      *MiniState(*mini).FindStringByDottedPath("mini.targetSpaceId");
+  ASSERT_NE(target, locked.value());
+
+  CluMiniHandler handler(mini->GetWeakPtr());
+  for (std::optional<bool> confirm :
+       {std::optional<bool>(), std::optional<bool>(true)}) {
+    CallFuture moved;
+    handler.MoveToSpace(
+        mojom::MiniMoveToSpaceInput::New(locked.value(), confirm),
+        moved.GetCallback());
+    ASSERT_FALSE(IsOk(moved.Get()));
+    EXPECT_EQ(moved.Get()->get_error()->code, mojom::ErrorCode::kRejected);
+    EXPECT_EQ(moved.Get()->get_error()->reason, "profile-locked");
+    EXPECT_EQ(MiniState(*mini).FindBoolByDottedPath("mini.confirming"), false);
+    // A refused move keeps the toolbar's target.
+    EXPECT_EQ(*MiniState(*mini).FindStringByDottedPath("mini.targetSpaceId"),
+              target);
+    EXPECT_TRUE(ProfilePicker::IsOpen());
+    HideProfilePickerOnceLoaded();
+  }
+  // The Mini window and its page are still there, and no window of the locked profile opened.
+  ASSERT_EQ(mini_windows::All().size(), 1u);
+  EXPECT_EQ(mini_windows::All().front(), mini);
+  EXPECT_EQ(mini->ActiveTab()->GetContents(), page);
+  EXPECT_EQ(page->GetLastCommittedURL(), Url("command/loads.html"));
+  EXPECT_EQ(space_actions::AllWindows().size(), windows + 1);
+  for (CluWindowState* w : space_actions::AllWindows()) {
+    EXPECT_NE(w->profile(), loaded.Get());
+  }
+  entry->LockForceSigninProfile(false);
+}
+
+// A confirmed move into another profile's space waits for that profile and its window. Meanwhile the toolbar's move
+// is off and a second move is refused, so the page opens there once.
+IN_PROC_BROWSER_TEST_F(CluMiniBrowserTest,
+                       CluMiniAPendingMoveRefusesASecondMove) {
+  const std::string work = SpaceOfNewProfile("Work");
+  ASSERT_FALSE(work.empty());
+  const GURL url = Url("command/loads.html");
+  SendOpenUrlToAppController(url);
+  CluWindowState* mini = WaitForMini(1);
+  ASSERT_TRUE(mini);
+  CluMiniHandler handler(mini->GetWeakPtr());
+  CallFuture moved;
+  handler.MoveToSpace(mojom::MiniMoveToSpaceInput::New(work, true),
+                      moved.GetCallback());
+  ASSERT_TRUE(IsOk(moved.Get()));
+  // Work's window is not ready yet: the move waits.
+  ASSERT_EQ(mini_windows::All().size(), 1u);
+  EXPECT_EQ(MiniState(*mini).FindBoolByDottedPath("mini.moving"), true);
+  CallFuture again;
+  handler.MoveToSpace(mojom::MiniMoveToSpaceInput::New(work, true),
+                      again.GetCallback());
+  ASSERT_FALSE(IsOk(again.Get()));
+  EXPECT_EQ(again.Get()->get_error()->code, mojom::ErrorCode::kRejected);
+  EXPECT_EQ(again.Get()->get_error()->reason, "move-pending");
+
+  ASSERT_TRUE(
+      base::test::RunUntil([&] { return mini_windows::All().empty(); }));
+  std::vector<content::WebContents*> copies;
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    copies = PagesOfOtherProfiles(url);
+    return !copies.empty();
+  }));
+  ASSERT_TRUE(content::WaitForLoadStop(copies.front()));
+  EXPECT_EQ(PagesOfOtherProfiles(url).size(), 1u);
+  // A move is no close: nothing went to the archive.
+  for (const ArchiveRow& archived : Archive().rows) {
+    EXPECT_NE(archived.reason, ArchiveReason::kMini);
+  }
+}
+
+// Closing the Mini window while its move into another profile's space waits cancels the move: the page goes to the
+// archive like any closed Mini page, and the other profile's window opens no copy of it.
+IN_PROC_BROWSER_TEST_F(CluMiniBrowserTest,
+                       CluMiniClosingDuringAPendingMoveArchivesThePage) {
+  const std::string work = SpaceOfNewProfile("Work");
+  ASSERT_FALSE(work.empty());
+  const GURL url = Url("multitask/target.html?pending");
+  SendOpenUrlToAppController(url);
+  CluWindowState* mini = WaitForMini(1);
+  ASSERT_TRUE(mini);
+  CluMiniHandler handler(mini->GetWeakPtr());
+  CallFuture moved;
+  handler.MoveToSpace(mojom::MiniMoveToSpaceInput::New(work, true),
+                      moved.GetCallback());
+  ASSERT_TRUE(IsOk(moved.Get()));
+  ASSERT_EQ(mini_windows::All().size(), 1u);
+  mini->browser()->GetWindow()->Close();
+  ASSERT_TRUE(
+      base::test::RunUntil([&] { return mini_windows::All().empty(); }));
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    for (const ArchiveRow& row : Archive().rows) {
+      if (row.reason == ArchiveReason::kMini && row.url == url.spec()) {
+        return true;
+      }
+    }
+    return false;
+  }));
+  // The confirmed move still brings Work's window up on its space, after the move's own wait ran.
+  CluWindowState* other = nullptr;
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    for (CluWindowState* w : space_actions::AllWindows()) {
+      if (w->profile() != browser()->GetProfile() && w->space_id() == work) {
+        other = w;
+      }
+    }
+    return other != nullptr;
+  }));
+  base::test::TestFuture<void> ready;
+  other->WhenFrameReady(ready.GetCallback());
+  ASSERT_TRUE(ready.Wait());
+  EXPECT_TRUE(PagesOfOtherProfiles(url).empty());
 }
 
 IN_PROC_BROWSER_TEST_F(CluMiniBrowserTest,

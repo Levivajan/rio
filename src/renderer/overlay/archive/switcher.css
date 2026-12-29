@@ -47,9 +47,24 @@
   object-fit: cover;
   object-position: top center;
 }
-.clu-switcher-favicon-large {
-  width: 40px;
-  height: 40px;
+/* A split: its panes on one dark plate, 4 px in and 4 px apart. */
+.clu-switcher-split {
+  display: flex;
+  flex: 1;
+  gap: 4px;
+  min-height: 0;
+  padding: 4px;
+  border-radius: var(--card-r);
+  background: rgb(0 0 0 / 45%);
+}
+.clu-switcher-split[data-dir='col'] {
+  flex-direction: column;
+}
+.clu-switcher-split > .clu-switcher-preview {
+  flex: 0 1 0;
+  min-width: 0;
+  border-radius: calc(var(--card-r) - 3px);
+  box-shadow: none;
 }
 .clu-switcher-label {
   display: flex;
@@ -59,6 +74,15 @@
   height: 18px;
   padding: 0 2px;
   min-width: 0;
+}
+.clu-switcher-label[data-split] {
+  gap: 4px;
+  justify-content: center;
+}
+.clu-switcher-label[data-split] > span {
+  display: grid;
+  flex: 0 1 auto;
+  place-items: center;
 }
 .clu-switcher-title {
   flex: 1;

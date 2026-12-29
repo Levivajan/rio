@@ -1,7 +1,8 @@
 // The Library: while the archive panel is open the docked sidebar widens
 // to 417 (computeLayout's libraryOpen) and shows a section rail, Media, Downloads, Spaces, Site tweaks and Archived
 // Tabs (LibrarySections.tsx), icon over label,
-// beside the list column; the back arrow at the rail's foot closes it; Esc does not.
+// beside the list column; the back arrow at the rail's foot closes it; Esc does not. Beside the arrow,
+// Share Rio opens macOS's share picker with Rio's download link.
 // From the Library button the rail shows the section last shown in this window, Downloads at first;
 // the archive command opens it on Archived Tabs.
 // Downloads lists Rio's downloads and the Mac's Downloads folder, Media the screenshot folder, each with
@@ -218,6 +219,18 @@ function MediaView() {
   )
 }
 
+/** The share button's glyph, drawn 15.5 x 16.5: a tray and an up arrow. */
+const ShareRioIcon = () => (
+  <svg width="16" height="17" viewBox="0 0 16 17" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <path d="M5.4 6.3H2.55a1.5 1.5 0 0 0-1.5 1.5v6.65a1.5 1.5 0 0 0 1.5 1.5h10.9a1.5 1.5 0 0 0 1.5-1.5V7.8a1.5 1.5 0 0 0-1.5-1.5H10.6M8 10.5V1.05M4.9 4.15 8 1.05l3.1 3.1" />
+  </svg>
+)
+
+const anchorOf = (el: Element) => {
+  const r = el.getBoundingClientRect()
+  return { x: r.x, y: r.y, width: r.width, height: r.height }
+}
+
 const LABELS: Record<Section, string> = { media: 'Media', downloads: 'Downloads', spaces: 'Spaces', tweaks: 'Site tweaks', archive: 'Archived Tabs' }
 
 let lastSection: Section = 'downloads'
@@ -266,6 +279,9 @@ export function Library() {
         <div className="clu-library-rail-foot">
           <IconButton aria-label="Back to tabs" onClick={() => void clu().archive.close()}>
             <BackIcon />
+          </IconButton>
+          <IconButton aria-label="Share Rio" onClick={(e) => void clu().archive.shareRio({ anchor: anchorOf(e.currentTarget) })}>
+            <ShareRioIcon />
           </IconButton>
         </div>
       </div>

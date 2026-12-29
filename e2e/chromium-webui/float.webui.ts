@@ -1,7 +1,6 @@
 // Floating and split surfaces: the command bar, the
 // Ctrl+Tab switcher, hover cards, tooltips, menus, the Library panel, toasts, Peek, split view, the Mini window prompt
-// and the hidden sidebar's peek, shot on the FakeBridge at 1280 x 800, 2x, into shots/parity/look-float/ in the
-// repo, and their sizes pinned.
+// and the hidden sidebar's peek, shot on the FakeBridge at 1280 x 800, 2x, and their sizes pinned.
 import { mkdirSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import type { FrameLocator } from '@playwright/test'
@@ -133,11 +132,30 @@ const states: Record<string, (ui: Harness) => Promise<void>> = {
     await shoot(ui, 'toast')
   },
   switcher: async (ui) => {
-    const ids = [20, 21, 22, 23, 24]
     const s = await state(ui)
-    const cards = ids.map((n) => ({ tabId: tab(n), title: s.tabs[tab(n)]?.title ?? '', host: new URL(s.tabs[tab(n)]?.url ?? 'https://x.test/').host, favicon: null, thumb: null }))
+    // A page picture as the browser sends one: a JPEG a little taller than the card's preview.
+    const thumb = await ui.frameDoc().evaluate(() => {
+      const canvas = Object.assign(document.createElement('canvas'), { width: 464, height: 350 })
+      const g = canvas.getContext('2d') as CanvasRenderingContext2D
+      g.fillStyle = '#fff'
+      g.fillRect(0, 0, 464, 350)
+      g.fillStyle = '#2a6fdb'
+      g.fillRect(0, 0, 464, 60)
+      g.fillStyle = '#c9ced6'
+      for (let y = 90; y < 340; y += 30) g.fillRect(24, y, 300 + (y % 4) * 40, 14)
+      return canvas.toDataURL('image/jpeg')
+    })
+    const page = (n: number, picture: string | null) => ({ tabId: tab(n), title: s.tabs[tab(n)]?.title ?? '', host: new URL(s.tabs[tab(n)]?.url ?? 'https://x.test/').host, favicon: null, thumb: picture })
+    const cards = [
+      page(20, thumb),
+      page(21, thumb),
+      { ...page(22, thumb), dir: 'row', panes: [{ ...page(22, thumb), share: 0.6 }, { ...page(25, null), share: 0.4 }] },
+      { ...page(23, thumb), dir: 'col', panes: [{ ...page(23, thumb), share: 0.5 }, { ...page(26, thumb), share: 0.5 }] },
+      page(24, null)
+    ]
     await addSurface(ui, { instanceId: 'switch-1', surface: 'tab-switcher', layer: 'passive', modality: 'passive', slot: 1, rect: { x: 180, y: 315, width: 920, height: 170 }, props: { cards, selected: 1 } })
     await expect(passiveDoc(ui, 1).locator('.clu-switcher')).toBeVisible()
+    await expect.poll(() => passiveDoc(ui, 1).locator('.clu-switcher-preview > img').evaluateAll((imgs) => imgs.every((i) => (i as HTMLImageElement).naturalWidth > 0))).toBe(true)
     await shoot(ui, 'switcher')
   },
   library: async (ui) => {
@@ -153,7 +171,7 @@ const states: Record<string, (ui: Harness) => Promise<void>> = {
     const page = s.windows[WINDOW]?.shell.layout.pageRect ?? { x: 270, y: 10, width: 1000, height: 780 }
     const width = Math.round(page.width * 0.81)
     const cardRect = { x: Math.round(page.x + (page.width - width) / 2), y: 12, width, height: 776 }
-    await host(ui, ['windows', WINDOW, 'peek'], { seq: 1, url: 'https://peek.example.com/b', host: 'peek.example.com', title: 'Peek B', favicon: null, canGoBack: false, originRect: { x: 400, y: 120, width: 120, height: 20 }, cardRect })
+    await host(ui, ['windows', WINDOW, 'peek'], { seq: 1, url: 'https://peek.example.com/b', host: 'peek.example.com', title: 'Peek B', favicon: null, canGoBack: false, canGoForward: false, loading: false, originRect: { x: 400, y: 120, width: 120, height: 20 }, cardRect })
     await addSurface(ui, { instanceId: 'peek-1', surface: 'peek', layer: 'under-peek', modality: 'passive', props: {} })
     await expect(ui.page.frameLocator('#under-peek').locator('[data-peek-rail]')).toBeVisible()
     await expect(ui.page.frameLocator('#under-peek').locator('[data-peek-rail] button')).toHaveCount(3)

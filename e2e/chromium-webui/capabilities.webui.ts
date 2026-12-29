@@ -1,4 +1,4 @@
-// M9 in the frame WebUI over the FakeBridge (docs/chromium/m9.md): downloads live in the Library (no bottom-bar
+// Downloads and permissions in the frame WebUI over the FakeBridge: downloads live in the Library (no bottom-bar
 // button), and Cmd+Shift+J asks the browser for Chromium's downloads bubble. The bubble itself, permission prompts, passwords and autofill are Chromium's native UI, covered by
 // clu_browsertests CluNative*. Screenshots go to $CLU_SHOTS_DIR/chromium-m9-ui.
 import { expect, harnessTest, state } from './fixture'

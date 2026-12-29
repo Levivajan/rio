@@ -51,7 +51,7 @@ void StyleSettingsWindow(views::Widget* widget, std::string_view mode) {
   [window standardWindowButton:NSWindowZoomButton].enabled = NO;
   // The title sits centered in the title bar, as in a preference-style window. macOS 26
   // draws a plain window's title after the traffic lights, even with the preference toolbar style, so the window hides
-  // its own title and shows it in a centered label (docs/chromium/variants.md).
+  // its own title and shows it in a centered label.
   NSView* titlebar = [window standardWindowButton:NSWindowCloseButton].superview;
   if (!titlebar) {
     return;

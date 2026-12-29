@@ -1,4 +1,4 @@
-// Rio branding (code name clu) for the Chromium build (docs/chromium/PLAN.md 2.1, M1). Renders
+// Rio branding (code name clu) for the Chromium build. Renders
 // assets/brand/clu-icon.svg into the files Chromium's Mac build reads from chrome/app/theme/chromium and
 // components/vector_icons/chromium. They are written to chromium/branding/clu/ under their upstream paths, and apply.sh
 // copies that tree over the Chromium checkout.
@@ -16,7 +16,7 @@ import { BRAND_SVG, ICON_ROOT, masterSvg, renderIcon } from '../make-icon.mjs'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..')
 export const OUT = join(ROOT, 'chromium', 'branding', 'clu')
-/** The alternate app icons (docs/chromium/icons.md): assets/brand/app-icons/rio-<id>.svg, rendered for Clu's resources. */
+/** The alternate app icons: assets/brand/app-icons/rio-<id>.svg, rendered for Clu's resources. */
 export const ALTERNATES_SRC = join(ROOT, 'assets', 'brand', 'app-icons')
 export const ALTERNATES_OUT = join(ROOT, 'chromium', 'clu', 'browser', 'app_icon', 'icons')
 export const ALTERNATES = ['airySun', 'ocean', 'flatBlue', 'sunset', 'warm', 'dusk']

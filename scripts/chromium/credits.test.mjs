@@ -1,4 +1,4 @@
-// The filter lists the blocker ships carry their credit on chrome://credits (docs/chromium/fixes.md, leftovers 6):
+// The filter lists the blocker ships carry their credit on chrome://credits (leftovers 6):
 // tools/licenses/licenses.py lists every directory under a third_party directory that has a README.chromium with its
 // mandatory fields and a license file.
 import { existsSync, readFileSync } from 'node:fs'

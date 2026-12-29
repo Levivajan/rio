@@ -39,7 +39,7 @@ export function barState(opts: { mode?: CommandMode; tabs?: TabSpec[]; activeTab
 
 export const hist = (url: string, title: string, extra: Partial<IndexRow> = {}): IndexRow => ({ key: url, kind: 'history', url, title, visitCount: 1, typedCount: 0, lastVisitAt: Date.now(), ...extra })
 
-export interface StubAnswers { history?: IndexRow[]; suggest?: (query: string) => string[]; actions?: (query: string) => ActionRow[] }
+export interface StubAnswers { history?: IndexRow[]; suggest?: (query: string) => string[]; actions?: (query: string) => ActionRow[]; skill?: (payload: unknown) => unknown }
 
 let rev = 100
 
@@ -56,7 +56,8 @@ export function installBar(answers: StubAnswers = {}): { calls: Calls; push(stat
     'command.deleteEntry': () => null,
     'command.execute': () => ({ ok: true }),
     'command.close': () => null,
-    'settings.set': () => null
+    'settings.set': () => null,
+    ...(answers.skill ? { 'command.runSkill': answers.skill } : {})
   })
   window.clu = { ...stub.clu, layer: 'top', slot: null }
   return { calls: stub.calls, push: (state) => act(() => stub.push({ kind: 'snapshot', rev: state.rev, state })) }

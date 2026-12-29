@@ -44,8 +44,13 @@ std::vector<std::pair<int64_t, base::Time>> Stamp(const base::FilePath& history)
   return stamp;
 }
 
-// Copies History and its side files to `copy`; false when a copy failed or the source changed on every try.
-bool CopyHistory(const base::FilePath& history, const base::FilePath& copy) {
+int Count(int64_t v) {
+  return v > 0 ? static_cast<int>(std::min<int64_t>(v, 1'000'000)) : 0;
+}
+
+}  // namespace
+
+bool CopyImportDatabase(const base::FilePath& history, const base::FilePath& copy) {
   for (int attempt = 0; attempt < kCopyAttempts; ++attempt) {
     const auto before = Stamp(history);
     bool copied = base::CopyFile(history, copy);
@@ -70,12 +75,6 @@ bool CopyHistory(const base::FilePath& history, const base::FilePath& copy) {
   return false;
 }
 
-int Count(int64_t v) {
-  return v > 0 ? static_cast<int>(std::min<int64_t>(v, 1'000'000)) : 0;
-}
-
-}  // namespace
-
 HistoryReadResult::HistoryReadResult() = default;
 HistoryReadResult::HistoryReadResult(HistoryReadResult&&) = default;
 HistoryReadResult& HistoryReadResult::operator=(HistoryReadResult&&) = default;
@@ -96,7 +95,7 @@ HistoryReadResult ReadChromeHistory(const base::FilePath& history_path,
     return result;
   }
   const base::FilePath copy = copy_dir.GetPath().AppendASCII("History");
-  if (!CopyHistory(history_path, copy)) {
+  if (!CopyImportDatabase(history_path, copy)) {
     result.error = kHistoryUnreadable;
     return result;
   }

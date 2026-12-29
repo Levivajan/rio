@@ -18,6 +18,7 @@
 #include "chrome/browser/themes/theme_service_factory.h"
 #include "chrome/common/pref_names.h"
 #include "clu/browser/commands/clu_shortcuts.h"
+#include "clu/browser/model/clu_startup_pref.h"
 #include "clu/browser/settings/clu_settings_prefs.h"
 #include "clu/browser/settings/clu_settings_registry.h"
 #include "clu/browser/updater/clu_update_service.h"
@@ -26,6 +27,7 @@
 #include "components/content_settings/core/common/content_settings_types.h"
 #include "components/prefs/pref_service.h"
 #include "components/prefs/scoped_user_pref_update.h"
+#include "ui/native_theme/native_theme.h"
 
 #if BUILDFLAG(IS_MAC)
 #include "clu/browser/app_icon/clu_app_icon.h"
@@ -39,10 +41,14 @@ PrefService* LocalState() {
   return g_browser_process ? g_browser_process->local_state() : nullptr;
 }
 
+// A deleted space keeps its theme as long as Undo can bring it back.
 std::set<std::string> SpaceIds() {
   std::set<std::string> ids;
   if (CluSpacesService* spaces = CluSpacesService::Get()) {
     for (const SpaceEntry& space : spaces->list().spaces()) {
+      ids.insert(space.id);
+    }
+    for (const SpaceEntry& space : spaces->list().RestorableSpaces()) {
       ids.insert(space.id);
     }
   }
@@ -115,6 +121,10 @@ std::optional<base::Value> CluAppSettings::StoredGlobal(std::string_view key) {
   return value ? std::optional<base::Value>(value->Clone()) : std::nullopt;
 }
 
+bool CluAppSettings::HasGlobal(std::string_view key) {
+  return StoredGlobal(key).has_value();
+}
+
 base::DictValue CluAppSettings::Global() {
   PrefService* local_state = LocalState();
   if (!local_state) {
@@ -135,10 +145,10 @@ void CluAppSettings::SetGlobal(std::string_view key, base::Value value) {
     // Unknown stored keys are kept (a newer build's settings survive an older one).
     update->Set(key, std::move(value));
   }
-  if (key == kShortcutsCustomKey) {
+  if (key == kShortcutsCustomKey || key == kShortcutsPriorityKey) {
     ApplyShortcuts();
   }
-  if (key == kAppearanceModeKey) {
+  if (key == kAppearanceModeKey || key == kDarkWebsitesKey) {
     if (ProfileManager* profiles = g_browser_process->profile_manager()) {
       for (Profile* profile : profiles->GetLoadedProfiles()) {
         ApplyAppearance(profile);
@@ -147,6 +157,9 @@ void CluAppSettings::SetGlobal(std::string_view key, base::Value value) {
   }
   if (key == kAppIconKey) {
     ApplyAppIcon();
+  }
+  if (key == kSpacePrivacySwitch) {
+    CluSpacesService::Get()->OnSpacePrivacySwitchChanged();
   }
   if (key == kWarnBeforeQuitKey) {
     ApplyWarnBeforeQuit();
@@ -158,6 +171,13 @@ void CluAppSettings::SetGlobal(std::string_view key, base::Value value) {
     if (ProfileManager* profiles = g_browser_process->profile_manager()) {
       for (Profile* profile : profiles->GetLoadedProfiles()) {
         ApplyAutoPictureInPicture(profile);
+      }
+    }
+  }
+  if (key == kRestoreWindowsKey) {
+    if (ProfileManager* profiles = g_browser_process->profile_manager()) {
+      for (Profile* profile : profiles->GetLoadedProfiles()) {
+        ApplyRestoreWindows(profile);
       }
     }
   }
@@ -174,12 +194,39 @@ bool CluAppSettings::GetBool(std::string_view key) {
   return value.is_bool() && value.GetBool();
 }
 
+int CluAppSettings::GetInt(std::string_view key) {
+  const SettingDef* def = FindSetting(key);
+  if (!def || def->scope != SettingScope::kGlobal) {
+    return 0;
+  }
+  const std::optional<base::Value> stored = StoredGlobal(key);
+  // A whole number may be stored as a double.
+  return static_cast<int>(ReadSetting(*def, stored ? &*stored : nullptr)
+                              .GetIfDouble()
+                              .value_or(0));
+}
+
+base::Value CluAppSettings::GetValue(std::string_view key) {
+  const SettingDef* def = FindSetting(key);
+  if (!def || def->scope != SettingScope::kGlobal) {
+    return base::Value();
+  }
+  const std::optional<base::Value> stored = StoredGlobal(key);
+  return ReadSetting(*def, stored ? &*stored : nullptr);
+}
+
 void CluAppSettings::ApplyShortcuts() {
   const SettingDef* def = FindSetting(kShortcutsCustomKey);
   const std::optional<base::Value> stored = StoredGlobal(kShortcutsCustomKey);
   base::Value custom = ReadSetting(*def, stored ? &*stored : nullptr);
   SetCustomShortcuts(custom.is_dict() ? std::move(custom).TakeDict()
                                      : base::DictValue());
+  const SettingDef* priority = FindSetting(kShortcutsPriorityKey);
+  const std::optional<base::Value> stored_priority =
+      StoredGlobal(kShortcutsPriorityKey);
+  const base::Value first = ReadSetting(
+      *priority, stored_priority ? &*stored_priority : nullptr);
+  SetBrowserKeysFirst(first.is_string() && first.GetString() == "browser");
 }
 
 std::string CluAppSettings::AppearanceMode() {
@@ -198,6 +245,26 @@ void CluAppSettings::ApplyAppearance(Profile* profile) {
   const ThemeService::BrowserColorScheme scheme = SchemeFor(AppearanceMode());
   if (theme && theme->GetBrowserColorScheme() != scheme) {
     theme->SetBrowserColorScheme(scheme);
+  }
+  ApplyDarkWebsites(profile);
+}
+
+void CluAppSettings::ApplyDarkWebsites(Profile* profile) {
+  if (!profile) {
+    return;
+  }
+  const std::string mode = AppearanceMode();
+  const bool dark =
+      mode == "dark" ||
+      (mode == "auto" &&
+       ui::NativeTheme::GetInstanceForNativeUi()->preferred_color_scheme() ==
+           ui::NativeTheme::PreferredColorScheme::kDark);
+  PrefService* prefs = profile->GetOriginalProfile()->GetPrefs();
+  if (dark && GetBool(kDarkWebsitesKey)) {
+    prefs->SetBoolean(prefs::kWebKitForceDarkModeEnabled, true);
+  } else {
+    // Chromium's default, not false: it is what its own switch for this decides.
+    prefs->ClearPref(prefs::kWebKitForceDarkModeEnabled);
   }
 }
 
@@ -230,16 +297,36 @@ void CluAppSettings::ApplyAutoPictureInPicture(Profile* profile) {
   if (!profile || profile->IsOffTheRecord()) {
     return;
   }
+  const bool on = GetBool(kAutoPictureInPictureKey);
+  // Runs for every window: a default the user changed since in the browser's site settings stays.
+  if (TakeAppliedChange(profile->GetPrefs(), kAutoPictureInPictureKey, on) ==
+      AppliedChange::kNone) {
+    return;
+  }
   HostContentSettingsMap* map =
       HostContentSettingsMapFactory::GetForProfile(profile);
-  const ContentSetting setting = GetBool(kAutoPictureInPictureKey)
-                                     ? CONTENT_SETTING_ALLOW
-                                     : CONTENT_SETTING_BLOCK;
+  const ContentSetting setting =
+      on ? CONTENT_SETTING_ALLOW : CONTENT_SETTING_BLOCK;
   if (map && map->GetDefaultContentSetting(
                  ContentSettingsType::AUTO_PICTURE_IN_PICTURE) != setting) {
     map->SetDefaultContentSetting(ContentSettingsType::AUTO_PICTURE_IN_PICTURE,
                                   setting);
   }
+}
+
+void CluAppSettings::ApplyRestoreWindows(Profile* profile) {
+  if (!profile || !profile->IsRegularProfile()) {
+    return;
+  }
+  const bool on = GetBool(kRestoreWindowsKey);
+  const AppliedChange change =
+      TakeAppliedChange(profile->GetPrefs(), kRestoreWindowsKey, on);
+  // On from the start is the default already; a choice the profile brought along stays.
+  if (change == AppliedChange::kNone ||
+      (change == AppliedChange::kFirst && on)) {
+    return;
+  }
+  SetRestoreWindows(profile->GetPrefs(), on);
 }
 
 bool CluAppSettings::onboarding_show() {
@@ -248,8 +335,16 @@ bool CluAppSettings::onboarding_show() {
         StoredGlobal(kOnboardingCompletedAtKey);
     const bool first_run =
         first_run_for_testing_.value_or(first_run::IsChromeFirstRun());
-    onboarding_show_ =
-        first_run && !IsOnboardingCompleted(completed ? &*completed : nullptr);
+    PrefService* local_state = LocalState();
+    const bool started =
+        local_state && local_state->GetBoolean(kCluOnboardingStartedPref);
+    onboarding_show_ = ShouldShowOnboarding(first_run, started,
+                                            completed ? &*completed : nullptr);
+    if (*onboarding_show_ && !started && local_state) {
+      // Written at once: a crash halfway brings setup back too.
+      local_state->SetBoolean(kCluOnboardingStartedPref, true);
+      local_state->CommitPendingWrite();
+    }
   }
   return *onboarding_show_;
 }
@@ -259,6 +354,9 @@ bool CluAppSettings::CompleteOnboarding(bool skipped) {
     return false;
   }
   onboarding_show_ = false;
+  if (PrefService* local_state = LocalState()) {
+    local_state->ClearPref(kCluOnboardingStartedPref);
+  }
   // SetGlobal notifies.
   SetGlobal(kOnboardingCompletedAtKey,
             base::Value(base::TimeFormatAsIso8601(clock_->Now())));
@@ -341,6 +439,18 @@ bool CluAppSettings::RevertPreview(std::string_view space_id) {
   if (!themes_.RevertPreview(space_id)) {
     return false;
   }
+  NotifyChanged();
+  return true;
+}
+
+bool CluAppSettings::RecolorSpaceTheme(std::string_view space_id,
+                                       std::string_view old_color,
+                                       std::string_view new_color) {
+  EnsureLoaded();
+  if (!themes_.Recolor(space_id, old_color, new_color)) {
+    return false;
+  }
+  SaveThemes();
   NotifyChanged();
   return true;
 }

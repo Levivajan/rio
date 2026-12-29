@@ -31,7 +31,24 @@ inline constexpr char kSidebarSafeStorageAccount[] = "Arc";
 inline constexpr char kChromeSafeStorageService[] = "Chrome Safe Storage";
 inline constexpr char kChromeSafeStorageAccount[] = "Chrome";
 
-using SafeStorageKey = std::array<uint8_t, 16>;
+// The AES key. Every copy wipes its bytes when it goes, so none stays in freed memory.
+class SafeStorageKey {
+ public:
+  static constexpr size_t kSize = 16;
+
+  SafeStorageKey();
+  SafeStorageKey(const SafeStorageKey& other);
+  SafeStorageKey& operator=(const SafeStorageKey& other);
+  ~SafeStorageKey();
+
+  base::span<uint8_t, kSize> bytes() { return bytes_; }
+  base::span<const uint8_t, kSize> bytes() const { return bytes_; }
+
+  friend bool operator==(const SafeStorageKey&, const SafeStorageKey&) = default;
+
+ private:
+  std::array<uint8_t, kSize> bytes_{};
+};
 
 // The AES key for a keychain secret. An empty secret gives nullopt.
 std::optional<SafeStorageKey> DeriveSafeStorageKey(std::string_view secret);
@@ -75,6 +92,8 @@ struct SidebarCookie {
   // The partition: Chromium's serialized top-level site, empty for an unpartitioned cookie.
   std::string top_frame_site_key;
   bool has_cross_site_ancestor = false;
+  // The source's container it belongs to (SidebarContainerPlan::id), 0 for the plain jar.
+  int source_container = 0;
 };
 
 struct SidebarSecretsSkips {
@@ -96,12 +115,15 @@ std::optional<std::vector<SidebarLogin>> ReadSidebarLogins(
     const SafeStorageKey& key,
     SidebarSecretsSkips* skips);
 // The rows of a profile's two password stores as one list: a login in both (the same signon realm, origin, username
-// and form fields) is kept once, the copy created last. The cap applies to the merged list.
+// and form fields) is kept once, the copy created last. The cap applies to the merged list. The plaintext of every
+// row left out is wiped.
 std::vector<SidebarLogin> MergeSidebarLogins(std::vector<SidebarLogin> profile,
                                              std::vector<SidebarLogin> account,
                                              SidebarSecretsSkips* skips);
 // Rows of a Cookies copy, expired ones left out (not counted), or nullopt when it isn't a readable Cookies file.
-// Cookies files from version 24 on put the SHA-256 of the host before each value; it is checked and dropped.
+// Cookies files from version 24 on put the SHA-256 of the host before each value; it is checked and dropped. A file
+// with partitions but no ancestor bit (before version 23) gets the bit as Chrome's version 23 migration sets it: off
+// when the cookie's host is same-site with its partition.
 std::optional<std::vector<SidebarCookie>> ReadSidebarCookies(
     const base::FilePath& cookies,
     const SafeStorageKey& key,
@@ -115,8 +137,8 @@ struct ProfileSecrets {
   SidebarSecretsSkips skips;
 };
 
-// Copies <profile>/Login Data and <profile>/Cookies (with their -journal and -wal files) into a new folder under
-// `temp_root`, reads the copies and deletes them: the browser may be running and hold its files open, and they are
+// Copies <profile>/Login Data and <profile>/Network/Cookies, else <profile>/Cookies (with their -journal and -wal
+// files), into a new folder under `temp_root`, reads the copies and deletes them: the browser may be running and hold its files open, and they are
 // only read. A file that is missing, a link or not a Chromium file gives no rows.
 ProfileSecrets ReadProfileSecrets(const base::FilePath& profile,
                                   const SafeStorageKey& key,

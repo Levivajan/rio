@@ -11,8 +11,7 @@
 #include "sql/statement.h"
 #include "testing/gtest/include/gtest/gtest.h"
 
-// CluSiteStore on a temp file: rows survive a reopen, and junk rows (the repo cases of docs/plan/08-extensions.md
-// "DB") read as repaired or skipped, never fatal.
+// CluSiteStore on a temp file: rows survive a reopen, and junk rows read as repaired or skipped, never fatal.
 namespace clu {
 namespace {
 

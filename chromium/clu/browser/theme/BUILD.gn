@@ -1,6 +1,6 @@
 # Copyright 2026 The Rio Authors. All rights reserved.
 
-# Space themes and appearance (docs/chromium/m8.md). `:core` is pure: the theme model and math ported from
+# Space themes and appearance. `:core` is pure: the theme model and math ported from
 # src/shared/theme, and the store of committed themes and previews. CluAppSettings (//clu/browser/settings:service)
 # keeps them in Local State; the window applies the accent to its widget.
 

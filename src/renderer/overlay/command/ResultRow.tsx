@@ -13,7 +13,7 @@ import { safeIconSrc } from '../../common/favicon'
 import { AssistantIcon } from './AssistantIcon'
 
 /** The badge's label, shown beside its arrow pill. */
-const BADGE_LABEL = { 'Switch to tab': 'Switch to Tab', 'Switch to split': 'Switch to Split' } as const
+const BADGE_LABEL = { 'Switch to tab': 'Switch to Tab', 'Switch to split': 'Switch to Split', Restore: 'Restore' } as const
 
 /** Longest title or URL drawn; the rest is clipped by the row anyway. */
 const MAX_TEXT = 512
@@ -85,9 +85,33 @@ function shortcut(accelerator: string | undefined): string | null {
   }
 }
 
+/** A Library row's glyph: a page with a folded corner for a file, a picture for a screenshot, a box for an archived tab. */
+function LibraryGlyph({ hit }: { hit: NonNullable<BarRow['library']> }) {
+  return (
+    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinejoin="round" aria-hidden="true">
+      {hit.kind === 'archived' ? (
+        <path d="M2.5 4.5h11v2h-11zM3.5 6.5v6.5h9V6.5M6.5 9h3" />
+      ) : hit.source === 'media' ? (
+        <path d="M2.5 3.5h11v9h-11zM2.5 10.5l3-3 3 3 2-2 3 3" />
+      ) : (
+        <path d="M4 2h5.5L12.5 5v9H4zM9.5 2v3h3" />
+      )}
+    </svg>
+  )
+}
+
+/** A page's favicon, else its letter tile. */
+function PageIcon({ row, favicon, onFaviconError }: { row: BarRow; favicon: string | null; onFaviconError: () => void }) {
+  return favicon ? <img className="clu-cmd-favicon" src={favicon} alt="" draggable={false} onError={onFaviconError} /> : <LetterTile text={row.title || row.url} />
+}
+
 export function RowIcon({ row, favicon, onFaviconError }: { row: BarRow; favicon: string | null; onFaviconError: () => void }) {
   if (row.ask) return <AssistantIcon id={row.ask} />
+  if (row.skill) return <span className="clu-cmd-skill-glyph" aria-hidden="true">{row.skill.glyph}</span>
   if (row.group === 'help') return <ChatGlyph />
+  // An archived page reads as a page.
+  if (row.archivedUrl) return <PageIcon row={row} favicon={favicon} onFaviconError={onFaviconError} />
+  if (row.library) return <LibraryGlyph hit={row.library} />
   if (row.context) {
     const Glyph = CONTEXT_GLYPH[row.context.icon]
     return <Glyph />
@@ -104,7 +128,7 @@ export function RowIcon({ row, favicon, onFaviconError }: { row: BarRow; favicon
     case 'action':
       return <ActionGlyph />
     default:
-      return favicon ? <img className="clu-cmd-favicon" src={favicon} alt="" draggable={false} onError={onFaviconError} /> : <LetterTile text={row.title || row.url} />
+      return <PageIcon row={row} favicon={favicon} onFaviconError={onFaviconError} />
   }
 }
 
@@ -127,7 +151,8 @@ export const ResultRow = memo(function ResultRow({ row, index, id, selected, fav
   const keys = shortcut(row.accelerator)
   // Long addresses lose their middle; the shortened text drops the match ranges. Tab rows (Switch to Tab)
   // show the title alone.
-  const url = row.result.kind === 'tab' ? '' : row.url.slice(0, MAX_TEXT)
+  // A Library row's date sits at the row's end instead; an archived page shows its address, as history does.
+  const url = row.result.kind === 'tab' || (row.library && !row.archivedUrl) ? '' : row.url.slice(0, MAX_TEXT)
   const shortUrl = middleEllipsis(url)
   return (
     <div
@@ -162,6 +187,7 @@ export const ResultRow = memo(function ResultRow({ row, index, id, selected, fav
         ) : null}
       </span>
       <span className="clu-cmd-end">
+        {row.library && !row.archivedUrl && row.url ? <span className="clu-cmd-when">{row.url.slice(0, MAX_TEXT)}</span> : null}
         {row.ask ? (
           <>
             {/* "Ask ChatGPT" opens the assistant menu (Option+Down from the keyboard); the arrow pill asks. */}
@@ -194,6 +220,8 @@ export const ResultRow = memo(function ResultRow({ row, index, id, selected, fav
             </span>
           </>
         ) : null}
+        {/* A skill names the assistant that answers when the page is too long for the on-device model. */}
+        {row.skill && selected && row.skill.id !== 'custom' ? <span className="clu-cmd-skill-via">{row.skill.via}</span> : null}
         {keys ? <kbd className="clu-cmd-keys">{keys}</kbd> : null}
         {row.historyUrl ? (
           // Mouse twin of Cmd+Option+Backspace; hidden from assistive tech, which uses the shortcut.

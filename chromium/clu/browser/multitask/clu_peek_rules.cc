@@ -4,9 +4,12 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 
 #include "base/strings/string_util.h"
 #include "clu/browser/ui/views/frame/clu_look_tokens.h"
+#include "ui/gfx/geometry/rect_conversions.h"
+#include "ui/gfx/geometry/rect_f.h"
 #include "url/url_constants.h"
 
 namespace clu {
@@ -85,6 +88,25 @@ PeekDecision ShouldPeek(const PeekInput& input) {
   return PeekDecision::kChromium;
 }
 
+PeekMediaRequest MediaRequestInPeek(bool hover_preview) {
+  return hover_preview ? PeekMediaRequest::kHoldUntilKept
+                       : PeekMediaRequest::kAsk;
+}
+
+bool PeekMayOpenWindow(bool hover_preview, bool renderer_initiated) {
+  return !hover_preview || !renderer_initiated;
+}
+
+bool PeekBlocksPopup(bool renderer_initiated,
+                     bool user_gesture,
+                     bool site_allowed) {
+  return renderer_initiated && !user_gesture && !site_allowed;
+}
+
+bool PeekKeepsForPopup(PeekDisposition disposition, bool sized) {
+  return disposition == PeekDisposition::kNewPopup && sized;
+}
+
 gfx::Rect PeekCardRect(const gfx::Rect& page_rect) {
   const int width = std::max(
       kMinCardWidth,
@@ -104,6 +126,92 @@ gfx::Rect PeekCardRect(const gfx::Rect& page_rect) {
 
 std::string PeekDisplayHost(const GURL& url) {
   return url.is_valid() ? std::string(url.host()) : std::string();
+}
+
+OverlayPeekClose OverlayPeekCloseAction(PeekCloseFrom from,
+                                        bool peek_open,
+                                        bool capturing_peek_page) {
+  if (!peek_open) {
+    return OverlayPeekClose::kNothing;
+  }
+  return from == PeekCloseFrom::kScrim && capturing_peek_page
+             ? OverlayPeekClose::kKeepForCapture
+             : OverlayPeekClose::kClose;
+}
+
+bool HoverPreviewClosesAt(const gfx::Vector2d& moved, bool capturing_peek_page) {
+  if (capturing_peek_page) {
+    return false;
+  }
+  return std::abs(moved.x()) > kHoverLinkReach ||
+         std::abs(moved.y()) > kHoverLinkReach;
+}
+
+bool HoverPreviewLeftCard(const gfx::Rect& card, const gfx::Point& cursor) {
+  gfx::Rect reach = card;
+  reach.Outset(kHoverLinkReach);
+  return !reach.Contains(cursor);
+}
+
+bool OnHoverLink(const gfx::Point& origin, const gfx::Point& cursor) {
+  const gfx::Vector2d moved = cursor - origin;
+  return std::abs(moved.x()) <= kHoverLinkReach &&
+         std::abs(moved.y()) <= kHoverLinkReach;
+}
+
+bool PeekEscape::Pressed(base::TimeTicks now,
+                         bool repeat,
+                         bool page_will_close) {
+  // A held key is one press.
+  if (repeat) {
+    return false;
+  }
+  if (last_ && now - *last_ <= base::Milliseconds(kPeekEscAgainMs)) {
+    Reset();
+    return true;
+  }
+  last_ = now;
+  page_will_close_ = page_will_close;
+  return false;
+}
+
+bool PeekEscape::LeftByPage(bool repeat) {
+  return !repeat && last_ && !page_will_close_;
+}
+
+void PeekEscape::Reset() {
+  last_.reset();
+  page_will_close_ = false;
+}
+
+gfx::Rect PeekRailRect(const gfx::Rect& card, int view_width) {
+  const int x = std::min(card.right() + look::kPeekButtonGap,
+                         view_width - look::kPeekButtonSize - 4);
+  const float top =
+      card.y() + look::kPeekFirstButtonCenterY - look::kPeekButtonSize / 2.f;
+  // Three buttons on the pitch.
+  const int height = 2 * look::kPeekButtonPitch + look::kPeekButtonSize;
+  return gfx::ToEnclosingRect(
+      gfx::RectF(x, top, look::kPeekButtonSize, height));
+}
+
+gfx::Rect PeekCloseButtonRect(const gfx::Rect& card, int view_width) {
+  const gfx::Rect rail = PeekRailRect(card, view_width);
+  const float top =
+      card.y() + look::kPeekFirstButtonCenterY - look::kPeekButtonSize / 2.f;
+  return gfx::ToEnclosingRect(gfx::RectF(rail.x(), top, look::kPeekButtonSize,
+                                         look::kPeekButtonSize));
+}
+
+bool KeepsHoverPreview(bool from_hover,
+                       bool left_button,
+                       bool shift,
+                       bool other_keys,
+                       const gfx::Point& origin,
+                       const gfx::Point& cursor,
+                       bool on_close) {
+  return from_hover && left_button && shift && !other_keys && !on_close &&
+         OnHoverLink(origin, cursor);
 }
 
 }  // namespace clu

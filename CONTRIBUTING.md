@@ -6,7 +6,7 @@ Thanks for helping. Bug reports with exact steps are the most useful contributio
 
 - Search existing issues first. For a bug, use the bug template and fill in every field, including the Rio version from the About Rio window.
 - For a larger change (a new feature, a new setting, anything that touches a Chromium patch), open an issue and wait for an answer before you write code.
-- Rio is a patch set over Chromium. Keep patches against upstream files small. `scripts/chromium/apply.sh --stats` shows the budget (60 patched files, 1,500 patched lines). Put new code in Rio's own sources under `chromium/` instead of patching upstream files.
+- Rio is a patch set over Chromium. Keep patches against upstream files small. `scripts/chromium/apply.sh --stats` shows the budget (66 patched files, 1,500 patched lines). Put new code in Rio's own sources under `chromium/` instead of patching upstream files.
 
 ## Setting up
 

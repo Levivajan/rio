@@ -1,4 +1,4 @@
-// Site tweaks section of the Site controls popover (docs/plan/08-extensions.md): the site's tweak
+// Site tweaks section of the Site controls popover: the site's tweak
 // state, an on/off switch (on for a site without a tweak yet starts an empty one), "Edit CSS & JS", "Zap elements" and, once something is
 // hidden, "<k> hidden elements · Restore all".
 import { siteKey } from '../../../shared/site'

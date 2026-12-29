@@ -1,0 +1,74 @@
+/* Ask this page: one card under the find bar, in the find bar's own surface and radius. */
+.clu-ask-page {
+  position: fixed;
+  overflow: hidden;
+  border-radius: 12px;
+  background: var(--surface);
+  box-shadow:
+    0 14px 40px -12px rgb(0 0 0 / 35%),
+    0 0 0 0.5px var(--cmd-hairline);
+  color: var(--cmd-text);
+  font-size: 13px;
+  outline: none;
+  animation: clu-ask-page-in 180ms cubic-bezier(0.2, 0.9, 0.3, 1.2);
+}
+.clu-ask-page-row,
+.clu-ask-page-answer {
+  display: grid;
+  gap: 6px;
+  width: 100%;
+  padding: 10px 12px;
+  border: 0;
+  background: color-mix(in srgb, var(--accent) 6%, transparent);
+  color: inherit;
+  font: inherit;
+  text-align: left;
+}
+.clu-ask-page-row {
+  grid-template-columns: auto 1fr auto;
+  align-items: center;
+  cursor: default;
+}
+.clu-ask-page-row:hover {
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+}
+.clu-ask-page-title {
+  color: var(--accent);
+  font-weight: 600;
+}
+.clu-ask-page-question {
+  overflow: hidden;
+  color: var(--cmd-text2);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.clu-ask-page-key {
+  padding: 2px 6px;
+  border-radius: 5px;
+  background: var(--cmd-accessory);
+  color: var(--cmd-text2);
+  font: inherit;
+  font-size: 11px;
+}
+.clu-ask-page-busy {
+  color: var(--cmd-text2);
+}
+.clu-ask-page-show {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font: inherit;
+  cursor: default;
+}
+@keyframes clu-ask-page-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.98);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .clu-ask-page {
+    animation: none;
+  }
+}

@@ -7,6 +7,15 @@ export function Dialog({ title, children, onCancel }: { title: string; children:
   useEffect(() => {
     const first = ref.current?.querySelector<HTMLElement>('button, [href], input, select, [tabindex]:not([tabindex="-1"])')
     first?.focus()
+    // A click on the dialog's text or beside it leaves nothing focused, and its keys would go nowhere.
+    const onKey = (e: KeyboardEvent) => {
+      if (e.target !== document.body || !ref.current) return
+      e.preventDefault()
+      first?.focus()
+      if (e.key !== 'Tab') ref.current.dispatchEvent(new KeyboardEvent('keydown', { key: e.key, bubbles: true, cancelable: true }))
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
   }, [])
   return (
     <div

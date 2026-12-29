@@ -6,7 +6,7 @@
 #include "base/memory/weak_ptr.h"
 #include "clu/browser/ui/webui/bridge/bridge_handlers.h"
 
-// The M8 commands (docs/chromium/m8.md): history.open, browsingData.*, import.*, theme.* and onboarding.complete.
+// The data commands: history.open, browsingData.*, import.*, theme.* and onboarding.complete.
 // settings.* stays CluSettingsHandler (clu_window_handlers.h). The guard has checked the surface and the payload caps;
 // these check what the caps cannot (spaces and profiles that exist, a running import) and act on the window the WebUI
 // belongs to. history.query and the history page's deletes answer kNotImplemented: the history page is Chromium's
@@ -49,8 +49,10 @@ class CluImportHandler : public DefaultImportHandler {
   ~CluImportHandler() override;
 
   // mojom::ImportHandler:
-  void Detect(DetectCallback callback) override;
+  void Detect(mojom::ImportDetectInputPtr input, DetectCallback callback) override;
   void Run(mojom::ImportRunInputPtr input, RunCallback callback) override;
+  void Preview(PreviewCallback callback) override;
+  void OpenDiskAccess(OpenDiskAccessCallback callback) override;
   void OpenPasswords(OpenPasswordsCallback callback) override;
 
  private:

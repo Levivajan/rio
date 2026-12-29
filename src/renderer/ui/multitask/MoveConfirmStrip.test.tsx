@@ -5,7 +5,7 @@ import { stubClu } from '../../../test-utils/stubClu'
 import { MoveConfirmStrip } from './MoveConfirmStrip'
 
 const mini: MiniWindowState = {
-  tabId: 'page-1', targetSpaceId: 's2', targetSpaceName: 'Work', profileMismatch: true, confirming: true,
+  tabId: 'page-1', targetSpaceId: 's2', targetSpaceName: 'Work', profileMismatch: true, confirming: true, moving: false,
   url: 'https://example.com/', title: 'Example', favicon: null, loading: false, progress: 1, canGoBack: false
 }
 

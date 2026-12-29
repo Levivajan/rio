@@ -11,7 +11,7 @@
 #include "base/values.h"
 #include "testing/gtest/include/gtest/gtest.h"
 
-// The rules of the downloads rows (docs/chromium/m9.md), plus junk from the item side.
+// The rules of the downloads rows, plus junk from the item side.
 namespace clu {
 namespace {
 

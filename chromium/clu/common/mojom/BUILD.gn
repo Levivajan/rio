@@ -22,6 +22,9 @@ mojom("mojom") {
     "split.mojom",
     "multitask.mojom",
     "quality.mojom",
+    "agent.mojom",
+    "groups.mojom",
+    "reading.mojom",
   ]
   webui_module_path = "/mojom"
   generate_legacy_js_bindings = false

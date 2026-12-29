@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { siteKey, tidyOrder } from './tidy'
+import { previewGroups, siteKey, tidyGroups, tidyOrder, topicLabel } from './tidy'
 
 const t = (id: string, url: string, splitId: string | null = null) => ({ id, url, splitId })
 
@@ -32,5 +32,27 @@ describe('tidy today', () => {
     expect(tidyOrder([])).toBeNull()
     const split = [t('a', 'https://b.test/'), t('x', 'https://a.test/1', 's1'), t('y', 'https://c.test/', 's1'), t('z', 'https://a.test/2')]
     expect(tidyOrder(split)).toEqual(['x', 'y', 'z', 'a'])
+  })
+
+  it('groups Today by site for the preview, in the same order Tidy applies', () => {
+    const tabs = [t('a', 'https://github.com/1'), t('b', 'https://news.example.com/'), t('c', 'https://github.com/2')]
+    expect(tidyGroups(tabs)).toEqual([
+      { topic: 'github.com', tabIds: ['a', 'c'] },
+      { topic: 'example.com', tabIds: ['b'] }
+    ])
+    expect(tidyGroups([t('a', 'https://a.test/1'), t('b', 'https://a.test/2')])).toBeNull()
+  })
+
+  it('labels topics and drops junk and closed tabs from a preview', () => {
+    expect(topicLabel('rio')).toBe('Rio')
+    expect(topicLabel('github.com')).toBe('github.com')
+    expect(topicLabel('  ')).toBe('Other tabs')
+    expect(topicLabel('x'.repeat(80))).toHaveLength(40)
+    expect(
+      previewGroups([{ topic: 'rio', tabIds: ['a', 'gone', 7] }, { topic: 'news', tabIds: ['gone'] }, null, { topic: 3, tabIds: ['b'] }, { tabIds: 'a' }], ['a', 'b'])
+    ).toEqual([
+      { topic: 'rio', tabIds: ['a'] },
+      { topic: '', tabIds: ['b'] }
+    ])
   })
 })

@@ -32,7 +32,7 @@ class Extension;
 
 namespace clu {
 
-// The built-in ad and tracker blocker of one profile (docs/plan/08-extensions.md F5 to F8, docs/chromium/m7.md), on
+// The built-in ad and tracker blocker of one profile, on
 // by default. It loads Clu's component extension, gives it the compiled filter lists as
 // declarativeNetRequest dynamic rules (reinstalled only when the lists change) and the profile's per-site exceptions
 // as one session rule, so Chromium's own request pipeline blocks in every frame of every tab, private windows
@@ -61,10 +61,18 @@ class CluBlocker : public extensions::ExtensionRegistryObserver,
 
   // The requests Chromium blocked on the page `contents` shows (0 for a page that is not a tab).
   int BlockedCount(content::WebContents* contents) const;
-  // The hiding CSS for a page at `url`: empty for a site with blocking off, a URL with no site or before the lists
-  // are read.
+  // The hiding CSS for a page at `url`, the ad slots' and the cookie banners', as the switches say: empty for a site
+  // with blocking off, a URL with no site or while the blocker is off.
   std::string CosmeticCss(const GURL& url) const;
-  // The version of the rules in place, empty before.
+  // The global switches (Settings, blocking.*). A change applies at once to the requests of every page, open ones too;
+  // what a page hides follows at its next load.
+  static BlockerSwitches SwitchesFromSettings();
+  void SetSwitches(const BlockerSwitches& switches);
+  // My filters (blocking.myFilters), as the setting holds them. They reach requests and pages as the switches do.
+  static base::Value MyFiltersFromSettings();
+  void SetMyFilters(base::Value setting);
+  bool enabled() const { return switches_.enabled; }
+  // The version of the rules in place (InstalledRulesVersion()), empty before.
   const std::string& rules_version() const { return rules_version_; }
 
   base::WeakPtr<CluBlocker> GetWeakPtr() {
@@ -99,13 +107,19 @@ class CluBlocker : public extensions::ExtensionRegistryObserver,
   // Once the component extension is loaded, its lists read and the profile's rows read: the dynamic rules when the
   // lists changed, then the exceptions.
   void MaybeInstall();
+  // The added filter lists (clu_filter_lists.h) changed.
+  void OnListsChanged();
+  // What the dynamic rules should come from: the built-in lists that are on, then the added ones.
+  std::string WantedVersion() const;
   void OnRulesInstalled(std::string version, std::optional<std::string> error);
   void ApplyExceptions();
-  void OnExceptionsApplied(std::optional<std::string> error);
+  // `with_mine`: My filters were in the update too.
+  void OnExceptionsApplied(bool with_mine, std::optional<std::string> error);
   void MarkReady();
 
   raw_ptr<Profile> profile_;
   raw_ptr<CluSiteService> site_;
+  BlockerSwitches switches_ = SwitchesFromSettings();
   bool extension_loaded_ = false;
   bool resources_parsed_ = false;
   bool installing_ = false;
@@ -113,7 +127,13 @@ class CluBlocker : public extensions::ExtensionRegistryObserver,
   bool ready_ = false;
   std::optional<BlockerRules> rules_;
   std::optional<CosmeticData> cosmetic_;
+  // The setting `my_filters_` came from, to tell a change of it from any other setting's.
+  base::Value my_setting_ = MyFiltersFromSettings();
+  MyFilters my_filters_ = ReadMyFilters(my_setting_);
   std::string rules_version_;
+  base::CallbackListSubscription lists_subscription_;
+  // The added lists' version Chromium refused; the built-in ones go in without it.
+  std::string refused_lists_;
   // An exceptions update in flight, and another one asked for meanwhile.
   bool applying_ = false;
   bool reapply_ = false;

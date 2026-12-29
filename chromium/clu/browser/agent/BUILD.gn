@@ -1,0 +1,266 @@
+# Copyright 2026 The Rio Authors. All rights reserved.
+
+# Let agents use Rio (beta.agentControl). The controller that drives windows builds with
+# //clu/browser/ui/webui (it needs CluWindowState); everything here stays free of windows.
+
+# The rules every agent call passes: sensitive pages, the JSON-RPC lines, refs, keys and client names.
+source_set("rules") {
+  sources = [
+    "clu_agent_rules.cc",
+    "clu_agent_rules.h",
+  ]
+  public_deps = [
+    "//base",
+    "//url",
+  ]
+  deps = [
+    "//base:i18n",
+    "//net",
+  ]
+}
+
+# The one table of tools: tools/list, the argument check, and the rio tool's help and arguments.
+source_set("tools") {
+  sources = [
+    "clu_agent_tools.cc",
+    "clu_agent_tools.h",
+  ]
+  public_deps = [ "//base" ]
+}
+
+# What the tools answer with: snapshot lines, what an action changed, console and network text with secrets hidden.
+source_set("text") {
+  sources = [
+    "clu_agent_text.cc",
+    "clu_agent_text.h",
+  ]
+  public_deps = [
+    ":rules",
+    "//base",
+    "//url",
+  ]
+}
+
+# One short note per site that agents keep for the next one.
+source_set("notes") {
+  sources = [
+    "clu_agent_notes.cc",
+    "clu_agent_notes.h",
+  ]
+  public_deps = [
+    "//base",
+    "//url",
+  ]
+  deps = [ ":text" ]
+}
+
+# The scripts Rio runs in a page an agent uses.
+source_set("scripts") {
+  sources = [
+    "clu_agent_scripts.cc",
+    "clu_agent_scripts.h",
+  ]
+}
+
+# Sessions, approvals, holds, pauses and the action log; state.agent.
+source_set("sessions") {
+  sources = [
+    "clu_agent_sessions.cc",
+    "clu_agent_sessions.h",
+  ]
+  public_deps = [
+    ":rules",
+    "//base",
+  ]
+}
+
+# The agent's own app icon: a known agent's installed app, else the app that owns the
+# connection's process, read through NSWorkspace at runtime.
+source_set("icon") {
+  sources = [
+    "clu_agent_icon.h",
+    "clu_agent_icon_mac.mm",
+  ]
+  public_deps = [ "//base" ]
+  deps = [
+    ":rules",
+    "//skia",
+    "//ui/gfx/codec",
+  ]
+  frameworks = [
+    "AppKit.framework",
+    "Foundation.framework",
+  ]
+}
+
+# A screenshot of a tab the user may not be looking at: keeps a hidden page painting for the copy.
+source_set("capture") {
+  sources = [
+    "clu_agent_capture.cc",
+    "clu_agent_capture.h",
+  ]
+  public_deps = [ "//base" ]
+  deps = [
+    "//components/viz/common",
+    "//content/public/browser",
+    "//skia",
+    "//ui/gfx/codec",
+    "//ui/gfx/geometry",
+  ]
+}
+
+# One page an agent holds: its last snapshot, console, requests and dialog, Rio's own DevTools client on it, and trusted
+# input to it.
+source_set("page") {
+  sources = [
+    "clu_agent_devtools.cc",
+    "clu_agent_devtools.h",
+    "clu_agent_downloads.cc",
+    "clu_agent_downloads.h",
+    "clu_agent_input.cc",
+    "clu_agent_input.h",
+    "clu_agent_page.cc",
+    "clu_agent_page.h",
+  ]
+  public_deps = [
+    ":rules",
+    ":text",
+    "//base",
+    "//content/public/browser",
+    "//ui/gfx/geometry",
+  ]
+  deps = [
+    ":scripts",
+    "//chrome/common",
+    "//components/download/public/common:public",
+    "//components/input",
+    "//mojo/public/cpp/bindings",
+    "//net",
+    "//services/network/public/mojom",
+    "//third_party/blink/public:blink_headers",
+    "//third_party/blink/public/common",
+    "//ui/events:dom_keycode_converter",
+  ]
+}
+
+# agent.* from the frame WebUI.
+source_set("setup") {
+  sources = [
+    "clu_agent_config.cc",
+    "clu_agent_config.h",
+    "clu_agent_setup.cc",
+    "clu_agent_setup.h",
+  ]
+  public_deps = [ "//base" ]
+  deps = [ "//crypto" ]
+}
+
+source_set("handler") {
+  sources = [
+    "clu_agent_handler.cc",
+    "clu_agent_handler.h",
+  ]
+  public_deps = [ "//clu/browser/ui/webui:bridge" ]
+  deps = [
+    ":icon",
+    ":notes",
+    ":rules",
+    ":sessions",
+    ":setup",
+    "//chrome/browser/profiles:profile",
+    "//clu/browser/settings:service",
+    "//clu/browser/spaces:service",
+    "//components/prefs",
+    "//ui/base/clipboard",
+  ]
+}
+
+# The Unix socket in ~/Library/Application Support/Rio, and who is on the other end (its audit token's code identity).
+source_set("server") {
+  sources = [
+    "clu_agent_peer.h",
+    "clu_agent_peer_mac.mm",
+    "clu_agent_server.cc",
+    "clu_agent_server.h",
+  ]
+  public_deps = [
+    ":rules",
+    "//base",
+  ]
+  frameworks = [
+    "CoreFoundation.framework",
+    "Security.framework",
+  ]
+  libs = [ "bsm" ]
+}
+
+# The rio command line tool: one call per run, or `rio mcp` to relay an MCP client's stdio to the socket.
+# Named rio_cli so its dSYM never meets Rio.dSYM on a case-insensitive disk; the binary is still `rio`.
+executable("rio_cli") {
+  output_name = "rio"
+  output_dir = "$root_out_dir/rio_cli"
+  sources = [ "rio_cli.cc" ]
+  deps = [
+    ":cli_args",
+    "//base",
+  ]
+}
+
+if (is_mac) {
+  # Into Rio.app/Contents/Helpers/rio (chrome_app's bundle_deps, patch chrome-BUILD.gn), next to rio-ai.
+  bundle_data("rio_cli_bundle_data") {
+    sources = [ "$root_out_dir/rio_cli/rio" ]
+    outputs = [ "{{bundle_contents_dir}}/Helpers/{{source_file_part}}" ]
+    public_deps = [ ":rio_cli" ]
+  }
+}
+
+# clu_browsertests' stand-in for an agent's own program, next to the test binary and its libc++_chrome.dylib.
+executable("test_program") {
+  testonly = true
+  output_name = "clu_agent_test_program"
+  sources = [ "clu_agent_test_program.cc" ]
+}
+
+source_set("cli_args") {
+  sources = [
+    "rio_cli_args.cc",
+    "rio_cli_args.h",
+    "rio_cli_relay.cc",
+    "rio_cli_relay.h",
+  ]
+  public_deps = [ "//base" ]
+  deps = [ ":tools" ]
+}
+
+source_set("unit_tests") {
+  testonly = true
+
+  # Builds the rio tool with the tests, so the merge round compiles it.
+  data_deps = [ ":rio_cli" ]
+  sources = [
+    "clu_agent_config_unittest.cc",
+    "clu_agent_notes_unittest.cc",
+    "clu_agent_rules_unittest.cc",
+    "clu_agent_server_unittest.cc",
+    "clu_agent_sessions_unittest.cc",
+    "clu_agent_setup_unittest.cc",
+    "clu_agent_text_unittest.cc",
+    "clu_agent_tools_unittest.cc",
+    "rio_cli_args_unittest.cc",
+    "rio_cli_relay_unittest.cc",
+  ]
+  deps = [
+    ":cli_args",
+    ":notes",
+    ":rules",
+    ":server",
+    ":sessions",
+    ":setup",
+    ":text",
+    ":tools",
+    "//base/test:test_support",
+    "//testing/gtest",
+    "//url",
+  ]
+}

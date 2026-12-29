@@ -1,4 +1,4 @@
-// Appearance helpers (docs/plan/01-shell.md F8 and F10): mode parsing, nativeTheme source,
+// Appearance helpers: mode parsing, nativeTheme source,
 // translucency alpha of the theme layer and the backdrop color of page views.
 import type { AppearanceMode } from './types'
 

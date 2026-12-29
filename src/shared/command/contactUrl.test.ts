@@ -14,7 +14,7 @@ describe('Contact the Team', () => {
     const url = /kCluContactUrl\[\]\s*=\s*"([^"]*)"/.exec(h)?.[1]
     expect(url).toBe(CONTACT_URL)
   })
-  it('is the public issue form', () => {
-    expect(CONTACT_URL).toBe('https://github.com/Levivajan/rio-releases/issues/new')
+  it('is the bug form on Rio\'s public repo', () => {
+    expect(CONTACT_URL).toBe('https://github.com/Levivajan/rio/issues/new?template=bug_report.yml')
   })
 })

@@ -16,7 +16,7 @@ namespace clu {
 
 class CluShell;
 
-// The layout of a normal Clu window (docs/chromium/PLAN.md 1.3 "Layout"), next to Chromium's tabbed, popup and app
+// The layout of a normal Clu window, next to Chromium's tabbed, popup and app
 // layouts. The frame WebUI fills the client area; the page contents sit in the page card at the rect CluShell
 // computes (the frame WebUI draws the card there); infobars sit at the top of the card and a visible side panel at
 // its trailing edge. The tab strips, the toolbar and its top container are hidden. CluAnchorView sits at the card's
@@ -42,7 +42,7 @@ class BrowserViewCluLayoutImpl : public BrowserViewLayoutImpl {
                                         BrowserLayoutParams params,
                                         bool needs_exclusion) const override;
   void DoPreLayoutComputations(const BrowserLayoutParams& params) override;
-  // Rounds the page to the card's radius (M11: 6.5), square at the top while an infobar sits on the card.
+  // Rounds the page to the card's radius (6.5), square at the top while an infobar sits on the card.
   void DoPostLayoutVisualAdjustments(const BrowserLayoutParams& params) override;
 
  private:

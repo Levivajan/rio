@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <set>
+#include <tuple>
 #include <utility>
 
 #include "base/strings/strcat.h"
@@ -329,6 +330,13 @@ std::optional<GmailUnread> ParseGmailFeed(const base::Value& root) {
     return std::nullopt;
   }
   GmailUnread unread;
+  // "Gmail - Inbox for me@x.com": the address is the title's last word.
+  const std::string title = TextOf(Child(root, "title"));
+  if (std::optional<std::string> account =
+          GmailAccount(title.substr(title.rfind(' ') + 1));
+      account && account->find('@') != std::string::npos) {
+    unread.account = std::move(*account);
+  }
   const GURL mail("https://mail.google.com/mail/");
   for (const base::Value* entry : Children(root, "entry")) {
     GmailUnreadItem item;
@@ -368,41 +376,279 @@ std::optional<GmailUnread> ParseGmailFeed(const base::Value& root) {
   return unread;
 }
 
-std::optional<GURL> GmailFeedUrl(std::string_view page_url) {
+std::optional<std::string> GoogleAccount(const GURL& url) {
+  // The /u/ segment ("/mail/u/1/", "/calendar/u/me@x.com/"), plus every ?authuser= and ?account_id= (the form the
+  // Gmail feed's message links use). A Workspace /a/<domain>/ page names its account by domain, a selector that is
+  // neither an index nor an address names none, and selectors that disagree name no single one: all three are
+  // nullopt, so nothing reads another account's data.
+  const std::string_view path = url.path();
+  const size_t second = path.find('/', 1);
+  if (path.starts_with("/a/") ||
+      (second != std::string_view::npos &&
+       path.substr(second).starts_with("/a/"))) {
+    return std::nullopt;
+  }
+  std::vector<std::string> found;
+  if (const size_t at = path.find("/u/"); at != std::string_view::npos) {
+    std::string_view rest = path.substr(at + 3);
+    rest = rest.substr(0, rest.find('/'));
+    std::optional<std::string> account = GmailAccount(rest);
+    if (!account) {
+      return std::nullopt;
+    }
+    found.push_back(std::move(*account));
+  }
+  for (std::string_view pair : base::SplitStringPiece(
+           url.query(), "&", base::KEEP_WHITESPACE, base::SPLIT_WANT_NONEMPTY)) {
+    for (std::string_view key : {"authuser=", "account_id="}) {
+      if (pair.starts_with(key)) {
+        std::optional<std::string> account =
+            GmailAccount(pair.substr(key.size()));
+        if (!account) {
+          return std::nullopt;
+        }
+        found.push_back(std::move(*account));
+      }
+    }
+  }
+  for (const std::string& account : found) {
+    if (account != found.front()) {
+      return std::nullopt;
+    }
+  }
+  return found.empty() ? std::string("0") : found.front();
+}
+
+namespace {
+
+// GoogleAccount for a Gmail page; nullopt for any other page.
+std::optional<std::string> GmailSelector(std::string_view page_url) {
   const GURL url(page_url.substr(0, kMaxUrlLength));
   if (!url.is_valid() || !url.SchemeIsHTTPOrHTTPS() ||
       url.host() != "mail.google.com") {
     return std::nullopt;
   }
-  // The account Gmail addresses: the path's /u/ segment ("/mail/u/1/", "/mail/u/me@x.com/"), else ?authuser=. With
-  // none it is account 0. A selector that is neither an index nor an address, or two that disagree, names no account
-  // this can read: no feed, so the card never shows another account's mail.
-  std::optional<std::string> from_path;
-  const std::string_view path = url.path();
-  if (const size_t at = path.find("/u/"); at != std::string_view::npos) {
-    std::string_view rest = path.substr(at + 3);
-    rest = rest.substr(0, rest.find('/'));
-    from_path = GmailAccount(rest);
-    if (!from_path) {
-      return std::nullopt;
-    }
-  }
-  std::optional<std::string> from_query;
-  for (std::string_view pair : base::SplitStringPiece(
-           url.query(), "&", base::KEEP_WHITESPACE, base::SPLIT_WANT_NONEMPTY)) {
-    if (pair.starts_with("authuser=")) {
-      from_query = GmailAccount(pair.substr(9));
-      if (!from_query) {
-        return std::nullopt;
-      }
-    }
-  }
-  if (from_path && from_query && *from_path != *from_query) {
+  return GoogleAccount(url);
+}
+
+}  // namespace
+
+std::optional<GURL> GmailFeedUrl(std::string_view page_url) {
+  const std::optional<std::string> account = GmailSelector(page_url);
+  if (!account) {
     return std::nullopt;
   }
-  const std::string account = from_path.value_or(from_query.value_or("0"));
   return GURL(
-      base::StrCat({"https://mail.google.com/mail/u/", account, "/feed/atom"}));
+      base::StrCat({"https://mail.google.com/mail/u/", *account, "/feed/atom"}));
+}
+
+std::optional<std::string> GmailRowAccount(std::string_view page_url,
+                                           std::string_view title) {
+  const std::optional<std::string> selector = GmailSelector(page_url);
+  if (!selector) {
+    return std::nullopt;
+  }
+  if (selector->find('@') != std::string::npos) {
+    return selector;
+  }
+  // Gmail's title names the signed-in address just before the product name: "Inbox (3) - me@x.com - Gmail".
+  const std::vector<std::string_view> parts =
+      base::SplitStringPieceUsingSubstr(title.substr(0, kMaxLiveTitleLength * 4),
+                                        " - ", base::TRIM_WHITESPACE,
+                                        base::SPLIT_WANT_NONEMPTY);
+  if (parts.size() < 2) {
+    return std::nullopt;
+  }
+  std::optional<std::string> account = GmailAccount(parts[parts.size() - 2]);
+  if (!account || account->find('@') == std::string::npos) {
+    return std::nullopt;
+  }
+  return account;
+}
+
+GmailDotPlan PlanGmailDot(std::optional<base::TimeDelta> age,
+                          std::optional<int> count,
+                          bool fetching,
+                          bool reads,
+                          base::TimeDelta fresh) {
+  GmailDotPlan plan;
+  const bool stale = !age || *age >= fresh;
+  plan.read = reads && stale && !fetching;
+  if (count && (!stale || fetching || plan.read)) {
+    plan.unread = std::max(*count, 0);
+  }
+  if (!stale && (count || reads)) {
+    plan.recheck = fresh - *age;
+  }
+  return plan;
+}
+
+base::TimeDelta GmailRetryDelay(int failures, base::TimeDelta first) {
+  base::TimeDelta delay = first;
+  for (int i = 1; i < failures && delay < kGmailFeedMaxRetry; ++i) {
+    delay *= 2;
+  }
+  return std::min(delay, kGmailFeedMaxRetry);
+}
+
+base::TimeDelta GmailFailedRetry(int misses,
+                                 int failures,
+                                 bool network_error,
+                                 bool had_answer,
+                                 base::TimeDelta first) {
+  if (!had_answer && misses <= kGmailFeedQuickRetries) {
+    return GmailRetryDelay(misses, kGmailFeedQuickRetry);
+  }
+  if (network_error) {
+    return first;
+  }
+  return GmailRetryDelay(
+      had_answer ? failures
+                 : std::min(failures, misses - kGmailFeedQuickRetries),
+      first);
+}
+
+bool GmailHoverRereads(bool ok, bool open, bool answered) {
+  return !ok && !open && !answered;
+}
+
+bool GmailAnswerRedrawsCard(bool mail_card,
+                            bool answered,
+                            bool ok,
+                            bool had_answer,
+                            bool title_moved) {
+  if (!mail_card) {
+    return answered && ok;
+  }
+  return !answered || ok || !had_answer || title_moved;
+}
+
+namespace {
+
+// A minute of the day as the script answers it: a whole number from 0 to 1440 (V8 may hand an integral number over as
+// a double). Nullopt for anything else.
+std::optional<int> DayMinute(const base::Value* value) {
+  if (!value) {
+    return std::nullopt;
+  }
+  if (value->is_int()) {
+    const int minute = value->GetInt();
+    return minute >= 0 && minute <= 1440 ? std::optional<int>(minute)
+                                         : std::nullopt;
+  }
+  if (value->is_double()) {
+    const double minute = value->GetDouble();
+    if (minute >= 0 && minute <= 1440 && minute == static_cast<int>(minute)) {
+      return static_cast<int>(minute);
+    }
+  }
+  return std::nullopt;
+}
+
+}  // namespace
+
+std::optional<std::vector<CalendarDayEvent>> ParseCalendarDay(
+    const base::Value& answer) {
+  if (!answer.is_list()) {
+    return std::nullopt;
+  }
+  std::vector<CalendarDayEvent> events;
+  for (const base::Value& entry : answer.GetList()) {
+    if (events.size() >= kMaxCalendarDayEvents) {
+      break;
+    }
+    if (!entry.is_dict()) {
+      continue;
+    }
+    const base::DictValue& dict = entry.GetDict();
+    const std::optional<int> start = DayMinute(dict.Find("start"));
+    const std::optional<int> end = DayMinute(dict.Find("end"));
+    const std::string* title = dict.FindString("title");
+    if (!start || !end || *start >= 1440 || *end <= *start || !title) {
+      continue;
+    }
+    CalendarDayEvent event;
+    event.all_day = dict.FindBool("allDay").value_or(false);
+    event.start = event.all_day ? 0 : *start;
+    event.end = event.all_day ? 1440 : *end;
+    event.title = std::string(
+        base::TrimWhitespaceASCII(
+            base::TruncateUTF8ToByteSize(*title, kMaxCalendarDayTitle),
+            base::TRIM_ALL));
+    events.push_back(std::move(event));
+  }
+  std::ranges::stable_sort(
+      events, [](const CalendarDayEvent& a, const CalendarDayEvent& b) {
+        return std::tie(b.all_day, a.start, a.end) <
+               std::tie(a.all_day, b.start, b.end);
+      });
+  return events;
+}
+
+std::optional<int> ParseCalendarZoneOffset(const base::Value* offset) {
+  if (!offset || !(offset->is_int() || offset->is_double())) {
+    return std::nullopt;
+  }
+  const double minutes = offset->GetDouble();
+  if (minutes < -1440 || minutes > 1440 ||
+      minutes != static_cast<int>(minutes)) {
+    return std::nullopt;
+  }
+  return static_cast<int>(minutes);
+}
+
+CalendarDays::CalendarDays() = default;
+CalendarDays::~CalendarDays() = default;
+CalendarDays::Day::Day() = default;
+CalendarDays::Day::Day(const Day&) = default;
+CalendarDays::Day& CalendarDays::Day::operator=(const Day&) = default;
+CalendarDays::Day::~Day() = default;
+
+bool CalendarDays::OnAnswer(const std::string& key,
+                            int64_t page,
+                            bool grid,
+                            base::Time now,
+                            std::vector<CalendarDayEvent> events) {
+  Day& day = days_[key];
+  // A new document (a reload, a new day's page) keeps the account's day until it answers one that counts.
+  if (day.first_read.is_null() || day.page != page) {
+    day.page = page;
+    day.first_read = now;
+    day.page_gave_events = false;
+  }
+  if (events.empty() &&
+      (!grid || (!day.page_gave_events &&
+                 now - day.first_read < kCalendarDayEmptyWait))) {
+    return false;
+  }
+  day.page_gave_events = day.page_gave_events || !events.empty();
+  const base::Time today = now.LocalMidnight();
+  if (day.day == today && day.events == events) {
+    return false;
+  }
+  day.day = today;
+  day.events = std::move(events);
+  return true;
+}
+
+void CalendarDays::SetZoneOffset(const std::string& key,
+                                 std::optional<int> offset) {
+  days_[key].zone_offset = offset;
+}
+
+std::optional<int> CalendarDays::ZoneOffset(const std::string& key) const {
+  const auto it = days_.find(key);
+  return it == days_.end() ? std::nullopt : it->second.zone_offset;
+}
+
+const std::vector<CalendarDayEvent>* CalendarDays::Find(const std::string& key,
+                                                        base::Time now) const {
+  const auto it = days_.find(key);
+  if (it == days_.end() || it->second.day.is_null() ||
+      it->second.day != now.LocalMidnight()) {
+    return nullptr;
+  }
+  return &it->second.events;
 }
 
 }  // namespace clu

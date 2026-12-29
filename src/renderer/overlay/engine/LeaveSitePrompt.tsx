@@ -1,4 +1,4 @@
-// "Leave site?" (06 2.4, PLAN decision 28). Stay comes first, so the keyboard's default keeps the page.
+// "Leave site?". Stay comes first, so the keyboard's default keeps the page.
 import { Dialog } from '../../common/Dialog'
 import type { SurfaceProps } from '../core/types'
 import { clu } from '../../common/clu'

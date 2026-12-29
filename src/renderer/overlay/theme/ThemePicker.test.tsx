@@ -1,14 +1,22 @@
-// Space theme editor (docs/chromium/parity-theme.md): the layout, wheel drags
+// Space theme editor: the layout, wheel drags
 // preview live and commit on release, each handle moves on its own, the wavy slider and the wrapping grain dial,
 // sliding preset pages, Esc's close and the place beside the sidebar.
 import { act, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { defaultSpaceState, defaultState, defaultWindowState, type OverlaySurfaceState } from '../../../shared/state'
 import { CANVAS, PICKER_GAP, SLIDER, SWATCHES, SWATCH_PAGES, SWATCH_SLIDE_EASING, canvasToColor, dialValue, harmony, sliderValue, swatchColor } from '../../../shared/theme/picker'
+import { defaultThemeFor, editorThemeFor, spaceAccent } from '../../../shared/theme/space'
 import type { SpaceTheme } from '../../../shared/theme/types'
+import type { Json } from '../../../shared/types'
 import { stubClu } from '../../../test-utils/stubClu'
 import { CLOSE_MS, ThemePicker } from './ThemePicker'
 
+// jsdom has no 2D canvas, so the tile is a stand-in; the overlay makes its own on first use (the frame's cache is in
+// another document).
+const TILE = 'data:image/png;base64,grain'
+vi.mock('../../ui/theme/grain', async (load) => ({ ...(await load<typeof import('../../ui/theme/grain')>()), grainTileUrl: () => TILE }))
+
+const sameColors = (t: SpaceTheme, d: SpaceTheme) => JSON.stringify(t.colors) === JSON.stringify(d.colors)
 const SPACE = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
 const WIN = 'w'
 
@@ -36,18 +44,19 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
-function setup(theme: SpaceTheme = { colors: [{ h: 0, s: 0.5 }], intensity: 0.5, grain: 0.3 }, opts: { sidebarWidth?: number; hidden?: boolean } = {}) {
+function setup(theme: SpaceTheme = { colors: [{ h: 0, s: 0.5 }], intensity: 0.5, grain: 0.3 }, opts: { sidebarWidth?: number; hidden?: boolean; dark?: boolean; afterMenu?: unknown } = {}) {
   const stub = stubClu()
   window.clu = stub.clu
   const state = defaultState()
   state.rev = 1
+  if (opts.dark) state.app.appearance = { ...state.app.appearance, mode: 'dark', resolved: 'dark' }
   state.spaces[SPACE] = { ...defaultSpaceState({ id: SPACE, name: 'Work', icon: 'circle' as never, color: 'pink', profileId: 'p', ephemeral: false }), theme }
   const win = defaultWindowState({ id: WIN, kind: 'main', private: false, activeSpaceId: SPACE })
   const width = opts.sidebarWidth ?? 240
   win.shell.sidebar.hidden = !!opts.hidden
   win.shell.layout.sidebarRect = { x: 0, y: 0, width, height: 800 }
   state.windows[WIN] = win
-  const instance: OverlaySurfaceState = { instanceId: 'i1', surface: 'theme-picker', layer: 'top', modality: 'modal', rect: null, openedFrom: null, focus: true, slot: null, props: { spaceId: SPACE, anchor: { x: 12, y: 60, width: 200, height: 28 } } }
+  const instance: OverlaySurfaceState = { instanceId: 'i1', surface: 'theme-picker', layer: 'top', modality: 'modal', rect: null, openedFrom: null, focus: true, slot: null, props: { spaceId: SPACE, anchor: { x: 12, y: 60, width: 200, height: 28 }, ...(opts.afterMenu === undefined ? {} : { afterMenu: opts.afterMenu as Json }) } }
   render(<ThemePicker instance={instance} windowId={WIN} />)
   act(() => stub.push({ kind: 'snapshot', rev: 1, state }))
   const calls = (name: string) => stub.calls.filter((c) => c.name === name).map((c) => c.payload)
@@ -95,8 +104,8 @@ describe('theme editor', () => {
     expect(dialog().querySelectorAll('.clu-tp-swatch')).toHaveLength(45)
     expect(screen.getByRole('slider', { name: 'Intensity' }).getAttribute('aria-valuenow')).toBe('0.5')
     expect(screen.getByRole('slider', { name: 'Grain' }).getAttribute('aria-valuetext')).toBe('30%')
-    // Grain 0.3: the pin at 114 degrees; the dots from the top through 108 are lit.
-    expect(dialog().querySelectorAll('.clu-tp-dot-on')).toHaveLength(7)
+    // Grain 0.3: the pin at 103.5 degrees; the dots from the top through 90 are lit.
+    expect(dialog().querySelectorAll('.clu-tp-dot-on')).toHaveLength(6)
   })
 
   it('drags a handle around the wheel, previewing every move, and commits once on release', () => {
@@ -136,6 +145,64 @@ describe('theme editor', () => {
     drag(canvas(), [[CX, CY + 150]])
     expect(last('theme.setSpaceTheme')?.theme.colors).toHaveLength(2)
     expect(last('theme.setSpaceTheme')?.theme.colors[0]).toEqual(canvasToColor({ x: 0, y: 150 }))
+  })
+
+  // The dark handles of an untouched space paint a neutral gray through the color wheel, so an edit that
+  // moves no handle writes the default's colors back and the sidebar keeps its purple-gray.
+  for (const dark of [false, true]) {
+    it(`a space with no theme: the grain dial or the slider alone writes the default's colors; reopening shows the same handles (${dark ? 'dark' : 'light'})`, () => {
+      const { last, calls, echo } = setup(null as unknown as SpaceTheme, { dark })
+      const mode = dark ? 'dark' : 'light'
+      const before = [...handles()].map((h) => h.style.transform)
+      drag(screen.getByRole('slider', { name: 'Grain' }), [[298.5 + 30, 452.5]])
+      expect(calls('theme.previewSpaceTheme').every((p) => sameColors((p as { theme: SpaceTheme }).theme, defaultThemeFor('pink')))).toBe(true)
+      const written = last('theme.setSpaceTheme')?.theme as SpaceTheme
+      expect(written).toEqual({ ...defaultThemeFor('pink'), grain: 0.261 })
+      echo((s) => { const sp = s.spaces[SPACE]; if (sp) sp.theme = written })
+      expect([...handles()].map((h) => h.style.transform)).toEqual(before)
+      expect(handles()[0]?.getAttribute('aria-label')).toContain(`hue ${Math.round(editorThemeFor('pink', mode).colors[0]?.h ?? -1)} degrees`)
+      fireEvent.keyDown(screen.getByRole('slider', { name: 'Intensity' }), { key: 'ArrowRight' })
+      expect(last('theme.setSpaceTheme')?.theme.colors).toEqual(defaultThemeFor('pink').colors)
+      // A moved handle writes the wheel's colors.
+      drag(canvas(), [[CX, CY + 150]])
+      expect(last('theme.setSpaceTheme')?.theme.colors[0]).toEqual(canvasToColor({ x: 0, y: 150 }))
+    })
+  }
+
+  // An earlier editor wrote editorThemeFor('pink', 'light')'s colors on an intensity-only edit. Those rows paint
+  // through the wheel, so a later grain-only edit writes them back unchanged instead of turning them legacy.
+  it('a row the wheel wrote keeps its colors on an edit that moves no handle', () => {
+    const wheelRow = { ...editorThemeFor('pink', 'light'), intensity: 0.7 }
+    const { last } = setup(wheelRow)
+    drag(screen.getByRole('slider', { name: 'Grain' }), [[298.5 + 30, 452.5]])
+    const written = last('theme.setSpaceTheme')?.theme as SpaceTheme
+    expect(written).toEqual({ ...wheelRow, grain: 0.261 })
+    expect(spaceAccent(written, 'pink')).toBe(spaceAccent(wheelRow, 'pink'))
+  })
+
+  // The least grain still draws the window's faint noise, so the knob shows it on an untouched
+  // space too, though no other part of the overlay made the tile first.
+  for (const theme of [null, { ...defaultThemeFor('pink'), grain: 0 }, { ...defaultThemeFor('pink'), grain: 0.5 }]) {
+    it(`the knob shows the grain at the least grain, as on any other (${theme ? `grain ${theme.grain}` : 'no row'})`, () => {
+      setup(theme as SpaceTheme)
+      const knob = dialog().querySelector<HTMLElement>('.clu-tp-knob') as HTMLElement
+      expect(knob.style.getPropertyValue('--clu-tp-grain')).toBe(`url(${TILE})`)
+      expect(Number(knob.style.getPropertyValue('--clu-tp-grain-opacity'))).toBeCloseTo(0.08 + 0.5 * (theme?.grain ?? 0), 3)
+    })
+  }
+
+  // Dots move only when dragged. A space with no theme row keeps the handles it opened with across a mode change.
+  it('a space with no theme keeps its handles when the appearance changes', () => {
+    const { echo, calls } = setup(null as unknown as SpaceTheme)
+    const at = () => [...handles()].map((h) => h.style.transform)
+    const before = at()
+    fireEvent.click(screen.getByRole('radio', { name: 'Dark' }))
+    echo((s) => {
+      s.app.appearance.mode = 'dark'
+      s.app.appearance.resolved = 'dark'
+    })
+    expect(at()).toEqual(before)
+    expect(calls('theme.setSpaceTheme')).toEqual([])
   })
 
   it('plus adds a smaller handle opposite the main one, then the -150 and +150 pair; minus takes one away', () => {
@@ -277,17 +344,76 @@ describe('theme editor', () => {
     // Press near the end, then drag across the top: it wraps to the start of the scale.
     drag(dial, [[298.5 - 30, 452.5 - 5], [298.5 + 12, 452.5 - 30]])
     expect(last('theme.setSpaceTheme')?.theme.grain).toBe(dialValue(12, -30))
-    expect(last('theme.setSpaceTheme')?.theme.grain).toBeLessThan(0.05)
+    expect(last('theme.setSpaceTheme')?.theme.grain).toBeLessThan(0.07)
     drag(dial, [[298.5 + 30, 452.5]])
-    expect(last('theme.setSpaceTheme')?.theme.grain).toBe(0.227)
+    expect(last('theme.setSpaceTheme')?.theme.grain).toBe(0.261)
     fireEvent.keyDown(dial, { key: 'ArrowRight' })
     expect(last('theme.setSpaceTheme')?.theme.grain).toBe(0.3)
+  })
+
+  it('The dial\'s center button cycles the noise texture, saved with the space, wrapping after the last', () => {
+    const { calls, last } = setup({ colors: [{ h: 0, s: 0.5 }], intensity: 0.5, grain: 0.3 })
+    const button = screen.getByRole('button', { name: 'Cycle noise texture' })
+    // The dial's sibling, not its child (a slider's children are presentational, so VoiceOver would
+    // never reach it), centered on the dial and in the editor's own tab order right after it.
+    const grain = screen.getByRole('slider', { name: 'Grain' })
+    expect(grain.contains(button)).toBe(false)
+    expect(button.parentElement).toBe(grain.parentElement)
+    expect(grain.nextElementSibling).toBe(button)
+    expect(button.style.left).toBe(`${298.5 - 20}px`)
+    expect(button.style.top).toBe(`${452.5 - 20}px`)
+    expect(button.style.width).toBe('40px')
+    expect(button.style.height).toBe('40px')
+    // A press on it never turns the dial.
+    drag(button, [[298.5, 452.5]])
+    expect(calls('theme.previewSpaceTheme')).toHaveLength(0)
+    fireEvent.click(button)
+    expect(last('theme.setSpaceTheme')).toEqual({ spaceId: SPACE, theme: { colors: [{ h: 0, s: 0.5 }], intensity: 0.5, grain: 0.3, noise: 1 } })
+    expect(button.dataset.noise).toBe('1')
+    fireEvent.click(button)
+    fireEvent.click(button)
+    fireEvent.click(button)
+    expect(calls('theme.setSpaceTheme').map((p) => (p as { theme: SpaceTheme }).theme.noise)).toEqual([1, 2, 3, 0])
+    // Arrow keys on the button do not reach the dial's grain steps.
+    fireEvent.keyDown(button, { key: 'ArrowRight' })
+    expect(calls('theme.setSpaceTheme')).toHaveLength(4)
+  })
+
+  it('Esc on the focused noise button still closes the editor', () => {
+    vi.useFakeTimers()
+    const { calls } = setup({ colors: [{ h: 0, s: 0.5 }], intensity: 0.5, grain: 0.3 })
+    const before = calls('overlay.close').length
+    const button = screen.getByRole('button', { name: 'Cycle noise texture' })
+    // Chromium focuses a clicked button, so Esc then starts on it.
+    button.focus()
+    fireEvent.click(button)
+    expect(document.activeElement).toBe(button)
+    for (const key of ['ArrowUp', 'PageDown', 'Home', 'End']) fireEvent.keyDown(button, { key })
+    expect(calls('theme.setSpaceTheme')).toHaveLength(1)
+    fireEvent.keyDown(button, { key: 'Escape' })
+    expect(dialog().hasAttribute('data-closing')).toBe(true)
+    act(() => void vi.advanceTimersByTime(CLOSE_MS))
+    expect(calls('overlay.close').slice(before)).toEqual([{ instanceId: 'i1' }])
   })
 
   it('the mode buttons switch the appearance', () => {
     const { calls } = setup()
     fireEvent.click(screen.getByRole('radio', { name: 'Dark' }))
     expect(calls('theme.setMode')).toEqual([{ mode: 'dark' }])
+  })
+
+  // Only the space menu's pick waits for a menu fade; a Library button or a command opens at once.
+  it('waits for the menu only when the space menu opened it', () => {
+    setup(undefined, { afterMenu: true })
+    expect(dialog().hasAttribute('data-after-menu')).toBe(true)
+  })
+  it('opens at once from a button or a command', () => {
+    setup()
+    expect(dialog().hasAttribute('data-after-menu')).toBe(false)
+  })
+  it('junk afterMenu props count as no menu', () => {
+    setup(undefined, { afterMenu: 'yes' })
+    expect(dialog().hasAttribute('data-after-menu')).toBe(false)
   })
 
   it('opens exactly once: shown after the first style pass and never again from a re-render or a state echo', () => {

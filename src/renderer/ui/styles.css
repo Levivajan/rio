@@ -18,7 +18,7 @@ body {
   inset: 0;
   transition: background-color var(--t-fade) var(--ease-tint);
 }
-/* The page card: the page view covers it; with no page it is the tint at 33% over the page color (M11). */
+/* The page card: the page view covers it; with no page it is the tint at 33% over the page color. */
 .clu-card {
   position: absolute;
   border-radius: var(--card-r);
@@ -32,7 +32,7 @@ body {
   -webkit-app-region: no-drag;
 }
 
-/* The sidebar (M11): content inset 8 on both sides, the top row on the traffic lights' center line, the URL pill
+/* The sidebar: content inset 8 on both sides, the top row on the traffic lights' center line, the URL pill
    45.5 from the top, favorites 8 under it, the space switcher centered 25 above the bottom. */
 .clu-sidebar {
   position: absolute;
@@ -78,6 +78,7 @@ body {
   min-width: 0;
 }
 .clu-top-row .clu-icon-button,
+.clu-toolbar-nav .clu-icon-button,
 [data-mini-toolbar] .clu-icon-button {
   width: var(--tool-box);
   height: var(--tool-box);
@@ -85,11 +86,13 @@ body {
   color: var(--glyph);
 }
 .clu-top-row .clu-icon-button:hover:not(:disabled),
+.clu-toolbar-nav .clu-icon-button:hover:not(:disabled),
 [data-mini-toolbar] .clu-icon-button:hover:not(:disabled) {
   background: var(--button-hover);
   color: var(--glyph);
 }
 .clu-top-row .clu-icon-button:disabled,
+.clu-toolbar-nav .clu-icon-button:disabled,
 [data-mini-toolbar] .clu-icon-button:disabled {
   opacity: 1;
   color: var(--glyph-disabled);
@@ -144,7 +147,7 @@ body {
 .clu-tab-list > * {
   -webkit-app-region: no-drag;
 }
-/* Rows (M11): hover fills in one frame and leaves over --t-hover-out; the active row is a near-white card with a
+/* Rows: hover fills in one frame and leaves over --t-hover-out; the active row is a near-white card with a
    contact shadow; a press shrinks it to 0.985 over --t-press. */
 .clu-row {
   position: relative;
@@ -162,7 +165,9 @@ body {
     background-color var(--t-hover-out) var(--ease-out),
     transform var(--t-press) var(--ease-out);
 }
-.clu-row:hover {
+/* data-hover-held: the pointer is still on the row while the view lost it for a moment (tabs/rowHover.ts). */
+.clu-row:hover,
+.clu-row[data-hover-held] {
   background: var(--row-hover);
   transition-duration: 0ms, var(--t-press);
 }
@@ -201,6 +206,7 @@ body {
   transition: opacity 80ms var(--ease-out);
 }
 .clu-row:hover .clu-row-close,
+.clu-row[data-hover-held] .clu-row-close,
 .clu-row:is(:focus-visible, :has(:focus-visible)) .clu-row-close {
   opacity: 1;
 }
@@ -219,6 +225,11 @@ body {
 /* The bottom bar's gaps move the window (over shell.css's sidebar rule); its buttons keep their clicks. */
 .clu-sidebar > footer.clu-footer {
   -webkit-app-region: drag;
+}
+/* Advanced, Move the window by the sidebar's empty space, off: the top row and the margins still move it. */
+.clu-frame[data-sidebar-drag='off'] .clu-tab-list,
+.clu-frame[data-sidebar-drag='off'] .clu-sidebar > footer.clu-footer {
+  -webkit-app-region: no-drag;
 }
 .clu-footer > :not(.clu-space-bar),
 .clu-footer button,

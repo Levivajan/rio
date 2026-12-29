@@ -49,7 +49,8 @@ CluTabId::CluTabId(content::WebContents* contents,
     : content::WebContentsObserver(contents),
       content::WebContentsUserData<CluTabId>(*contents),
       id_(std::move(id)),
-      restored_(restored) {
+      restored_(restored),
+      from_history_(restored) {
   StampHistory();
 }
 
@@ -71,8 +72,10 @@ const std::string& CluTabId::Get(content::WebContents* contents) {
 
 // static
 void CluTabId::Set(content::WebContents* contents, const std::string& id) {
+  const bool from_history = FromHistory(contents);
   contents->RemoveUserData(UserDataKey());
   CreateForWebContents(contents, id, /*restored=*/false);
+  FromWebContents(contents)->from_history_ = from_history;
 }
 
 // static
@@ -84,6 +87,12 @@ bool CluTabId::Has(content::WebContents* contents) {
 bool CluTabId::WasRestored(content::WebContents* contents) {
   const CluTabId* tab_id = FromWebContents(contents);
   return tab_id && tab_id->restored_;
+}
+
+// static
+bool CluTabId::FromHistory(content::WebContents* contents) {
+  const CluTabId* tab_id = FromWebContents(contents);
+  return tab_id ? tab_id->from_history_ : RowIdInHistory(contents).has_value();
 }
 
 // static
@@ -147,6 +156,23 @@ bool CluPlaceholder::Is(content::WebContents* contents) {
 
 WEB_CONTENTS_USER_DATA_KEY_IMPL(CluPlaceholder);
 
+CluExtensionTab::CluExtensionTab(content::WebContents* contents)
+    : content::WebContentsUserData<CluExtensionTab>(*contents) {}
+
+CluExtensionTab::~CluExtensionTab() = default;
+
+// static
+void CluExtensionTab::Mark(content::WebContents* contents) {
+  CreateForWebContents(contents);
+}
+
+// static
+bool CluExtensionTab::Is(content::WebContents* contents) {
+  return contents && FromWebContents(contents) != nullptr;
+}
+
+WEB_CONTENTS_USER_DATA_KEY_IMPL(CluExtensionTab);
+
 CluPageName::CluPageName(content::WebContents* contents, std::string name)
     : content::WebContentsUserData<CluPageName>(*contents),
       name_(std::move(name)) {}
@@ -171,6 +197,14 @@ WEB_CONTENTS_USER_DATA_KEY_IMPL(CluPageName);
 
 bool IsPlaceholderTab(content::WebContents* contents) {
   return CluPlaceholder::Is(contents);
+}
+
+void OnExtensionCreatesTab(content::WebContents* contents) {
+  // Marked before the window reads its rows (OnModelLoaded) or takes its opening pages, both posted; in a window that
+  // has read them, the page already became a row as it entered the strip (AdoptPage).
+  if (contents && !CluPlaceholder::Is(contents)) {
+    CluExtensionTab::Mark(contents);
+  }
 }
 
 bool IsNewTabPageContents(content::WebContents* contents) {

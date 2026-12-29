@@ -5,14 +5,23 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
 
 #include "base/containers/span.h"
 #include "base/strings/string_number_conversions.h"
+#include "base/strings/utf_string_conversions.h"
 #include "build/build_config.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
 #include "chrome/browser/ui/webui/favicon_source.h"
+#include "chrome/browser/ui/webui/flags/flags_ui.h"
+#include "chrome/common/webui_url_constants.h"
 #include "clu/browser/ui/views/frame/clu_shell.h"
+#include "clu/browser/updater/clu_update_service.h"
+#include "clu/browser/settings/clu_app_settings.h"
+#include "clu/browser/settings/clu_settings_registry.h"
 #include "clu/browser/ui/webui/bridge/bridge_handlers.h"
 #include "clu/browser/ui/webui/clu_window_state.h"
 #include "clu/common/clu_urls.h"
@@ -24,6 +33,7 @@
 #include "clu/grit/clu_settings_resources.h"
 #include "clu/grit/clu_settings_resources_map.h"
 #include "components/favicon_base/favicon_url_parser.h"
+#include "components/webui/flags/flags_ui_constants.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/url_data_source.h"
 #include "content/public/browser/web_ui.h"
@@ -38,7 +48,11 @@
 #include "url/gurl.h"
 
 #if BUILDFLAG(IS_MAC)
+#include "clu/browser/model/clu_menu_items.h"
 #include "clu/browser/ui/cocoa/clu_main_menu.h"
+#include "clu/browser/ui/webui/clu_site_state.h"
+#include "clu/browser/ui/webui/clu_space_menu.h"
+#include "clu/browser/ui/webui/clu_window_site.h"
 #endif
 
 namespace clu {
@@ -46,6 +60,27 @@ namespace clu {
 namespace {
 
 #if BUILDFLAG(IS_MAC)
+// chrome://flags. Its Relaunch goes through Rio's updater while an update is ready, as Settings' "relaunch" does
+// (chrome-browser-ui-webui-settings-settings_ui.cc.patch), so Chromium's relauncher never races the updater's install
+// over the bundle. With none ready, FlagsUIHandler restarts as before.
+class CluFlagsUI : public FlagsUI {
+ public:
+  using FlagsUI::FlagsUI;
+
+  bool OverrideHandleWebUIMessage(const GURL& source_url,
+                                  const std::string& message,
+                                  const base::ListValue& args) override {
+    return message == flags_ui::kRestartBrowser && RelaunchForUpdate();
+  }
+};
+
+class CluFlagsUIConfig : public content::DefaultWebUIConfig<CluFlagsUI> {
+ public:
+  CluFlagsUIConfig()
+      : DefaultWebUIConfig(content::kChromeUIScheme,
+                           chrome::kChromeUIFlagsHost) {}
+};
+
 // The Spaces menu's titles come from the window in front (its space names).
 std::optional<std::u16string> MenuTitle(std::string_view command_id) {
   BrowserWindowInterface* browser =
@@ -62,6 +97,105 @@ std::optional<bool> MenuChecked(std::string_view command_id) {
   CluWindowState* window =
       browser ? CluWindowState::GetOrCreate(browser) : nullptr;
   return window ? window->CommandChecked(command_id) : std::nullopt;
+}
+
+// The Spaces menu's icons come from the spaces themselves.
+gfx::Image MenuIcon(std::string_view command_id) {
+  BrowserWindowInterface* browser =
+      GetLastActiveBrowserWindowInterfaceWithAnyProfile();
+  CluWindowState* window =
+      browser ? CluWindowState::GetOrCreate(browser) : nullptr;
+  return window ? window->CommandIcon(command_id) : gfx::Image();
+}
+
+// Spaces ▸ Change Profile ▸: the space menu's Set Profile ▸ for the space of the window in front, and its pick, which
+// RunSpaceItem checks against the menu built again.
+std::vector<MenuChoice> ChoicesOfMenu(std::string_view command_id) {
+  BrowserWindowInterface* browser =
+      GetLastActiveBrowserWindowInterfaceWithAnyProfile();
+  CluWindowState* window =
+      browser ? CluWindowState::GetOrCreate(browser) : nullptr;
+  std::vector<MenuChoice> choices;
+  // The Extensions menu: the profile's extensions, off where they do nothing on this page.
+  if (window && command_id == kMenuExtensionRows) {
+    if (const auto& row = window->site().action_row()) {
+      for (const ActionButtonSnapshot& action : row->actions) {
+        choices.push_back({.id = action.id,
+                           .title = base::UTF8ToUTF16(action.name),
+                           .enabled = action.enabled});
+      }
+    }
+    return choices;
+  }
+  // Pins belong to the profile; a private window changes none.
+  if (window && command_id == kMenuExtensionPins) {
+    if (const auto& row = window->site().action_row()) {
+      for (const ActionButtonSnapshot& action : row->actions) {
+        choices.push_back({.id = action.id,
+                           .title = base::UTF8ToUTF16(action.name),
+                           .checked = action.pinned,
+                           .enabled = !window->profile()->IsOffTheRecord()});
+      }
+    }
+    return choices;
+  }
+  if (command_id == kMenuExtensionIcons) {
+    CluAppSettings* settings = CluAppSettings::Get();
+    if (!settings) {
+      return choices;
+    }
+    const base::DictValue global = settings->Global();
+    const std::string* style = global.FindString(kExtensionIconStyleKey);
+    for (const auto& [id, title] :
+         {std::pair{"color", u"In Color"}, std::pair{"gray", u"In Gray"},
+          std::pair{"letter", u"As Letters"}}) {
+      choices.push_back(
+          {.id = id, .title = title, .checked = style && *style == id});
+    }
+    return choices;
+  }
+  if (!window || command_id != "spaces.changeProfile") {
+    return choices;
+  }
+  for (const MenuItem& item :
+       window->space_menu().BuildSpaceMenu(window->space_id())) {
+    if (item.id != CluSpaceMenu::kProfile) {
+      continue;
+    }
+    for (const MenuItem& profile : item.submenu) {
+      choices.push_back({.id = profile.id,
+                         .title = base::UTF8ToUTF16(profile.label),
+                         .checked = profile.checked,
+                         .enabled = profile.enabled});
+    }
+  }
+  return choices;
+}
+
+void RunMenuChoice(std::string_view command_id, std::string_view choice_id) {
+  BrowserWindowInterface* browser =
+      GetLastActiveBrowserWindowInterfaceWithAnyProfile();
+  CluWindowState* window =
+      browser ? CluWindowState::GetOrCreate(browser) : nullptr;
+  if (window && command_id == kMenuExtensionRows) {
+    window->site().RunActionFromMenuBar(std::string(choice_id));
+    return;
+  }
+  if (window && command_id == kMenuExtensionPins) {
+    window->site().TogglePinFromMenuBar(std::string(choice_id));
+    return;
+  }
+  if (command_id == kMenuExtensionIcons) {
+    // The registry refuses anything but the three styles.
+    if (CluAppSettings* settings = CluAppSettings::Get()) {
+      settings->SetGlobal(kExtensionIconStyleKey, base::Value(choice_id));
+    }
+    return;
+  }
+  if (window && command_id == "spaces.changeProfile") {
+    window->space_menu().RunSpaceItem(window->space_id(),
+                                      std::string(choice_id));
+  }
 }
 #endif
 
@@ -221,12 +355,19 @@ void RegisterCluWebUIConfigs(content::WebUIConfigMap& map) {
   map.AddWebUIConfig(std::make_unique<CluFrameUIConfig>());
   map.AddWebUIConfig(std::make_unique<CluOverlayUIConfig>());
   map.AddWebUIConfig(std::make_unique<CluSettingsUIConfig>());
+#if BUILDFLAG(IS_MAC)
+  // In place of Chromium's FlagsUIConfig, which RegisterChromeWebUIConfigs() added before this.
+  map.RemoveConfig(GURL(chrome::kChromeUIFlagsURL));
+  map.AddWebUIConfig(std::make_unique<CluFlagsUIConfig>());
+#endif
   CluShell::SetClientFactory([](BrowserWindowInterface* browser) {
     CluWindowState::GetOrCreate(browser);
   });
 #if BUILDFLAG(IS_MAC)
   SetMenuTitleProvider(&MenuTitle);
   SetMenuCheckProvider(&MenuChecked);
+  SetMenuIconProvider(&MenuIcon);
+  SetMenuChoices(&ChoicesOfMenu, &RunMenuChoice);
 #endif
 }
 

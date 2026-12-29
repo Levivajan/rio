@@ -66,6 +66,15 @@ std::vector<std::vector<std::string>> Keys(std::string_view custom) {
   return out;
 }
 
+// The ids of the rows with a key.
+std::vector<std::string> Tabs(std::string_view custom) {
+  std::vector<std::string> out;
+  for (const TabKey& tab : ResolveTabShortcuts(kTable, Json(custom))) {
+    out.push_back(tab.id);
+  }
+  return out;
+}
+
 std::string L(ui::KeyboardCode key, int modifiers) {
   return std::to_string(key) + "/" + std::to_string(modifiers);
 }
@@ -79,6 +88,10 @@ TEST(CluShortcutsTest, ParsesTheTableSyntax) {
   EXPECT_TRUE(is("Ctrl+Shift+=", ui::VKEY_OEM_PLUS, kCtrl | kShift));
   EXPECT_TRUE(is("Cmd+Plus", ui::VKEY_OEM_PLUS, kCmd | kShift));
   EXPECT_TRUE(is("Cmd++", ui::VKEY_OEM_PLUS, kCmd | kShift));
+  EXPECT_TRUE(is("F12", ui::VKEY_F12, 0));
+  EXPECT_TRUE(is("Cmd+F5", ui::VKEY_F5, kCmd));
+  EXPECT_TRUE(is("Cmd+}", ui::VKEY_OEM_6, kCmd | kShift));
+  EXPECT_TRUE(is("Cmd+{", ui::VKEY_OEM_4, kCmd | kShift));
   EXPECT_TRUE(is("Cmd+Option+1", ui::VKEY_1, kCmd | kAlt));
   EXPECT_TRUE(is("Shift+Cmd+K", ui::VKEY_K, kCmd | kShift));
   EXPECT_TRUE(is("Cmd+Backspace", ui::VKEY_BACK, kCmd));
@@ -190,6 +203,42 @@ TEST(CluShortcutsTest, KeysForFollowsTheProcessMapAndTellsListeners) {
   SetCustomShortcuts(base::DictValue());
   EXPECT_EQ(changes, 2);
   EXPECT_EQ(KeysFor(*close).primary->key, ui::VKEY_W);
+  ResetShortcutsForTesting();
+}
+
+// The same cases as shortcuts.test.ts.
+TEST(CluShortcutsTest, ARowTakesAKeyFromTheCommandThatHasItByDefault) {
+  const auto tabs = Tabs(R"({"tab:r1": "Cmd+J"})");
+  EXPECT_EQ(tabs, (std::vector<std::string>{"tab:r1"}));
+  // a.two has Cmd+J by default.
+  EXPECT_TRUE(Keys(R"({"tab:r1": "Cmd+J"})")[1].empty());
+}
+
+TEST(CluShortcutsTest, ACommandsCustomKeyAndTheFirstRowKeepTheirs) {
+  EXPECT_TRUE(Tabs(R"({"tab:r1": "Cmd+Y", "a.none": "Cmd+Y"})").empty());
+  EXPECT_EQ(Tabs(R"({"tab:r2": "Cmd+Y", "tab:r1": "Cmd+Y"})"),
+            (std::vector<std::string>{"tab:r1"}));
+}
+
+TEST(CluShortcutsTest, ARowWithNoUsableKeyHasNone) {
+  EXPECT_TRUE(
+      Tabs(R"({"tab:r1": null, "tab:r2": "Cmd+Q", "tab:": "Cmd+Y"})").empty());
+}
+
+TEST(CluShortcutsTest, ARowsKeyTellsListeners) {
+  ResetShortcutsForTesting();
+  int changes = 0;
+  base::CallbackListSubscription sub = AddShortcutsChangedCallback(
+      base::BindLambdaForTesting([&changes] { ++changes; }));
+  // A chord no command has, so only the rows' keys change.
+  SetCustomShortcuts(Json(R"({"tab:r1": "Cmd+Ctrl+Option+8"})"));
+  EXPECT_EQ(changes, 1);
+  ASSERT_EQ(TabKeys().size(), 1u);
+  EXPECT_EQ(TabKeys()[0].id, "tab:r1");
+  EXPECT_EQ(TabKeys()[0].accelerator.key, ui::VKEY_8);
+  SetCustomShortcuts(base::DictValue());
+  EXPECT_EQ(changes, 2);
+  EXPECT_TRUE(TabKeys().empty());
   ResetShortcutsForTesting();
 }
 

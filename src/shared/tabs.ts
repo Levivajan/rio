@@ -1,11 +1,11 @@
 // Tabs types shared by main and renderers.
-import type { CluState, NodeRef } from './state'
+import type { CluState, NodeRef, TabState } from './state'
 import { displayHost, tabUrlOrNull } from './url'
 export type { NodeRef, TabSection, FolderState } from './state/tabs'
 export type DropTarget =
   | { section: 'favorite'; index: number }
-  | { section: 'pinned'; spaceId: string; parentId: string | null; index: number }
-  | { section: 'today'; spaceId: string; index: number }
+  | { section: 'pinned'; spaceId: string; parentId: string | null; index: number; groupId?: string }
+  | { section: 'today'; spaceId: string; index: number; groupId?: string }
 export const MAX_FAVORITES = 48
 /** Folder levels: a root folder is level 1, so a folder at level 8 can hold tabs but no folder. */
 export const MAX_FOLDER_DEPTH = 8
@@ -44,7 +44,7 @@ export function isOneEmoji(value: unknown): value is string {
 /** Inline error for a custom icon that is not exactly one emoji. */
 export const ICON_ERROR = 'Use a single emoji'
 
-/** F3 rename: control characters become spaces, runs of white space collapse, then trimmed and capped at 200. */
+/** Control characters become spaces, runs of white space collapse, then trimmed and capped at 200. */
 export function cleanName(raw: string): string {
   // eslint-disable-next-line no-control-regex
   return raw.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, MAX_FOLDER_NAME)
@@ -61,12 +61,46 @@ function comparable(url: string): string {
   }
 }
 
-/** F2: an anchored tab is off its pinned URL when the current URL differs after dropping the fragment and a trailing slash. */
-export function isOffPinned(url: string, pinnedUrl: string | null): boolean {
-  return pinnedUrl !== null && comparable(url) !== comparable(pinnedUrl)
+const CALENDAR_VIEWS = new Set(['day', 'week', 'month', 'year', 'agenda', 'customday', 'customweek'])
+
+/** Google Calendar rewrites its URL on every view (/r, /r/week/2026/11/11), so its views of one account are
+ *  the same pinned page: the account's /u/N segment ("0" for /calendar/r and Calendar's root), else null (as
+ *  CalendarAccountView() in clu_tab_rules.cc). */
+function calendarAccountView(url: string): string | null {
+  try {
+    const u = new URL(url)
+    if (u.protocol !== 'https:' || u.hostname !== 'calendar.google.com' || u.search) return null
+    const parts = u.pathname.split('/').filter(Boolean)
+    if (parts.length === 0) return '0'
+    if (parts[0] !== 'calendar') return null
+    if (parts.length === 1) return '0'
+    let account = '0'
+    let view = 2
+    if (parts[1] === 'u' && parts.length >= 3) {
+      account = (parts[2] ?? '').toLowerCase()
+      if (parts.length === 3) return account
+      if (parts[3] !== 'r') return null
+      view = 4
+    } else if (parts[1] !== 'r') return null
+    if (parts.length === view) return account
+    // A view name, then only its date (/week/2026/11/11); settings and the event editor are off the pinned page.
+    if (!CALENDAR_VIEWS.has(parts[view] ?? '')) return null
+    return parts.slice(view + 1).every((p) => /^\d{1,4}$/.test(p)) ? account : null
+  } catch {
+    return null
+  }
 }
 
-/** F2 typed pinned URL: trims the text and adds https:// when it has no scheme; the URL policy still runs in main. */
+/** An anchored tab is off its pinned URL when the current URL differs after dropping the fragment and a trailing
+ *  slash. Google Calendar's views of the pinned account are the pinned page. */
+export function isOffPinned(url: string, pinnedUrl: string | null): boolean {
+  if (pinnedUrl === null) return false
+  const view = calendarAccountView(url)
+  if (view !== null && view === calendarAccountView(pinnedUrl)) return false
+  return comparable(url) !== comparable(pinnedUrl)
+}
+
+/** Typed pinned URL: trims the text and adds https:// when it has no scheme; the URL policy still runs in main. */
 export function typedPinnedUrl(text: string): string | null {
   const v = text.trim()
   if (!v || /\s/.test(v)) return null
@@ -74,11 +108,11 @@ export function typedPinnedUrl(text: string): string | null {
   return tabUrlOrNull(candidate)
 }
 
-// ---- hover card (F15) --------------------------------------------------------------------------
+// ---- hover card --------------------------------------------------------------------------
 
 export type HoverChip = 'Playing' | 'Muted' | 'Asleep'
 
-/** F15 chips: Muted wins over Playing, and a tab without a live page is Asleep. */
+/** Chips: Muted wins over Playing, and a tab without a live page is Asleep. */
 export function hoverChips(t: { audible: boolean; muted: boolean; lifecycle: string }): HoverChip[] {
   const chips: HoverChip[] = []
   if (t.muted) chips.push('Muted')
@@ -113,7 +147,7 @@ export function hostAndPath(url: string): string {
  *  right of and below the pointer. Its view adds `margin` on every side for the shadow. */
 export const HOVER_CARD = { pill: 28, padX: 11, maxPill: 320, margin: 8, offsetX: 11, offsetY: 12, locationChars: 44 } as const
 
-export interface HoverCardModel { title: string; titleLines: 1 | 2; location: string; pinned: string | null; chips: HoverChip[]; width: number; height: number; kind: 'title' | 'mail' | 'preview'; unread: number; site: string | null; mailSource?: MailSource; mailItems?: MailItem[] }
+export interface HoverCardModel { title: string; titleLines: 1 | 2; location: string; pinned: string | null; chips: HoverChip[]; width: number; height: number; kind: 'title' | 'mail' | 'preview'; unread: number; site: string | null; mailSource?: MailSource; mailItems?: MailItem[]; icon?: boolean; grown?: boolean }
 
 /** Where Gmail's card has its count from: the account's Atom feed (the count and the newest messages), the
  *  tab title's count (the feed unavailable), or neither (an asleep row whose stored title has no count). */
@@ -135,7 +169,8 @@ export function mailCardHeight(rows: number): number {
  *  the hover (235). It shows the unread count the page's title carries. */
 export const MAIL_PREVIEW = { width: 239, height: 64, delayMs: 230, overlap: 3.5 } as const
 
-/** Where a mail favorite's card hangs (the hover anchor, before HOVER_CARD's offsets): from the tile's lower
+/** Where a preview favorite's card hangs (Gmail's, Calendar's; the hover anchor, before HOVER_CARD's offsets),
+ *  From the tile's lower
  *  right corner, 3.5 over it (the first tile's card at left 65, top 133.5). A tile in a later column hangs
  *  it at the first column's place instead, so every card starts inside the sidebar just under its own tile, over the
  *  sidebar, never out over the page. `firstRight` is the grid's first tile's right edge; junk falls back to the tile. */
@@ -151,13 +186,13 @@ export function isMailPreview(url: string): boolean {
 
 /** A favorite or pinned row on one of these sites opens a preview card with a small live view of the site's
  *  compact page (the browser lays it over the card, loaded in the tab's own profile; LivePreviewUrl() in
- *  clu_overlay_rects.cc). Every other site keeps the title card. 239 x 256, hung
+ *  clu_overlay_rects.cc). Every other site keeps the title card. 240 x 257 (with its hairline),
+ *  hung
  *  beside a row, centered on it, 12.5 right. */
-export const LIVE_PREVIEW = { width: 239, height: 256, rowGap: 12.5 } as const
+export const LIVE_PREVIEW = { width: 240, height: 257, rowGap: 12.5 } as const
 const PREVIEW_SITES: Record<string, string> = {
   'mail.google.com': 'Gmail',
-  'calendar.google.com': 'Google Calendar',
-  'meet.google.com': 'Google Meet'
+  'calendar.google.com': 'Google Calendar'
 }
 
 /** The preview site a page belongs to, or null (junk URLs and other sites). */
@@ -173,14 +208,135 @@ export function previewSite(url: string): string | null {
   return Object.hasOwn(PREVIEW_SITES, host) ? (PREVIEW_SITES[host] ?? null) : null
 }
 
+/** A Google account selector as /u/ or authuser= carries it (GmailAccount() in clu_live_feed.cc): an index of 1 or 2
+ *  digits, or an email address (its "@" may come escaped), lowercased. Null for anything else. */
+function accountSelector(raw: string): string | null {
+  if (raw.length === 0 || raw.length > 254 * 3) return null
+  if (/^\d{1,2}$/.test(raw)) return raw
+  const email = raw.toLowerCase().replaceAll('%40', '@')
+  const at = email.indexOf('@')
+  if (email.length > 254 || at <= 0 || at !== email.lastIndexOf('@') || at + 1 === email.length) return null
+  for (let i = 0; i < email.length; i++) {
+    const c = email[i] ?? ''
+    if (!(/[a-z0-9.-]/.test(c) || (i < at && (c === '_' || c === '+')) || i === at)) return null
+  }
+  return email
+}
+
+/** The Google account a Google page addresses, as GoogleAccount() in clu_live_feed.cc: the path's /u/ segment, plus
+ *  every ?authuser= and ?account_id=, else "0". Null for a Workspace /a/<domain>/ page (/a/, /mail/a/, /calendar/a/),
+ *  a selector that cannot be read and selectors that disagree. */
+export function googleAccount(url: string): string | null {
+  let u: URL
+  try {
+    u = new URL(url)
+  } catch {
+    return null
+  }
+  const path = u.pathname
+  const second = path.indexOf('/', 1)
+  if (path.startsWith('/a/') || (second !== -1 && path.slice(second).startsWith('/a/'))) return null
+  const found: string[] = []
+  const at = path.indexOf('/u/')
+  if (at !== -1) {
+    const rest = path.slice(at + 3)
+    const slash = rest.indexOf('/')
+    const account = accountSelector(slash === -1 ? rest : rest.slice(0, slash))
+    if (account === null) return null
+    found.push(account)
+  }
+  for (const pair of u.search.slice(1).split('&')) {
+    for (const key of ['authuser=', 'account_id=']) {
+      if (!pair.startsWith(key)) continue
+      const account = accountSelector(pair.slice(key.length))
+      if (account === null) return null
+      found.push(account)
+    }
+  }
+  if (found.some((account) => account !== found[0])) return null
+  return found[0] ?? '0'
+}
+
+/** The hidden page a Calendar row's card reads today's events from, as LivePreviewUrl() in clu_overlay_rects.cc:
+ *  Google Calendar's day view of today on the row's account; the card draws the day itself. Null for
+ *  other sites (Meet has no card) and for a row whose account cannot be read. */
+export function livePreviewUrl(url: string): string | null {
+  const site = previewSite(url)
+  if (site !== 'Google Calendar') return null
+  const account = googleAccount(url)
+  if (account === null) return null
+  return `https://calendar.google.com/calendar/u/${account}/r/day`
+}
+
 /** The unread count in a page title, as mail and social sites put it ("(3) Inbox"); 0 without one. */
 export function unreadCount(title: string): number {
   const m = /(?:^|\s)\((\d{1,6})\+?\)(?=\s|$)/.exec(title.slice(0, 300))
   return m ? Number(m[1]) : 0
 }
 
+/** Whether url is the inbox view of a Gmail account: the account's root ("/mail/", "/mail/u/1/", "/a/<domain>/") with
+ *  no fragment or "#inbox", and no message, search, label, settings or compose view after it. A view addressed by the
+ *  query on the root ("?view=cm", "?message_id=...&view=conv", "?search=...") is not the inbox; other parameters
+ *  ("?ogbl", "?tab=rm") are. As IsGmailInbox() in clu_overlay_rects.cc. */
+function isGmailInbox(url: string): boolean {
+  let u: URL
+  try { u = new URL(url.slice(0, 8192)) } catch { return false }
+  if ((u.protocol !== 'https:' && u.protocol !== 'http:') || u.hostname !== 'mail.google.com' || (u.hash !== '' && u.hash !== '#inbox')) return false
+  if (u.search.slice(1).split('&').some(p => ['view', 'search', 'message_id'].includes(p.split('=')[0] ?? ''))) return false
+  const parts = u.pathname.split('/').filter(Boolean)
+  return (parts.length === 1 && parts[0] === 'mail') || (parts.length === 3 && parts[0] === 'mail' && parts[1] === 'u') ||
+    (parts.length === 2 && parts[0] === 'a') || (parts.length === 3 && parts[0] === 'mail' && parts[1] === 'a')
+}
+
+/** The count in Gmail's inbox title in any language while url is a Gmail account's inbox view,
+ *  "<label> (N) - <address> - <product>" ("Inbox (3) - me@x.com - Gmail", "Posteingang (1.234) - ...",
+ *  "Recibidos (1 234) - me@acme.com - Acme Mail"), 0 for "<label> - <address> - <product>", null for any other title
+ *  or view: a message, search, label, settings or compose view says nothing. As GmailTitleUnread() in
+ *  clu_overlay_rects.cc. */
+export function gmailTitleUnread(url: string, title: string): number | null {
+  if (!isGmailInbox(url)) return null
+  const t = title.slice(0, 1200)
+  const sep = t.indexOf(' - ')
+  if (sep <= 0) return null
+  const rest = t.slice(sep + 3)
+  const product = rest.indexOf(' - ')
+  if (product < 0 || product + 3 === rest.length) return null
+  const account = rest.slice(0, product)
+  const at = account.indexOf('@')
+  if (account.length > 254 || at <= 0 || at !== account.lastIndexOf('@') || at + 1 === account.length || /[ \t\n\v\f\r]/.test(account)) return null
+  const label = t.slice(0, sep)
+  const open = label.indexOf('(')
+  if (open < 0) return 0
+  if (!label.endsWith(')')) return null
+  // "(3)", "(99+)", "(1,234)", "(1.234)", "(1 234)" with a space, a no-break, narrow no-break or thin space, or
+  // "(1'234)" with an apostrophe: digits, one group separator between digits, and Gmail's "+" for a capped count.
+  let inside = label.slice(open + 1, label.length - 1)
+  if (inside.endsWith('+')) inside = inside.slice(0, -1)
+  if (!/^\d+(?:[,. '\u00A0\u202F\u2009\u2019]\d+)*$/.test(inside)) return null
+  const digits = inside.replace(/\D/g, '')
+  return digits.length > 6 ? null : Number(digits)
+}
+
+/** What a Gmail row's tile dot and hover card both show: the count (null for no dot and the plain card; the dot is on
+ *  above 0), where it comes from ("feed" lists the feed's messages), and whether the feed is read again now. */
+export interface GmailShown { unread: number | null; source: 'feed' | 'title' | null; askFeed: boolean }
+
+/** The newer of a Gmail row's two sources decides, as GmailUnreadShown() in clu_overlay_rects.cc: mailUnread, a fresh
+ *  feed answer for the row's own account that arrived at mailAt, and titleUnread, a live page's gmailTitleUnread that
+ *  last changed at titleAt (both on the browser's clock). The feed decides when it is newer, as new, or agrees with the
+ *  title. A newer title that disagrees shows its count and asks the feed again. A title alone shows its count only
+ *  above 0, so the card never claims zero on a title alone. */
+export function gmailUnread(t: { mailUnread?: number | null; mailAt?: number | null; titleUnread?: number | null; titleAt?: number | null }): GmailShown {
+  const feed = t.mailUnread ?? null
+  const title = t.titleUnread ?? null
+  if (feed !== null && title !== null && (t.titleAt ?? 0) > (t.mailAt ?? 0) && title !== Math.max(feed, 0)) return { unread: Math.max(title, 0), source: 'title', askFeed: true }
+  if (feed !== null) return { unread: Math.max(feed, 0), source: 'feed', askFeed: false }
+  if (title !== null && title > 0) return { unread: title, source: 'title', askFeed: false }
+  return { unread: null, source: null, askFeed: false }
+}
+
 /** What the hover card knows and its view's exact size (the overlay view is sized to it). It draws the title only. */
-export function hoverCardModel(t: { title: string; titleOverride: string | null; url: string; pinnedUrl: string | null; offPinned: boolean; audible: boolean; muted: boolean; lifecycle: string }): HoverCardModel {
+export function hoverCardModel(t: { title: string; titleOverride: string | null; url: string; pinnedUrl: string | null; offPinned: boolean; audible: boolean; muted: boolean; lifecycle: string; mailUnread?: number | null; mailAt?: number | null; titleUnread?: number | null; titleAt?: number | null }): HoverCardModel {
   // eslint-disable-next-line no-control-regex
   const clean = (t.titleOverride || t.title || '').replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ').trim().slice(0, 300)
   const location = middleTruncate(hostAndPath(t.url), HOVER_CARD.locationChars)
@@ -188,17 +344,20 @@ export function hoverCardModel(t: { title: string; titleOverride: string | null;
   const pinned = t.offPinned && t.pinnedUrl ? middleTruncate(hostAndPath(t.pinnedUrl), HOVER_CARD.locationChars - 8) : null
   const { maxPill, pill, margin } = HOVER_CARD
   const site = previewSite(t.url)
-  // As BuildHoverCard without a feed answer: Gmail's card is the mail card with the title's count. A title with no
-  // count (a message, a label, a search, a page still loading, an old stored title) says nothing about the mail, so
-  // the card is the plain one and never claims zero.
+  // As BuildHoverCard: Gmail's card shows the count the row's tile dot shows (gmailUnread), the newer of the feed's
+  // answer and the live page's title count; the feed's messages come from the browser. With neither it is the plain
+  // card and never claims zero on a title alone.
   if (site === 'Gmail') {
-    const unread = unreadCount(t.title)
-    if (unread > 0) return { title, titleLines: 1, location, pinned, chips: [], width: MAIL_CARD.width + 2 * margin, height: MAIL_CARD.short + 2 * margin, kind: 'mail', unread, site, mailSource: 'title', mailItems: [] }
+    const shown = gmailUnread(t)
+    if (shown.unread !== null && shown.source !== null) {
+      return { title, titleLines: 1, location, pinned, chips: [], width: MAIL_CARD.width + 2 * margin, height: MAIL_CARD.short + 2 * margin, kind: 'mail', unread: shown.unread, site, mailSource: shown.source, mailItems: [] }
+    }
     return { title, titleLines: 1, location, pinned, chips: hoverChips(t), width: maxPill + 2 * margin, height: pill + 2 * margin, kind: 'title', unread: 0, site: null }
   }
   // As BuildHoverCard: a preview site gets the live preview whether its tab is loaded or asleep (the browser
-  // lays the compact page over it): a restored favorite or pinned row is asleep until opened.
-  if (site) return { title, titleLines: 1, location, pinned, chips: [], width: LIVE_PREVIEW.width + 2 * margin, height: LIVE_PREVIEW.height + 2 * margin, kind: 'preview', unread: 0, site }
+  // lays the compact page over it): a restored favorite or pinned row is asleep until opened. A page whose account
+  // cannot be read has no live page, so it keeps the pill.
+  if (site && livePreviewUrl(t.url) !== null) return { title, titleLines: 1, location, pinned, chips: [], width: LIVE_PREVIEW.width + 2 * margin, height: LIVE_PREVIEW.height + 2 * margin, kind: 'preview', unread: 0, site }
   return { title, titleLines: 1, location, pinned, chips: hoverChips(t), width: maxPill + 2 * margin, height: pill + 2 * margin, kind: 'title', unread: 0, site: null }
 }
 
@@ -213,18 +372,25 @@ export function hoverCardRect(content: { width: number; height: number }, anchor
   }
 }
 
-// ---- sidebar order (F12) ----------------------------------------------------------------------
+// ---- sidebar order ----------------------------------------------------------------------
 /**
  * Favorites left to right, then the window's current space's visible pinned rows top to bottom, then Today.
  * Folder rows do not count. A collapsed folder (or a collapsed Pinned section) hides its tabs except the window's
- * active tab, which shows beneath it and counts at that place.
+ * active tab, which shows beneath it and counts at that place. A collapsed tab group does the same.
  */
 export function sidebarOrder(state: CluState, windowId: string): string[] {
   const w = state.windows[windowId]
   const space = w ? state.spaces[w.activeSpaceId] : undefined
   if (!w || !space) return []
   const active = w.activeTabId
+  const loadedToo = state.settings.global[FOLDER_LOADED_TABS_KEY] === true
   const out: string[] = [...(state.favorites[space.profileId] ?? [])]
+
+  /** A row of a collapsed group shows only while it is the active tab. */
+  const shows = (id: string): boolean => {
+    const group = state.tabs[id]?.groupId
+    return id === active || !group || !state.groups[group]?.collapsed
+  }
 
   const contains = (refs: readonly NodeRef[], tabId: string, guard: Set<string>): boolean =>
     refs.some((r) => {
@@ -237,25 +403,63 @@ export function sidebarOrder(state: CluState, windowId: string): string[] {
   const walk = (refs: readonly NodeRef[], guard: Set<string>): void => {
     for (const r of refs) {
       if (r.kind === 'tab') {
-        out.push(r.id)
+        if (shows(r.id)) out.push(r.id)
         continue
       }
       const folder = state.folders[r.id]
       if (!folder || guard.has(r.id)) continue
       guard.add(r.id)
       if (!folder.collapsed) walk(folder.children, guard)
-      else if (active && contains(folder.children, active, new Set())) out.push(active)
+      else out.push(...folderTabs(state.folders, r.id).filter((id) => id === active || (loadedToo && isLoaded(state.tabs[id]))))
     }
   }
 
   if (!space.pinnedCollapsed) walk(space.pinned, new Set())
   else if (active && contains(space.pinned, active, new Set())) out.push(active)
-  out.push(...space.today)
+  out.push(...space.today.filter(shows))
   return out.filter((id) => state.tabs[id] !== undefined)
 }
 
 /** Most tabs one multi-select bulk action takes (tabs.bulk). */
 export const MAX_BULK = 200
+
+// ---- closed folders --------------------------------------------------------------------------------------------------
+/** Advanced ▸ Sidebar: a closed folder lists its loaded tabs. The browser's row keys follow it (RowOrder()). */
+export const FOLDER_LOADED_TABS_KEY = 'folders.loadedTabs'
+/** Advanced ▸ Sidebar: a closed folder's row shows the icons of its first sites. */
+export const FOLDER_SITE_ICONS_KEY = 'folders.siteIcons'
+/** Icons a closed folder's row shows at most. */
+export const MAX_FOLDER_ICONS = 3
+
+/** The tab has its page in memory; a sleeping one does not. */
+export const isLoaded = (tab: Pick<TabState, 'lifecycle'> | undefined): boolean => tab?.lifecycle === 'live' || tab?.lifecycle === 'restoring'
+
+/** Every tab in a folder and its subfolders, depth first. */
+export function folderTabs(folders: CluState['folders'], folderId: string): string[] {
+  const out: string[] = []
+  const seen = new Set<string>()
+  const walk = (id: string) => {
+    if (seen.has(id)) return
+    seen.add(id)
+    for (const r of folders[id]?.children ?? []) {
+      if (r.kind === 'tab') out.push(r.id)
+      else walk(r.id)
+    }
+  }
+  walk(folderId)
+  return out
+}
+
+/** The different icons of a folder's first tabs, for its closed row. */
+export function folderIcons(state: Pick<CluState, 'folders' | 'tabs'>, folderId: string): string[] {
+  const icons = new Set<string>()
+  for (const id of folderTabs(state.folders, folderId)) {
+    const icon = state.tabs[id]?.favicon
+    if (icon) icons.add(icon)
+    if (icons.size >= MAX_FOLDER_ICONS) break
+  }
+  return [...icons]
+}
 
 // ---- collapsed folder popover ---------------------------------------------------------------------------------------
 /**

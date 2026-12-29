@@ -5,18 +5,30 @@
 #include <algorithm>
 #include <array>
 #include <iterator>
+#include <map>
 #include <optional>
+#include <set>
 #include <string>
 #include <tuple>
 #include <utility>
 #include <vector>
 
+#include "base/barrier_closure.h"
+#include "base/files/file_path.h"
+#include "base/files/file_util.h"
 #include "base/functional/bind.h"
 #include "base/json/json_reader.h"
+#include "base/memory/ref_counted.h"
+#include "base/path_service.h"
 #include "base/strings/strcat.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/string_util.h"
+#include "base/task/thread_pool.h"
 #include "base/values.h"
+#include "chrome/browser/platform_util.h"
+#include "chrome/browser/profiles/profile.h"
+#include "chrome/common/chrome_paths.h"
+#include "clu/browser/agent/clu_agent_sessions.h"
 #include "clu/browser/ai/clu_ai_client.h"
 #include "clu/browser/commands/command_table.h"
 #include "clu/browser/model/clu_live_feed.h"
@@ -25,16 +37,21 @@
 #include "clu/browser/model/clu_tab_rules.h"
 #include "clu/browser/model/clu_tidy.h"
 #include "clu/browser/settings/clu_app_settings.h"
+#include "clu/browser/settings/clu_data_export.h"
 #include "clu/browser/settings/clu_settings_registry.h"
+#include "clu/browser/settings/clu_translate_reset.h"
 #include "clu/browser/spaces/clu_space_list.h"
 #include "clu/browser/spaces/clu_space_rules.h"
 #include "clu/browser/spaces/clu_spaces_service.h"
 #include "clu/browser/ui/views/frame/clu_shell.h"
 #include "clu/browser/ui/webui/bridge/call_result.h"
+#include "clu/browser/ui/webui/clu_browser_pages.h"
 #include "clu/browser/ui/webui/clu_command_bar.h"
 #include "clu/browser/ui/webui/clu_haptic.h"
 #include "clu/browser/ui/webui/clu_live_folders.h"
+#include "clu/browser/ui/webui/clu_mini_windows.h"
 #include "clu/browser/ui/webui/clu_space_actions.h"
+#include "clu/browser/ui/webui/clu_space_history_guard.h"
 #include "clu/browser/ui/webui/clu_space_menu.h"
 #include "clu/browser/ui/webui/clu_tab_id.h"
 #include "clu/browser/ui/webui/clu_tab_menu.h"
@@ -56,6 +73,25 @@
 #include "url/gurl.h"
 
 namespace clu {
+
+DropTarget ToTarget(const mojom::DropTargetPtr& target) {
+  if (target->is_favorite()) {
+    return DropTarget::Favorite(target->get_favorite()->index);
+  }
+  DropTarget to;
+  if (target->is_pinned()) {
+    const mojom::DropTargetPinnedPtr& pinned = target->get_pinned();
+    to = DropTarget::Pinned(pinned->space_id,
+                            pinned->parent_id.value_or(std::string()),
+                            pinned->index);
+    to.group_id = pinned->group_id.value_or(std::string());
+    return to;
+  }
+  const mojom::DropTargetTodayPtr& today = target->get_today();
+  to = DropTarget::Today(today->space_id, today->index);
+  to.group_id = today->group_id.value_or(std::string());
+  return to;
+}
 
 namespace {
 
@@ -96,20 +132,6 @@ mojom::CallResultPtr TreeErrorResult(TreeError error) {
     return ErrorResult(mojom::ErrorCode::kNotFound, TreeErrorText(error));
   }
   return RejectedResult(TreeErrorReason(error));
-}
-
-DropTarget ToTarget(const mojom::DropTargetPtr& target) {
-  if (target->is_favorite()) {
-    return DropTarget::Favorite(target->get_favorite()->index);
-  }
-  if (target->is_pinned()) {
-    const mojom::DropTargetPinnedPtr& pinned = target->get_pinned();
-    return DropTarget::Pinned(pinned->space_id,
-                              pinned->parent_id.value_or(std::string()),
-                              pinned->index);
-  }
-  const mojom::DropTargetTodayPtr& today = target->get_today();
-  return DropTarget::Today(today->space_id, today->index);
 }
 
 // The answer of tabs.move and a tabs.bulk move: {status: 'moved'}, {status: 'needs-confirmation', reason:
@@ -370,12 +392,18 @@ void CluTabsHandler::Duplicate(mojom::TabsDuplicateInputPtr input,
     return;
   }
   if (!window_->model()) {
-    std::move(callback).Run(NoRows());
+    // A private window keeps no rows: the page on screen goes through its command, which is Chromium's own Duplicate.
+    const std::string active = window_->ActiveRowId();
+    std::move(callback).Run(input->tab_id.value_or(active) == active &&
+                                    window_->RunCommand("tabs.duplicate")
+                                ? NullResult()
+                                : NoRows());
     return;
   }
   const std::string id = input->tab_id.value_or(window_->ActiveRowId());
-  std::move(callback).Run(window_->DuplicateRow(id) ? NullResult()
-                                                     : TabNotFound());
+  const bool select = !input->background.value_or(false);
+  std::move(callback).Run(window_->DuplicateRow(id, select) ? NullResult()
+                                                            : TabNotFound());
 }
 
 void CluTabsHandler::SetMuted(mojom::TabsSetMutedInputPtr input,
@@ -395,8 +423,8 @@ void CluTabsHandler::SetMuted(mojom::TabsSetMutedInputPtr input,
 void CluTabsHandler::Rename(mojom::TabsRenameInputPtr input,
                             RenameCallback callback) {
   CluModelService* model = window_ ? window_->model() : nullptr;
-  if (!model && window_ && window_->is_private()) {
-    // A private window's page keeps its name itself (CluPageName); the same cleaning and cap as a row's (F3).
+  if (!model && window_ && window_->has_own_tabs()) {
+    // A private window's page keeps its name itself (CluPageName); the same cleaning and cap as a row's.
     tabs::TabInterface* tab = window_->FindTab(input->node_id);
     if (!tab) {
       std::move(callback).Run(TabNotFound());
@@ -417,7 +445,7 @@ void CluTabsHandler::Rename(mojom::TabsRenameInputPtr input,
         ErrorResult(mojom::ErrorCode::kNotFound, "no such tab or folder"));
     return;
   }
-  // F3: the name is cleaned and capped; an empty name clears a tab's override and leaves a folder as it was.
+  // The name is cleaned and capped; an empty name clears a tab's override and leaves a folder as it was.
   const std::string name = CleanName(input->title);
   if (node->is_folder() && name.empty()) {
     std::move(callback).Run(NullResult());
@@ -457,7 +485,7 @@ void CluTabsHandler::SetIcon(mojom::TabsSetIconInputPtr input,
 
 void CluTabsHandler::Move(mojom::TabsMoveInputPtr input,
                           MoveCallback callback) {
-  if (window_ && !window_->model() && window_->is_private()) {
+  if (window_ && !window_->model() && window_->has_own_tabs()) {
     MovePrivate(*window_, {input->node_id}, ToTarget(input->target),
                 input->drop.value_or(false), std::move(callback));
     return;
@@ -467,7 +495,7 @@ void CluTabsHandler::Move(mojom::TabsMoveInputPtr input,
     return;
   }
   // A target in a space of another profile answers needs-confirmation until `confirmed`, or asks in the overlay with
-  // `ask` (F11, docs/chromium/m4.md).
+  // `ask`.
   space_actions::MoveRows(
       window_.get(), {input->node_id}, ToTarget(input->target),
       input->confirmed.value_or(false), input->ask.value_or(false),
@@ -475,10 +503,20 @@ void CluTabsHandler::Move(mojom::TabsMoveInputPtr input,
                      input->drop.value_or(false)));
 }
 
+// A sidebar drag's drop target entered a new slot: one trackpad tick, under Advanced's switch and the frame cap.
+void CluTabsHandler::DragHaptic(DragHapticCallback callback) {
+  if (!window_) {
+    std::move(callback).Run(WindowGone());
+    return;
+  }
+  PerformDragHaptic();
+  std::move(callback).Run(NullResult());
+}
+
 void CluTabsHandler::Bulk(mojom::TabsBulkInputPtr input,
                           BulkCallback callback) {
   CluModelService* model = window_ ? window_->model() : nullptr;
-  if (!model && window_ && window_->is_private() && input->is_move()) {
+  if (!model && window_ && window_->has_own_tabs() && input->is_move()) {
     // A multi-select drag in a private window: its pages move together within its one list.
     MovePrivate(*window_, input->get_move()->tab_ids,
                 ToTarget(input->get_move()->target),
@@ -501,6 +539,18 @@ void CluTabsHandler::Bulk(mojom::TabsBulkInputPtr input,
   }
   if (ids.empty()) {
     std::move(callback).Run(TabNotFound());
+    return;
+  }
+  if (input->is_move() && input->get_move()->tidy.value_or(false)) {
+    const DropTarget target = ToTarget(input->get_move()->target);
+    const base::expected<void, TreeError> moved =
+        target.section == Section::kToday
+            ? window_->TidyRows(ids, target.space_id)
+            : base::unexpected(TreeError::kBadTarget);
+    std::move(callback).Run(
+        moved.has_value()
+            ? ValueResult(base::Value(base::DictValue().Set("status", "moved")))
+            : TreeErrorResult(moved.error()));
     return;
   }
   if (input->is_move()) {
@@ -586,17 +636,17 @@ void CluTabsHandler::TidyToday(mojom::TabsTidyTodayInputPtr input,
       {"tidy", base::JoinString(lines, "\n")},
       base::BindOnce(
           [](base::WeakPtr<CluWindowState> window, std::string space_id,
-             std::vector<std::string> ids, TidyTodayCallback callback,
-             std::optional<std::string> answer) {
+             std::vector<std::string> ids, bool preview,
+             TidyTodayCallback callback, std::optional<std::string> answer) {
             auto status = [](const char* value) {
               return ValueResult(
                   base::Value(base::DictValue().Set("status", value)));
             };
             CluModelService* m = window ? window->model() : nullptr;
-            const std::optional<std::vector<int>> order =
-                answer ? TidyOrderFromModel(*answer, static_cast<int>(ids.size()))
+            const std::optional<std::vector<TidyGroup>> topics =
+                answer ? TidyGroupsFromModel(*answer, static_cast<int>(ids.size()))
                        : std::nullopt;
-            if (!order) {
+            if (!topics) {
               std::move(callback).Run(status("no-model"));
               return;
             }
@@ -605,8 +655,49 @@ void CluTabsHandler::TidyToday(mojom::TabsTidyTodayInputPtr input,
               std::move(callback).Run(status("unchanged"));
               return;
             }
+            std::vector<int> order;
+            for (const TidyGroup& topic : *topics) {
+              order.insert(order.end(), topic.indexes.begin(),
+                           topic.indexes.end());
+            }
+            // The Tidy Tabs preview: the topics with their tabs, a split's tabs under the topic of its first one.
+            if (preview) {
+              base::ListValue groups;
+              std::vector<std::string> listed;
+              for (const TidyGroup& topic : *topics) {
+                base::ListValue tab_ids;
+                for (const int index : topic.indexes) {
+                  const std::string& id = ids[index];
+                  if (std::ranges::contains(listed, id)) {
+                    continue;
+                  }
+                  const TabNode* node = m->tree().Get(id);
+                  const std::optional<std::string> split =
+                      node ? node->split_id : std::nullopt;
+                  for (const std::string& other : ids) {
+                    const TabNode* member = m->tree().Get(other);
+                    if (other == id ||
+                        (split && member && member->split_id == split &&
+                         !std::ranges::contains(listed, other))) {
+                      listed.push_back(other);
+                      tab_ids.Append(other);
+                    }
+                  }
+                }
+                if (!tab_ids.empty()) {
+                  groups.Append(base::DictValue()
+                                    .Set("topic", topic.topic)
+                                    .Set("tabIds", std::move(tab_ids)));
+                }
+              }
+              std::move(callback).Run(ValueResult(base::Value(
+                  base::DictValue()
+                      .Set("status", "preview")
+                      .Set("groups", std::move(groups)))));
+              return;
+            }
             std::vector<std::string> sorted;
-            for (const int index : *order) {
+            for (const int index : order) {
               const std::string& id = ids[index];
               if (std::ranges::contains(sorted, id)) {
                 continue;
@@ -630,23 +721,14 @@ void CluTabsHandler::TidyToday(mojom::TabsTidyTodayInputPtr input,
               std::move(callback).Run(status("unchanged"));
               return;
             }
-            space_actions::MoveRows(
-                window.get(), std::move(sorted),
-                DropTarget::Today(space_id, 0), /*confirmed=*/true,
-                /*ask=*/false,
-                base::BindOnce(
-                    [](TidyTodayCallback callback,
-                       base::expected<space_actions::MoveStatus, TreeError>
-                           moved) {
-                      std::move(callback).Run(
-                          moved.has_value()
-                              ? ValueResult(base::Value(
-                                    base::DictValue().Set("status", "tidied")))
-                              : TreeErrorResult(moved.error()));
-                    },
-                    std::move(callback)));
+            const base::expected<void, TreeError> moved =
+                window->TidyRows(sorted, space_id);
+            std::move(callback).Run(moved.has_value()
+                                        ? status("tidied")
+                                        : TreeErrorResult(moved.error()));
           },
-          window_, input->space_id, ids, std::move(callback)));
+          window_, input->space_id, ids, input->preview.value_or(false),
+          std::move(callback)));
 }
 
 void CluTabsHandler::TogglePin(mojom::TabsTogglePinInputPtr input,
@@ -692,7 +774,7 @@ void CluTabsHandler::SetPinnedUrl(mojom::TabsSetPinnedUrlInputPtr input,
     std::move(callback).Run(RejectedResult("not-anchored"));
     return;
   }
-  // The URL policy runs here again, whatever the prompt classified (F2), on the page a rio:// URL names.
+  // The URL policy runs here again, whatever the prompt classified, on the page a rio:// URL names.
   const GURL url = ResolveCluUrl(GURL(input->url));
   if (!IsRestorableTabUrl(url.spec())) {
     std::move(callback).Run(RejectedResult("blocked-url"));
@@ -715,8 +797,8 @@ void CluTabsHandler::Delete(mojom::TabsDeleteInputPtr input,
     std::move(callback).Run(TabNotFound());
     return;
   }
-  // F9.6: an anchored row goes to the archive with reason delete (a Today row with reason close).
-  model->ArchiveRows({input->node_id}, ArchiveReason::kClose);
+  // An anchored row goes to the archive with reason delete (a Today row with reason close).
+  model->ArchiveRows({input->node_id}, ArchiveReason::kClose, window_.get());
   std::move(callback).Run(NullResult());
 }
 
@@ -758,8 +840,20 @@ void CluTabsHandler::OpenMenu(mojom::TabsOpenMenuInputPtr input,
     case mojom::TabsOpenMenuInputMenu::kSpace:
       menu = "space";
       break;
+    case mojom::TabsOpenMenuInputMenu::kSplit:
+      menu = "split";
+      break;
+    case mojom::TabsOpenMenuInputMenu::kGroup:
+      menu = "group";
+      break;
+    case mojom::TabsOpenMenuInputMenu::kReload:
+      menu = "reload";
+      break;
+    case mojom::TabsOpenMenuInputMenu::kAddress:
+      menu = "address";
+      break;
   }
-  // A row menu opened from the hover peek holds the peek open until it closes (F4, openedFrom).
+  // A row menu opened from the hover peek holds the peek open until it closes (openedFrom).
   const bool from_peek = window_->sidebar_peek().is_open() &&
                          input->opened_from ==
                              window_->sidebar_peek().instance_id();
@@ -792,6 +886,14 @@ void CluTabsHandler::Hover(mojom::TabsHoverInputPtr input,
   std::optional<gfx::Rect> anchor;
   if (input->anchor) {
     anchor = RectOf(*input->anchor);
+  }
+  // The open preview card started its grow.
+  if (input->growing) {
+    if (input->tab_id && *input->growing) {
+      window_->HoverCardGrowing(*input->tab_id);
+    }
+    std::move(callback).Run(NullResult());
+    return;
   }
   // Gmail's card holding itself open, or letting go.
   if (input->held) {
@@ -919,10 +1021,8 @@ void CluFoldersHandler::Delete(mojom::FoldersDeleteInputPtr input,
         ErrorResult(mojom::ErrorCode::kNotFound, "no such folder"));
     return;
   }
-  // F3: its tabs go, flattened and in order, to the top of Today; nothing is lost.
-  std::ignore =
-      model->mutable_tree().DeleteFolder(input->folder_id, model->NowMs());
-  model->Commit();
+  // Its tabs go, flattened and in order, to the top of Today; nothing is lost.
+  std::ignore = model->DeleteFolder(input->folder_id, window_.get());
   std::move(callback).Run(NullResult());
 }
 
@@ -1061,6 +1161,16 @@ void CluArchiveHandler::Close(CloseCallback callback) {
   std::move(callback).Run(NullResult());
 }
 
+void CluArchiveHandler::ShareRio(mojom::ArchiveShareRioInputPtr input,
+                                 ShareRioCallback callback) {
+  if (!window_) {
+    std::move(callback).Run(WindowGone());
+    return;
+  }
+  window_->ShareRio(input->anchor ? RectOf(*input->anchor) : gfx::Rect());
+  std::move(callback).Run(NullResult());
+}
+
 // The Library's Spaces view asks to be wide enough for every card and its "+"; 0 means the default 417.
 void CluArchiveHandler::SetWidth(mojom::ArchiveSetWidthInputPtr input,
                                  SetWidthCallback callback) {
@@ -1117,13 +1227,179 @@ void CluSwitcherHandler::Respond(mojom::SwitcherRespondInputPtr input,
     std::move(callback).Run(WindowGone());
     return;
   }
-  window_->switcher().Respond(
-      input->action == mojom::SwitcherRespondInputAction::kCommit,
-      input->tab_id);
+  if (input->action == mojom::SwitcherRespondInputAction::kPoint) {
+    window_->switcher().Point(input->tab_id.value_or(std::string()));
+  } else {
+    window_->switcher().Respond(
+        input->action == mojom::SwitcherRespondInputAction::kCommit,
+        input->tab_id);
+  }
   std::move(callback).Run(NullResult());
 }
 
 // settings.* -------------------------------------------------------------------
+
+namespace {
+
+// Export Data's sections as the profiles answer: favorites by profile id, spaces by space id.
+struct DataExportParts {
+  std::map<std::string, std::string> favorites;
+  std::map<std::string, std::string> spaces;
+};
+using DataExportRef = scoped_refptr<base::RefCountedData<DataExportParts>>;
+
+// One profile's sections, once its rows are read. `spaces` holds its spaces' ids and names.
+void CollectDataExport(DataExportRef parts,
+                       std::string heading,
+                       std::vector<std::pair<std::string, std::string>> spaces,
+                       base::RepeatingClosure done,
+                       std::string profile_id,
+                       Profile* profile) {
+  CluModelService* model = profile ? CluModelService::Get(profile) : nullptr;
+  if (!model) {
+    done.Run();
+    return;
+  }
+  model->WhenLoaded(base::BindOnce(
+      [](base::WeakPtr<CluModelService> model, DataExportRef parts,
+         std::string heading,
+         std::vector<std::pair<std::string, std::string>> spaces,
+         std::string profile_id, base::RepeatingClosure done) {
+        if (model) {
+          const CluTabTree& tree = model->tree();
+          parts->data.favorites[profile_id] = FavoritesMarkdown(tree, heading);
+          for (const auto& [id, name] : spaces) {
+            parts->data.spaces[id] = SpaceMarkdown(tree, id, name);
+          }
+        }
+        done.Run();
+      },
+      model->GetWeakPtr(), std::move(parts), std::move(heading),
+      std::move(spaces), std::move(profile_id), std::move(done)));
+}
+
+// On a blocking thread: the file in Downloads, " (1)" and on when the name is taken; empty when it cannot be written.
+base::FilePath WriteDataExport(std::string text) {
+  base::FilePath dir;
+  if (!base::PathService::Get(chrome::DIR_DEFAULT_DOWNLOADS, &dir) ||
+      !base::CreateDirectory(dir)) {
+    return base::FilePath();
+  }
+  const base::FilePath path =
+      base::GetUniquePath(dir.AppendASCII(kDataExportFileName));
+  if (path.empty() || !base::WriteFile(path, text)) {
+    return base::FilePath();
+  }
+  return path;
+}
+
+// Every space in switcher order, each profile's favorites before its first space, written and shown in Finder.
+void FinishDataExport(DataExportRef parts,
+                      std::vector<SpaceEntry> spaces,
+                      base::WeakPtr<CluWindowState> window,
+                      base::OnceCallback<void(mojom::CallResultPtr)> callback) {
+  std::string text = kDataExportTitle;
+  std::set<std::string> profiles_seen;
+  for (const SpaceEntry& space : spaces) {
+    if (profiles_seen.insert(space.profile_id).second) {
+      auto favorites = parts->data.favorites.find(space.profile_id);
+      if (favorites != parts->data.favorites.end()) {
+        text += favorites->second;
+      }
+    }
+    auto section = parts->data.spaces.find(space.id);
+    if (section != parts->data.spaces.end()) {
+      text += section->second;
+    }
+  }
+  base::ThreadPool::PostTaskAndReplyWithResult(
+      FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_VISIBLE},
+      base::BindOnce(&WriteDataExport, std::move(text)),
+      base::BindOnce(
+          [](base::WeakPtr<CluWindowState> window,
+             base::OnceCallback<void(mojom::CallResultPtr)> callback,
+             base::FilePath path) {
+            if (path.empty()) {
+              std::move(callback).Run(
+                  ErrorResult(mojom::ErrorCode::kRejected,
+                              "the export could not be saved to Downloads"));
+              return;
+            }
+            if (window) {
+              platform_util::ShowItemInFolder(window->profile(), path);
+            }
+            std::move(callback).Run(ValueResult(base::Value(
+                base::DictValue().Set("file", path.BaseName().AsUTF8Unsafe()))));
+          },
+          std::move(window), std::move(callback)));
+}
+
+// settings.openBrowser's answer once a profile's window took the page, or none could open.
+void AnswerPageOpened(CluSettingsHandler::OpenBrowserCallback callback,
+                      bool opened) {
+  std::move(callback).Run(opened ? NullResult()
+                                 : ErrorResult(mojom::ErrorCode::kNotImplemented,
+                                               "the page could not be opened"));
+}
+
+}  // namespace
+
+
+namespace {
+
+// settings.readProfile's answer (ProfileSettings in src/shared/ipc/data.ts).
+void AnswerProfileSettings(CluSettingsHandler::ReadProfileCallback callback,
+                           base::WeakPtr<CluModelService> model,
+                           base::WeakPtr<Profile> profile) {
+  if (!model || !profile) {
+    std::move(callback).Run(
+        ErrorResult(mojom::ErrorCode::kNotFound, "no such profile"));
+    return;
+  }
+  base::ListValue engines;
+  for (const SearchEngineInfo& engine : SearchEngineChoices(profile.get())) {
+    engines.Append(base::DictValue()
+                       .Set("id", engine.id)
+                       .Set("name", engine.name)
+                       .Set("site", engine.site)
+                       .Set("own", engine.own));
+  }
+  std::move(callback).Run(ValueResult(base::Value(
+      base::DictValue()
+          .Set("archiveAfterHours", model->archive_after_hours())
+          .Set("engineId", DefaultSearchEngine(profile.get()).id)
+          .Set("engines", std::move(engines)))));
+}
+
+// Runs `done` with the saved profile `profile_id`, loaded when it isn't in use, once its search engines are read. Null
+// when there is none, or it went meanwhile.
+void WithProfileEngines(const std::string& profile_id,
+                        base::OnceCallback<void(Profile*)> done) {
+  CluSpacesService* spaces = CluSpacesService::Get();
+  if (!spaces || !spaces->list().FindProfile(profile_id)) {
+    std::move(done).Run(nullptr);
+    return;
+  }
+  spaces->LoadProfile(
+      profile_id,
+      base::BindOnce(
+          [](base::OnceCallback<void(Profile*)> done, Profile* profile) {
+            if (!profile) {
+              std::move(done).Run(nullptr);
+              return;
+            }
+            WhenSearchEnginesLoaded(
+                profile, base::BindOnce(
+                             [](base::WeakPtr<Profile> profile,
+                                base::OnceCallback<void(Profile*)> done) {
+                               std::move(done).Run(profile.get());
+                             },
+                             profile->GetWeakPtr(), std::move(done)));
+          },
+          std::move(done)));
+}
+
+}  // namespace
 
 CluSettingsHandler::CluSettingsHandler(base::WeakPtr<CluWindowState> window)
     : window_(std::move(window)) {}
@@ -1146,6 +1422,9 @@ void CluSettingsHandler::Open(mojom::SettingsOpenInputPtr input,
         break;
       case mojom::SettingsOpenInputSection::kAi:
         tab = "ai";
+        break;
+      case mojom::SettingsOpenInputSection::kAgents:
+        tab = "agents";
         break;
       case mojom::SettingsOpenInputSection::kLinks:
         tab = "links";
@@ -1171,47 +1450,260 @@ void CluSettingsHandler::Open(mojom::SettingsOpenInputPtr input,
 
 void CluSettingsHandler::OpenBrowser(mojom::SettingsOpenBrowserInputPtr input,
                                      OpenBrowserCallback callback) {
+  CluSpacesService* spaces = CluSpacesService::Get();
+  if (!window_ || !spaces) {
+    std::move(callback).Run(WindowGone());
+    return;
+  }
+  const GURL url = BrowserPageUrl(input->page);
+  // Settings > Profiles names the profile picked in its list, whose window shows the page.
+  const BrowserPageRoute route = RouteBrowserPage(
+      spaces->list(), window_->state_profile_id(), input->profile_id);
+  switch (route.kind) {
+    case BrowserPageRoute::Kind::kThisWindow:
+      // A window a cross-profile switch hid, or is hiding, comes back the way the switcher brings it,
+      // so its group never shows two windows; the page opens there.
+      if (window_->hidden_by_switch() || window_->switch_pending()) {
+        mini_windows::OpenInternalPageForProfile(
+            window_->profile(), window_->space_id(), url,
+            base::BindOnce(&AnswerPageOpened, std::move(callback)));
+        return;
+      }
+      if (!window_->OpenBrowserSettings(url)) {
+        std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotImplemented,
+                                            "the page could not be opened"));
+        return;
+      }
+      break;
+    case BrowserPageRoute::Kind::kProfileWindow:
+      // The answer waits for the window, so a profile that can't load or a
+      // window that can't open says so in the pane.
+      spaces->LoadProfile(
+          *input->profile_id,
+          base::BindOnce(
+              [](std::string space_id, GURL url, OpenBrowserCallback callback,
+                 Profile* profile) {
+                if (!profile) {
+                  std::move(callback).Run(ErrorResult(
+                      mojom::ErrorCode::kNotFound, "no such profile"));
+                  return;
+                }
+                mini_windows::OpenInternalPageForProfile(
+                    profile, space_id, url,
+                    base::BindOnce(&AnswerPageOpened, std::move(callback)));
+              },
+              route.space_id, url, std::move(callback)));
+      return;
+    case BrowserPageRoute::Kind::kNoSpace:
+      std::move(callback).Run(RejectedResult("no-space"));
+      return;
+    case BrowserPageRoute::Kind::kUnknownProfile:
+      std::move(callback).Run(
+          ErrorResult(mojom::ErrorCode::kNotFound, "no such profile"));
+      return;
+  }
+  std::move(callback).Run(NullResult());
+}
+
+void CluSettingsHandler::ResetTranslatePrompts(
+    ResetTranslatePromptsCallback callback) {
+  CluSpacesService* spaces = CluSpacesService::Get();
+  if (!window_ || !spaces) {
+    std::move(callback).Run(WindowGone());
+    return;
+  }
+  // The prompts are kept per profile and the button is app-wide: every Rio profile, loaded for it when it is not.
+  const std::vector<ProfileEntry> profiles = spaces->list().profiles();
+  for (const ProfileEntry& profile : profiles) {
+    spaces->LoadProfile(profile.id, base::BindOnce([](Profile* loaded) {
+                          if (loaded) {
+                            clu::ResetTranslatePrompts(loaded->GetPrefs());
+                          }
+                        }));
+  }
+  std::move(callback).Run(NullResult());
+}
+
+void CluSettingsHandler::ExportData(ExportDataCallback callback) {
+  CluSpacesService* spaces = CluSpacesService::Get();
+  if (!window_ || !spaces) {
+    std::move(callback).Run(WindowGone());
+    return;
+  }
+  const std::vector<ProfileEntry> profiles = spaces->list().profiles();
+  const std::vector<SpaceEntry> space_list = spaces->list().spaces();
+  // Only profiles with a space show rows; favorites name their profile when more than one does.
+  std::vector<ProfileEntry> used;
+  for (const ProfileEntry& profile : profiles) {
+    if (std::ranges::any_of(space_list, [&](const SpaceEntry& space) {
+          return space.profile_id == profile.id;
+        })) {
+      used.push_back(profile);
+    }
+  }
+  auto parts = base::MakeRefCounted<base::RefCountedData<DataExportParts>>();
+  base::RepeatingClosure barrier = base::BarrierClosure(
+      used.size(), base::BindOnce(&FinishDataExport, parts, space_list, window_,
+                                  std::move(callback)));
+  for (const ProfileEntry& profile : used) {
+    std::vector<std::pair<std::string, std::string>> its_spaces;
+    for (const SpaceEntry& space : space_list) {
+      if (space.profile_id == profile.id) {
+        its_spaces.emplace_back(space.id, space.name);
+      }
+    }
+    std::string heading =
+        used.size() > 1 ? base::StrCat({"Favorites (", profile.name, ")"})
+                        : std::string("Favorites");
+    spaces->LoadProfile(
+        profile.id,
+        base::BindOnce(&CollectDataExport, parts, std::move(heading),
+                       std::move(its_spaces), barrier, profile.id));
+  }
+}
+
+void CluSettingsHandler::OpenProfilesHelp(OpenProfilesHelpCallback callback) {
   if (!window_) {
     std::move(callback).Run(WindowGone());
     return;
   }
-  std::string_view path;
-  if (input->page) {
-    switch (*input->page) {
-      case mojom::SettingsOpenBrowserInputPage::kRoot:
-        break;
-      case mojom::SettingsOpenBrowserInputPage::kPrivacy:
-        path = "privacy";
-        break;
-      case mojom::SettingsOpenBrowserInputPage::kPasswords:
-        path = "passwords";
-        break;
-      case mojom::SettingsOpenBrowserInputPage::kPayments:
-        path = "payments";
-        break;
-      case mojom::SettingsOpenBrowserInputPage::kNotifications:
-        path = "content/notifications";
-        break;
-      case mojom::SettingsOpenBrowserInputPage::kSiteSettings:
-        path = "content";
-        break;
-      case mojom::SettingsOpenBrowserInputPage::kSearch:
-        path = "search";
-        break;
-      case mojom::SettingsOpenBrowserInputPage::kDownloads:
-        path = "downloads";
-        break;
-      case mojom::SettingsOpenBrowserInputPage::kAbout:
-        path = "help";
-        break;
-    }
-  }
-  if (!window_->OpenBrowserSettings(path)) {
-    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotImplemented,
-                                        "a private window has no settings row"));
+  std::move(callback).Run(window_->OpenProfilesHelp()
+                              ? NullResult()
+                              : RejectedResult("blocked-url"));
+}
+
+void CluSettingsHandler::ReadProfile(mojom::SettingsReadProfileInputPtr input,
+                                     ReadProfileCallback callback) {
+  if (!window_) {
+    std::move(callback).Run(WindowGone());
     return;
   }
-  std::move(callback).Run(NullResult());
+  // The profile's engines, then its rows: both are read after a profile not in use loads.
+  WithProfileEngines(
+      input->profile_id,
+      base::BindOnce(
+          [](ReadProfileCallback callback, Profile* profile) {
+            CluModelService* model =
+                profile ? CluModelService::Get(profile) : nullptr;
+            if (!model) {
+              std::move(callback).Run(
+                  ErrorResult(mojom::ErrorCode::kNotFound, "no such profile"));
+              return;
+            }
+            model->WhenLoaded(base::BindOnce(
+                &AnswerProfileSettings, std::move(callback),
+                model->GetWeakPtr(), profile->GetWeakPtr()));
+          },
+          std::move(callback)));
+}
+
+void CluSettingsHandler::ReadProfileTabs(
+    mojom::SettingsReadProfileTabsInputPtr input,
+    ReadProfileTabsCallback callback) {
+  if (!window_) {
+    std::move(callback).Run(WindowGone());
+    return;
+  }
+  CluSpacesService* spaces = CluSpacesService::Get();
+  if (!spaces || !spaces->list().FindProfile(input->profile_id)) {
+    std::move(callback).Run(
+        ErrorResult(mojom::ErrorCode::kNotFound, "no such profile"));
+    return;
+  }
+  std::vector<std::string> space_ids;
+  for (const SpaceEntry& space : spaces->list().spaces()) {
+    if (space.profile_id == input->profile_id) {
+      space_ids.push_back(space.id);
+    }
+  }
+  spaces->LoadProfile(
+      input->profile_id,
+      base::BindOnce(
+          [](std::vector<std::string> space_ids,
+             ReadProfileTabsCallback callback, Profile* profile) {
+            CluModelService* model =
+                profile ? CluModelService::Get(profile) : nullptr;
+            if (!model) {
+              std::move(callback).Run(
+                  ErrorResult(mojom::ErrorCode::kNotFound, "no such profile"));
+              return;
+            }
+            model->WhenLoaded(base::BindOnce(
+                [](base::WeakPtr<CluModelService> model,
+                   std::vector<std::string> space_ids,
+                   ReadProfileTabsCallback callback) {
+                  base::ListValue tabs;
+                  if (model) {
+                    for (const ProfileTabRow& row :
+                         ProfileTabRows(model->tree(), space_ids)) {
+                      base::DictValue tab;
+                      tab.Set("id", row.id);
+                      tab.Set("title", row.title);
+                      tab.Set("url", row.url);
+                      if (!row.space_id.empty()) {
+                        tab.Set("spaceId", row.space_id);
+                      }
+                      tabs.Append(std::move(tab));
+                    }
+                  }
+                  std::move(callback).Run(ValueResult(base::Value(
+                      base::DictValue().Set("tabs", std::move(tabs)))));
+                },
+                model->GetWeakPtr(), std::move(space_ids),
+                std::move(callback)));
+          },
+          std::move(space_ids), std::move(callback)));
+}
+
+void CluSettingsHandler::AddEngine(mojom::SettingsAddEngineInputPtr input,
+                                   AddEngineCallback callback) {
+  if (!window_) {
+    std::move(callback).Run(WindowGone());
+    return;
+  }
+  WithProfileEngines(
+      input->profile_id,
+      base::BindOnce(
+          [](std::string name, std::string url,
+             AddEngineCallback callback, Profile* profile) {
+            if (!profile) {
+              std::move(callback).Run(
+                  ErrorResult(mojom::ErrorCode::kNotFound, "no such profile"));
+              return;
+            }
+            const base::expected<std::string, std::string> added =
+                AddSearchEngine(profile, name, url);
+            std::move(callback).Run(
+                added.has_value()
+                    ? ValueResult(base::Value(
+                          base::DictValue().Set("id", added.value())))
+                    : RejectedResult(added.error()));
+          },
+          input->name, input->url, std::move(callback)));
+}
+
+void CluSettingsHandler::RemoveEngine(mojom::SettingsRemoveEngineInputPtr input,
+                                      RemoveEngineCallback callback) {
+  if (!window_) {
+    std::move(callback).Run(WindowGone());
+    return;
+  }
+  WithProfileEngines(
+      input->profile_id,
+      base::BindOnce(
+          [](std::string engine_id, RemoveEngineCallback callback,
+             Profile* profile) {
+            if (!profile) {
+              std::move(callback).Run(
+                  ErrorResult(mojom::ErrorCode::kNotFound, "no such profile"));
+              return;
+            }
+            const std::optional<std::string> refused =
+                RemoveSearchEngine(profile, engine_id);
+            std::move(callback).Run(refused ? RejectedResult(*refused)
+                                            : NullResult());
+          },
+          input->engine_id, std::move(callback)));
 }
 
 void CluSettingsHandler::Set(mojom::SettingsSetInputPtr input,
@@ -1256,14 +1748,28 @@ void CluSettingsHandler::Set(mojom::SettingsSetInputPtr input,
       return;
     }
     if (key == kSearchEngineIdKey) {
-      std::move(callback).Run(
-          SetDefaultSearchEngine(profile, value.GetString())
-              ? NullResult()
-              : ErrorResult(mojom::ErrorCode::kNotFound,
-                            "this profile offers no such engine"));
+      // A profile loaded for this call has no engines yet.
+      WhenSearchEnginesLoaded(
+          profile,
+          base::BindOnce(
+              [](base::WeakPtr<Profile> profile, std::string engine_id,
+                 SetCallback callback) {
+                std::move(callback).Run(
+                    SetDefaultSearchEngine(profile.get(), engine_id)
+                        ? NullResult()
+                        : ErrorResult(mojom::ErrorCode::kNotFound,
+                                      "this profile offers no such engine"));
+              },
+              profile->GetWeakPtr(), value.GetString(), std::move(callback)));
       return;
     }
-    // tabs.archiveAfterHours, once the profile's rows are read.
+    // A profile key added to the registry needs its own branch here; it never lands in another key's value.
+    if (key != kArchiveAfterHoursKey) {
+      std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotImplemented,
+                                          "no store for this setting"));
+      return;
+    }
+    // Once the profile's rows are read.
     model->WhenLoaded(base::BindOnce(
         [](base::WeakPtr<CluModelService> model, double hours,
            SetCallback callback) {
@@ -1271,7 +1777,7 @@ void CluSettingsHandler::Set(mojom::SettingsSetInputPtr input,
                                       ? NullResult()
                                       : ErrorResult(mojom::ErrorCode::kBadPayload,
                                                     "tabs.archiveAfterHours takes "
-                                                    "12, 24, 168 or 720"));
+                                                    "12, 24, 168, 720 or -1"));
         },
         model->GetWeakPtr(), value.GetDouble(), std::move(callback)));
   };
@@ -1296,7 +1802,13 @@ void CluNavHandler::Back(mojom::NavBackInputPtr input, BackCallback callback) {
     std::move(callback).Run(TabNotFound());
     return;
   }
-  window_->GoBack(tab);
+  if (input->new_tab) {
+    window_->GoInNewTab(tab, /*back=*/true,
+                        *input->new_tab ==
+                            mojom::NavBackInputNewTab::kForeground);
+  } else {
+    window_->GoBack(tab);
+  }
   std::move(callback).Run(NullResult());
 }
 
@@ -1311,7 +1823,13 @@ void CluNavHandler::Forward(mojom::NavForwardInputPtr input,
     std::move(callback).Run(TabNotFound());
     return;
   }
-  window_->GoForward(tab);
+  if (input->new_tab) {
+    window_->GoInNewTab(tab, /*back=*/false,
+                        *input->new_tab ==
+                            mojom::NavForwardInputNewTab::kForeground);
+  } else {
+    window_->GoForward(tab);
+  }
   std::move(callback).Run(NullResult());
 }
 
@@ -1405,7 +1923,7 @@ void CluShellHandler::ResetSidebarWidth(ResetSidebarWidthCallback callback) {
     return;
   }
   window_->shell().ResetSidebarWidth();
-  // Double-click resets to 214, which the next window starts with too (F5).
+  // Double-click resets to 214, which the next window starts with too.
   if (CluAppSettings* settings = CluAppSettings::Get(); settings && !window_->is_private()) {
     settings->SetGlobal(kLastSidebarWidthKey,
                         base::Value(window_->shell().chrome_state().sidebar_width));
@@ -1427,7 +1945,7 @@ void CluShellHandler::SetSidebarWidth(
       after == kSidebarLockWidth && before != after && !input->commit.value_or(false)) {
     PerformAlignmentHaptic();
   }
-  // `commit` marks the end of a drag: the clamped width persists as shell.lastSidebarWidth (F5, F13).
+  // `commit` marks the end of a drag: the clamped width persists as shell.lastSidebarWidth.
   if (CluAppSettings* settings = CluAppSettings::Get();
       settings && input->commit.value_or(false) && !window_->is_private()) {
     settings->SetGlobal(kLastSidebarWidthKey,
@@ -1454,27 +1972,21 @@ void CluShellHandler::OpenNavHistory(mojom::ShellOpenNavHistoryInputPtr input,
   std::move(callback).Run(NullResult());
 }
 
-void CluShellHandler::OpenToolbarMenu(
-    mojom::ShellOpenToolbarMenuInputPtr input,
-    OpenToolbarMenuCallback callback) {
-  if (!window_) {
-    std::move(callback).Run(WindowGone());
-    return;
-  }
-  // The guard has checked the point is finite; the menu opens where it lands, in the frame's coordinates.
-  window_->OpenToolbarMenu(gfx::ToFlooredPoint(
-      gfx::PointF(input->anchor->x, input->anchor->y)));
-  std::move(callback).Run(NullResult());
-}
-
 void CluShellHandler::SetSidebarPeek(mojom::ShellSetSidebarPeekInputPtr input,
                                      SetSidebarPeekCallback callback) {
   if (!window_) {
     std::move(callback).Run(WindowGone());
     return;
   }
-  window_->sidebar_peek().SetOpen(input->open);
-  std::move(callback).Run(NullResult());
+  if (input->open) {
+    window_->sidebar_peek().SetOpen(true);
+    std::move(callback).Run(NullResult());
+    return;
+  }
+  const bool kept = window_->sidebar_peek().CloseFromOverlay(
+      input->instance_id, input->escape.value_or(false));
+  std::move(callback).Run(
+      ValueResult(base::Value(base::DictValue().Set("kept", kept))));
 }
 
 void CluShellHandler::Tooltip(mojom::ShellTooltipInputPtr input,
@@ -1488,9 +2000,24 @@ void CluShellHandler::Tooltip(mojom::ShellTooltipInputPtr input,
     rect = RectOf(*input->rect);
   }
   window_->Tooltip(input->label.value_or(std::string()),
+                   input->chip.value_or(std::string()),
+                   input->detail.value_or(std::string()),
                    input->keys.value_or(std::vector<std::string>()), rect,
                    input->above.value_or(false),
                    input->closing.value_or(false));
+  std::move(callback).Run(NullResult());
+}
+
+void CluShellHandler::SetChrome(mojom::ShellSetChromeInputPtr input,
+                                SetChromeCallback callback) {
+  if (!window_) {
+    std::move(callback).Run(WindowGone());
+    return;
+  }
+  window_->shell().SetSplitChrome(
+      input->mode == mojom::ShellSetChromeInputMode::kDark
+          ? ui::ColorProviderKey::ColorMode::kDark
+          : ui::ColorProviderKey::ColorMode::kLight);
   std::move(callback).Run(NullResult());
 }
 
@@ -1526,7 +2053,7 @@ void CluSpacesHandler::Create(mojom::SpacesCreateInputPtr input,
     return;
   }
   // A private window writes nothing to disk, so it never creates a saved space.
-  if (window_->is_private()) {
+  if (window_->has_own_tabs()) {
     std::move(callback).Run(NoSpaces());
     return;
   }
@@ -1548,16 +2075,61 @@ void CluSpacesHandler::Update(mojom::SpacesUpdateInputPtr input,
     std::move(callback).Run(WindowGone());
     return;
   }
-  if (window_->is_private()) {
+  if (window_->has_own_tabs()) {
     std::move(callback).Run(NoSpaces());
     return;
   }
+  const SpaceEntry* before = spaces->list().FindSpace(input->space_id);
+  const std::string old_color = before ? before->color : std::string();
   base::expected<void, SpacesError> updated =
       spaces->UpdateSpace(input->space_id, input->name, IconOf(input->icon),
                           ColorName(input->color));
+  // A theme row that kept the old color's default colors follows the new color, so the space keeps the untouched
+  // tint everywhere instead of the wheel's gray.
+  if (const SpaceEntry* after = spaces->list().FindSpace(input->space_id);
+      updated.has_value() && after && !old_color.empty() &&
+      after->color != old_color) {
+    if (CluAppSettings* settings = CluAppSettings::Get()) {
+      settings->RecolorSpaceTheme(input->space_id, old_color, after->color);
+    }
+  }
   std::move(callback).Run(updated.has_value()
                               ? NullResult()
                               : SpacesErrorResult(updated.error()));
+}
+
+void CluSpacesHandler::SetPrivacy(mojom::SpacesSetPrivacyInputPtr input,
+                                  SetPrivacyCallback callback) {
+  CluSpacesService* spaces = CluSpacesService::Get();
+  if (!window_ || !spaces) {
+    std::move(callback).Run(WindowGone());
+    return;
+  }
+  if (window_->has_own_tabs()) {
+    std::move(callback).Run(NoSpaces());
+    return;
+  }
+  // Privacy per space is a beta switch, off by default: with it off nothing is stored.
+  if (!CluAppSettings::Get()->GetBool(kSpacePrivacySwitch)) {
+    std::move(callback).Run(RejectedResult("space-privacy-off"));
+    return;
+  }
+  SpacePrivacyPatch patch;
+  patch.block_third_party_cookies = input->block_third_party_cookies;
+  patch.keep_no_history = input->keep_no_history;
+  patch.archive_after_hours = input->archive_after_hours;
+  patch.allow_agents = input->allow_agents;
+  base::expected<void, SpacesError> set =
+      spaces->SetSpacePrivacy(input->space_id, patch);
+  if (set.has_value() && patch.allow_agents == false) {
+    CluAgentSessions::Get().CloseSpace(input->space_id);
+  }
+  if (set.has_value() && patch.keep_no_history.has_value()) {
+    // Tabs already open in the space stop (or resume) recording history from now on.
+    CluSpaceHistoryGuard::ApplyToOpenPages();
+  }
+  std::move(callback).Run(set.has_value() ? NullResult()
+                                          : SpacesErrorResult(set.error()));
 }
 
 void CluSpacesHandler::Reorder(mojom::SpacesReorderInputPtr input,
@@ -1567,11 +2139,11 @@ void CluSpacesHandler::Reorder(mojom::SpacesReorderInputPtr input,
     std::move(callback).Run(WindowGone());
     return;
   }
-  if (window_->is_private()) {
+  if (window_->has_own_tabs()) {
     std::move(callback).Run(NoSpaces());
     return;
   }
-  // toIndex is clamped to 0..n-1 (PLAN 3.11).
+  // toIndex is clamped to 0..n-1.
   base::expected<void, SpacesError> reordered =
       spaces->ReorderSpace(input->space_id, input->to_index);
   std::move(callback).Run(reordered.has_value()
@@ -1585,12 +2157,12 @@ void CluSpacesHandler::Delete(mojom::SpacesDeleteInputPtr input,
     std::move(callback).Run(WindowGone());
     return;
   }
-  if (window_->is_private()) {
+  if (window_->has_own_tabs()) {
     std::move(callback).Run(NoSpaces());
     return;
   }
-  space_actions::DeleteSpace(
-      input->space_id,
+  space_actions::DeleteSpaceWithUndo(
+      window_.get(), input->space_id,
       base::BindOnce(
           [](DeleteCallback callback,
              base::expected<void, SpacesError> result) {
@@ -1608,7 +2180,7 @@ void CluSpacesHandler::Switch(mojom::SpacesSwitchInputPtr input,
     return;
   }
   // A private window has one space: switching is a no-op there.
-  if (window_->is_private()) {
+  if (window_->has_own_tabs()) {
     std::move(callback).Run(NullResult());
     return;
   }
@@ -1638,7 +2210,7 @@ void CluSpacesHandler::SetProfile(mojom::SpacesSetProfileInputPtr input,
     std::move(callback).Run(WindowGone());
     return;
   }
-  if (window_->is_private()) {
+  if (window_->has_own_tabs()) {
     std::move(callback).Run(NoSpaces());
     return;
   }
@@ -1671,7 +2243,7 @@ void CluSpacesHandler::OpenOverflow(mojom::SpacesOpenOverflowInputPtr input,
     std::move(callback).Run(WindowGone());
     return;
   }
-  if (window_->is_private()) {
+  if (window_->has_own_tabs()) {
     std::move(callback).Run(NoSpaces());
     return;
   }
@@ -1687,7 +2259,7 @@ void CluSpacesHandler::OpenEditor(mojom::SpacesOpenEditorInputPtr input,
     std::move(callback).Run(WindowGone());
     return;
   }
-  if (window_->is_private()) {
+  if (window_->has_own_tabs()) {
     std::move(callback).Run(NoSpaces());
     return;
   }
@@ -1710,7 +2282,7 @@ void CluSpacesHandler::OpenIconMenu(mojom::SpacesOpenIconMenuInputPtr input,
     std::move(callback).Run(WindowGone());
     return;
   }
-  if (window_->is_private()) {
+  if (window_->has_own_tabs()) {
     std::move(callback).Run(NoSpaces());
     return;
   }
@@ -1735,6 +2307,9 @@ void CluSpacesHandler::Swipe(mojom::SpacesSwipeInputPtr input,
   switch (input->phase) {
     case mojom::SpacesSwipeInputPhase::kBegin:
       phase = CluWindowState::SwipePhase::kBegin;
+      if (input->dx != 0) {
+        PerformSpaceHaptic();
+      }
       break;
     case mojom::SpacesSwipeInputPhase::kUpdate:
       phase = CluWindowState::SwipePhase::kUpdate;
@@ -1745,8 +2320,14 @@ void CluSpacesHandler::Swipe(mojom::SpacesSwipeInputPtr input,
     case mojom::SpacesSwipeInputPhase::kCancel:
       phase = CluWindowState::SwipePhase::kCancel;
       break;
+    case mojom::SpacesSwipeInputPhase::kSettled:
+      phase = CluWindowState::SwipePhase::kSettled;
+      break;
+    case mojom::SpacesSwipeInputPhase::kFade:
+      phase = CluWindowState::SwipePhase::kFade;
+      break;
   }
-  window_->Swipe(phase, input->dx, input->momentum);
+  window_->Swipe(phase, input->dx, input->momentum, input->space_id);
   std::move(callback).Run(NullResult());
 }
 
@@ -1763,7 +2344,7 @@ void CluProfilesHandler::Create(mojom::ProfilesCreateInputPtr input,
     std::move(callback).Run(WindowGone());
     return;
   }
-  if (window_->is_private()) {
+  if (window_->has_own_tabs()) {
     std::move(callback).Run(NoSpaces());
     return;
   }
@@ -1789,7 +2370,7 @@ void CluProfilesHandler::Rename(mojom::ProfilesRenameInputPtr input,
     std::move(callback).Run(WindowGone());
     return;
   }
-  if (window_->is_private()) {
+  if (window_->has_own_tabs()) {
     std::move(callback).Run(NoSpaces());
     return;
   }
@@ -1807,7 +2388,7 @@ void CluProfilesHandler::Delete(mojom::ProfilesDeleteInputPtr input,
     std::move(callback).Run(WindowGone());
     return;
   }
-  if (window_->is_private()) {
+  if (window_->has_own_tabs()) {
     std::move(callback).Run(NoSpaces());
     return;
   }

@@ -1,5 +1,5 @@
 diff --git a/chrome/browser/app_controller_mac.mm b/chrome/browser/app_controller_mac.mm
-index f251259..863a970 100644
+index f251259..d23fa9b 100644
 --- a/chrome/browser/app_controller_mac.mm
 +++ b/chrome/browser/app_controller_mac.mm
 @@ -101,6 +101,7 @@
@@ -10,25 +10,93 @@ index f251259..863a970 100644
  #include "chrome/browser/ui/startup/startup_tab.h"
  #include "chrome/browser/ui/startup/startup_types.h"
  #include "chrome/browser/ui/startup/url_util.h"
-@@ -122,6 +123,8 @@
+@@ -122,6 +123,9 @@
  #include "chrome/common/webui_url_constants.h"
  #include "chrome/grit/branded_strings.h"
  #include "chrome/grit/generated_resources.h"
 +#include "clu/browser/settings/clu_settings_hooks.h"
++#include "clu/browser/system/clu_system_hooks.h"
 +#include "clu/browser/ui/cocoa/clu_main_menu.h"
  #include "components/enterprise/browser/controller/chrome_browser_cloud_management_controller.h"
  #include "components/handoff/handoff_manager.h"
  #include "components/handoff/handoff_utility.h"
-@@ -814,6 +817,8 @@ - (instancetype)init {
+@@ -788,6 +792,12 @@ @implementation AppController {
+   // initialized on the first keyboard-initiated quit attempt and cleared when
+   // the panel is dismissed or the quit is canceled.
+   ConfirmQuitPanelController* __strong _confirmQuitPanelController;
++
++  // Clu: the panel confirmed the quit in progress, so -tryToTerminateApplication
++  // does not ask again.
++  BOOL _cluQuitConfirmed;
++  // Clu: a cancelled quit fades the windows back in.
++  base::CallbackListSubscription _cluClosingAllBrowsersSubscription;
+ }
+ 
+ @synthesize startupComplete = _startupComplete;
+@@ -814,6 +824,8 @@ - (instancetype)init {
        // delegate as that can be slow. Instead, we update the relevant
        // NSMenuItems.
        [AppController.sharedController updateMenuItemKeyEquivalents];
-+      // Clu: -[NSMenu update] validates no submenu items (docs/chromium/m5.md).
++      // Clu: -[NSMenu update] validates no submenu items.
 +      clu::UpdateMenuItems(NSApp.mainMenu);
      }];
  
      // Create a keep-alive to keep the application running so it doesn't go away
-@@ -1022,7 +1027,11 @@ - (ConfirmQuitResult)confirmQuitIfNeeded {
+@@ -823,6 +835,17 @@ - (instancetype)init {
+     // finishes launching.
+     _keepAlive = std::make_unique<ScopedKeepAlive>(
+         KeepAliveOrigin::APP_CONTROLLER, KeepAliveRestartOption::DISABLED);
++
++    // Clu: when closing every window is cancelled (a page's "Stay", a window
++    // that cannot close), the windows the panel faded come back.
++    _cluClosingAllBrowsersSubscription =
++        chrome::AddClosingAllBrowsersCallback(base::BindRepeating(
++            [](AppController* controller, bool closing) {
++              if (!closing) {
++                [controller cancelConfirmQuitPanel];
++              }
++            },
++            self));
+   }
+   return self;
+ }
+@@ -935,7 +958,9 @@ - (void)applicationWillFinishLaunching:(NSNotification*)notification {
+ }
+ 
+ - (void)tryToTerminateApplication {
+-  if ([self confirmQuitIfNeeded] == ConfirmQuitResultAborted) {
++  const ConfirmQuitResult cluConfirm = [self confirmQuitIfNeeded];
++  _cluQuitConfirmed = NO;
++  if (cluConfirm == ConfirmQuitResultAborted) {
+     return;
+   }
+ 
+@@ -989,6 +1014,8 @@ - (void)tryToTerminateApplication {
+ - (void)cancelConfirmQuitPanel {
+   [_confirmQuitPanelController cancel];
+   _confirmQuitPanelController = nil;
++  // Clu: the next quit asks again.
++  _cluQuitConfirmed = NO;
+ }
+ 
+ - (void)stopTryingToTerminateApplication {
+@@ -1007,6 +1034,15 @@ - (void)allowApplicationToTerminate {
+ }
+ 
+ - (ConfirmQuitResult)confirmQuitIfNeeded {
++  // Clu: Cmd+Q in a window asks in BrowserProcessPlatformPart::AttemptExit(),
++  // and its Terminate() asks again here. With the key up but its key up not yet
++  // taken, the Cmd+Q key down is still the current event, so a second panel
++  // opens, the released key cancels it and the faded windows stay with Rio
++  // running. A quit the panel confirmed is not asked again.
++  if (_cluQuitConfirmed) {
++    return ConfirmQuitResultConfirmed;
++  }
++
+   // If there are no windows, quit immediately.
+   if (!GetLastActiveBrowserWindowInterfaceWithAnyProfile() &&
+       !AppWindowRegistryUtil::IsAppWindowVisibleInAnyProfile(0)) {
+@@ -1022,7 +1058,11 @@ - (ConfirmQuitResult)confirmQuitIfNeeded {
  
    NSEvent* event = [NSApp currentEvent];
    // Run only for keyboard-initiated quits.
@@ -41,75 +109,120 @@ index f251259..863a970 100644
      return ConfirmQuitResultNotPrompted;
    }
  
-@@ -1187,7 +1196,10 @@ - (void)onVerticalTabStripModeChanged:
+@@ -1043,6 +1083,7 @@ - (ConfirmQuitResult)confirmQuitIfNeeded {
+                   }
+                 }];
+ 
++  _cluQuitConfirmed = quitConfirmed;
+   return quitConfirmed ? ConfirmQuitResultConfirmed : ConfirmQuitResultAborted;
+ }
+ 
+@@ -1187,7 +1228,10 @@ - (void)onVerticalTabStripModeChanged:
  
      // There are 2 copies of "New Tab to Right" and "Close Tabs to Right"
      // for horizontal and vertical tab modes.
 -    CHECK_EQ(matchingItems.count, 2u);
-+    // Clu: its Tabs menu has neither (docs/chromium/m5.md).
++    // Clu: its Tabs menu has neither.
 +    if (matchingItems.count != 2u) {
 +      return;
 +    }
  
      NSMenuItem* horizontalItem = matchingItems[0];
      NSMenuItem* verticalItem = matchingItems[1];
-@@ -1265,6 +1277,15 @@ - (void)openStartupTabsReplacingNTP:(StartupTabs)tabs {
+@@ -1265,6 +1309,18 @@ - (void)openStartupTabsReplacingNTP:(StartupTabs)tabs {
      return;
    }
  
-+  // Clu: links from other apps open in Mini windows (docs/chromium/m6.md).
++  // Clu: links from other apps open in Mini windows.
 +  std::vector<GURL> cluUrls;
 +  for (const auto& tab : tabs) {
 +    cluUrls.push_back(tab.url);
 +  }
-+  if (clu::OpenUrlsFromOtherApp(cluUrls)) {
++  // Clu: links dropped on the Dock icon open in the current space
++  // (beta.shareToRio).
++  if (clu::OpenUrlsDroppedOnDock(cluUrls) ||
++      clu::OpenUrlsFromOtherApp(cluUrls)) {
 +    return;
 +  }
 +
    OpenStartupTabsInBrowser(std::move(tabs));
  }
  
-@@ -1750,7 +1771,10 @@ - (void)executeCommand:(id)sender withProfile:(Profile*)profile {
+@@ -1301,6 +1357,10 @@ - (void)applicationDidFinishLaunching:(NSNotification*)notify {
+ 
+   [self setUpdateCheckInterval];
+ 
++  // Clu: Spotlight, the menu bar extra, Services and Shortcuts, each behind its
++  // beta switch.
++  clu::StartSystemIntegration();
++
+   // If enabled, keep Chrome alive when apps are open instead of quitting all
+   // apps.
+   _quitWithAppsController = new QuitWithAppsController();
+@@ -1750,7 +1810,10 @@ - (void)executeCommand:(id)sender withProfile:(Profile*)profile {
          chrome::ExecuteCommand(browser, IDC_NEW_TAB);
          break;
        }
 -      [[fallthrough]];  // To create new window.
-+      // Clu: the new window opens on the command bar, as Cmd+T in a window does (docs/chromium/m5.md).
++      // Clu: the new window opens on the command bar, as Cmd+T in a window does.
 +      chrome::ExecuteCommand(CreateBrowser(profile->GetOriginalProfile()),
 +                             IDC_NEW_TAB);
 +      break;
      case IDC_NEW_WINDOW:
        CreateBrowser(profile->GetOriginalProfile());
        break;
-@@ -1767,7 +1791,10 @@ - (void)executeCommand:(id)sender withProfile:(Profile*)profile {
+@@ -1767,7 +1830,10 @@ - (void)executeCommand:(id)sender withProfile:(Profile*)profile {
        CreateBrowser(profile->GetPrimaryOTRProfile(/*create_if_needed=*/true));
        break;
      case IDC_RESTORE_TAB:
 -      app_controller_mac::TabRestorer::RestoreMostRecent(profile);
 +      // Clu: the closed window's rows stay in Clu's model, and a new window
-+      // shows them; Chromium's restore would add each as a second row
-+      // (docs/chromium/m5.md).
++      // shows them; Chromium's restore would add each of them as a
++      // second row.
 +      CreateBrowser(profile->GetOriginalProfile());
        break;
      case IDC_OPEN_FILE:
        chrome::ExecuteCommand(CreateBrowser(profile), IDC_OPEN_FILE);
-@@ -1933,6 +1960,8 @@ - (BOOL)applicationShouldHandleReopen:(NSApplication*)theApplication
+@@ -1933,6 +1999,8 @@ - (BOOL)applicationShouldHandleReopen:(NSApplication*)theApplication
  - (void)initMenuState {
    _menuState = std::make_unique<CommandUpdaterImpl>(nullptr);
    _menuState->UpdateCommandEnabled(IDC_NEW_TAB, true);
-+  // Clu: Settings… is a commandDispatch: item (docs/chromium/m5.md).
++  // Clu: Settings… is a commandDispatch: item.
 +  _menuState->UpdateCommandEnabled(IDC_OPTIONS, true);
    _menuState->UpdateCommandEnabled(IDC_NEW_WINDOW, true);
    _menuState->UpdateCommandEnabled(IDC_NEW_INCOGNITO_WINDOW, true);
    _menuState->UpdateCommandEnabled(IDC_NEW_ISOLATED_WINDOW, true);
-@@ -2099,6 +2128,10 @@ - (IBAction)showPreferencesForProfile:(Profile*)profile {
+@@ -2099,6 +2167,10 @@ - (IBAction)showPreferencesForProfile:(Profile*)profile {
      // Failed to load profile, show Profile Picker instead.
      return;
    }
-+  // Clu: Settings… opens Rio's app settings window (docs/chromium/parity-settings.md).
++  // Clu: Settings… opens Rio's app settings window.
 +  if (clu::ShowAppSettingsForProfile(profile)) {
 +    return;
 +  }
    // Re-use an existing browser, or create a new one.
    if (BrowserWindowInterface* browser = ActivateBrowser(profile)) {
      chrome::ShowSettings(browser);
+@@ -2474,6 +2546,11 @@ - (BOOL)applicationSupportsSecureRestorableState:(NSApplication*)app {
+ 
+ - (BOOL)application:(NSApplication*)application
+     willContinueUserActivityWithType:(NSString*)userActivityType {
++  // Clu: a Spotlight result Rio indexed.
++  if (clu::WillContinueSpotlightActivity(
++          base::SysNSStringToUTF8(userActivityType))) {
++    return YES;
++  }
+   return [userActivityType isEqualToString:NSUserActivityTypeBrowsingWeb];
+ }
+ 
+@@ -2482,6 +2559,10 @@ - (BOOL)application:(NSApplication*)application
+       restorationHandler:
+           (void (^)(NSArray<id<NSUserActivityRestoring>>*))restorationHandler
+ {
++  // Clu: a Spotlight result opens in its space.
++  if (clu::ContinueSpotlightActivity(userActivity)) {
++    return YES;
++  }
+   if (![userActivity.activityType
+           isEqualToString:NSUserActivityTypeBrowsingWeb]) {
+     return NO;

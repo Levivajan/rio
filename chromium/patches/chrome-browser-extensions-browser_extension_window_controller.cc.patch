@@ -1,5 +1,5 @@
 diff --git a/chrome/browser/extensions/browser_extension_window_controller.cc b/chrome/browser/extensions/browser_extension_window_controller.cc
-index 497220fc726c4e37c1685d459b69369cba6ee21a..f5053560866d88a507514add160052e4de88723e 100644
+index 497220fc726c4e37c1685d459b69369cba6ee21a..08709014f144b8f354fa84b9ead0d258c9d4be61 100644
 --- a/chrome/browser/extensions/browser_extension_window_controller.cc
 +++ b/chrome/browser/extensions/browser_extension_window_controller.cc
 @@ -20,6 +20,7 @@

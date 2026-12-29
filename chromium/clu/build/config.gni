@@ -8,7 +8,7 @@ declare_args() {
 
 declare_args() {
   # The app's CFBundleVersion, so every build is a new version to LaunchServices and Sparkle. scripts/chromium/build.sh
-  # sets it to Chromium's BUILD.PATCH plus the repo's commit count (8127.18.<count>); empty keeps Chromium's BUILD.PATCH.
+  # sets it to Chromium's BUILD.PATCH plus the repo's commit count (8195.45.<count>); empty keeps Chromium's BUILD.PATCH.
   clu_bundle_version = ""
 }
 

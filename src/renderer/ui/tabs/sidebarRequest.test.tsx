@@ -6,7 +6,7 @@ import { stateMirror } from '../../common/store'
 import { useCluState } from '../../common/useCluState'
 import { setRenaming, useRenaming } from './renaming'
 import { applySidebarRequest, useFloatingRenamePending, useSidebarRequest, useSidebarRequestBaseline } from './sidebarRequest'
-import { useAnyRenaming } from './renaming'
+import { RENAME_SPACE_EVENT, useAnyRenaming } from './renaming'
 
 // The applied seq outlives a list, so each case takes its own window, as a reloaded frame starts afresh.
 let WIN = ''
@@ -213,6 +213,26 @@ describe('sidebarRequest', () => {
     push({ seq: 2, kind: 'reveal', nodeId: FOLDER })
     expect(scroll).not.toHaveBeenCalled()
     Reflect.deleteProperty(HTMLElement.prototype, 'scrollIntoView')
+  })
+
+  it('asks the space header to rename the space once per seq, starting no row rename (Spaces ▸ Rename Space)', () => {
+    const { push } = setup()
+    push(null)
+    renderHook(() => useSidebarRequest(WIN, true))
+    const any = renderHook(() => useAnyRenaming())
+    const asked: string[] = []
+    const onRename = (e: Event) => asked.push((e as CustomEvent<string>).detail)
+    window.addEventListener(RENAME_SPACE_EVENT, onRename)
+    try {
+      push({ seq: 1, kind: 'renameSpace', nodeId: SPACE })
+      push({ seq: 1, kind: 'renameSpace', nodeId: SPACE })
+      expect(asked).toEqual([SPACE])
+      expect(any.result.current).toBe(false)
+      push({ seq: 2, kind: 'renameSpace', nodeId: SPACE })
+      expect(asked).toEqual([SPACE, SPACE])
+    } finally {
+      window.removeEventListener(RENAME_SPACE_EVENT, onRename)
+    }
   })
 
   it('scrolls the active row into view (Tabs ▸ Reveal Tab in Sidebar)', () => {

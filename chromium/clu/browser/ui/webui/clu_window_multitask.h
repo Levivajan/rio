@@ -46,8 +46,8 @@ namespace clu {
 class CluPeek;
 class CluWindowState;
 
-// One window's M6 parts (docs/chromium/m6.md): split view over Chromium's
-// two-pane split tabs, the drop preview of a sidebar drag, the sidebar media
+// One window's multitask parts: split view over Chromium's two-pane split tabs, the drop preview of a sidebar drag,
+// the sidebar media
 // card and picture-in-picture state, the Peek, and the Mini window's own state
 // when the window is one. CluWindowState owns it and calls in from its strip,
 // snapshot and command paths.
@@ -76,9 +76,8 @@ class CluWindowMultitask {
       const std::vector<std::string>& tab_ids,
       SplitDir dir,
       std::string_view focused_tab_id);
-  // split.dropTab: `tab_id` lands on `edge` of the pane `target_tab_id` (05
-  // "Drag a tab to a page edge"): a new split with a single tab, a new order or
-  // direction inside the target's split, "split-full" for a third pane.
+  // split.dropTab: `tab_id` lands on `edge` of the pane `target_tab_id` (a tab dragged to a page edge): a new split
+  // with a single tab, a new order or direction inside the target's split, "split-full" for a third pane.
   base::expected<std::string, std::string> DropTab(
       const std::string& tab_id,
       const std::string& target_tab_id,
@@ -110,17 +109,32 @@ class CluWindowMultitask {
                  const std::optional<std::string>& target_tab_id,
                  std::optional<SplitEdge> edge);
   // Add Split View's bar (split-add) and Option+Enter: `url` opens as a Today
-  // row beside the page on screen.
-  base::expected<void, std::string> OpenUrlInSplit(const GURL& url);
+  // row beside the page on screen; with `edge` (the Developer Mode strip's
+  // split menu) on that edge of it.
+  base::expected<void, std::string> OpenUrlInSplit(
+      const GURL& url,
+      std::optional<SplitEdge> edge = std::nullopt);
   // A tab row joins the page on screen in a split (a tab result picked in
-  // split-add).
-  base::expected<void, std::string> OpenRowInSplit(const std::string& row_id);
+  // split-add), on `edge` of it when given.
+  base::expected<void, std::string> OpenRowInSplit(
+      const std::string& row_id,
+      std::optional<SplitEdge> edge = std::nullopt);
   // The window shows `row_id`: when the row is in a split, both pages come to
   // this window (loaded if they have none) and become a Chromium split in the
   // model's order, direction and share.
   void ShowSplitOf(const std::string& row_id);
   // The split the window shows, or null.
   const SplitRow* ShownSplit();
+  // Every page on screen in this window: the active page and each pane of the
+  // shown split, the shell's hosted panes of a split of 3 or 4 included. Rio's
+  // tab sleep never sleeps them (CluTabSleep::SetShownPages).
+  std::vector<content::WebContents*> ShownPages();
+  // Add Split View (split.add) and the Developer Mode strip's split menu, one
+  // check (CheckSplitAdd): false when refused. With `run`, the split-full toast
+  // or the split-add bar, its page on `edge` of the page on screen when given.
+  bool AddSplit(bool run, std::optional<SplitEdge> edge = std::nullopt);
+  // The strip's split of `row_id`'s page, ended without touching the model.
+  void RemoveStripSplitOf(const std::string& row_id);
   // A page the strip does not have yet (a Peek, a Mini window's page,
   // window.open from a Peek) becomes a Today row of this window and shows,
   // without a reload: right after `after_row` when that is a Today row, else at
@@ -138,8 +152,14 @@ class CluWindowMultitask {
   // media.previous and media.next: the tab's media session skips a track (a
   // no-op when the page offers none). False when the tab has no session.
   bool SkipMedia(const std::string& tab_id, bool next);
+  // media.dismiss: pauses the card's tab and lets go of its card; it comes back when the page plays again. False when
+  // the tab has no card.
+  bool DismissMedia(const std::string& tab_id);
   // media.focus: bring the tab back.
   bool FocusMedia(const std::string& tab_id);
+  // media.pictureInPicture: the shown page's video in the floating player, or back in the page. False when it has no
+  // video to float; `run` false only asks.
+  bool TogglePictureInPicture(bool run);
   // Media events of the window's pages (TabMediaObserver).
   void OnMediaChanged();
   CluMediaCards& media_cards() { return media_; }
@@ -148,8 +168,10 @@ class CluWindowMultitask {
 
   CluPeek& peek();
   bool has_peek();
+  // CluPeek::Reopen(); false in a window that never had a Peek.
+  bool ReopenPeek();
 
-  // ---- Mini window (docs/plan/05-multitask.md "Mini window") --------------------------------------------------------
+  // ---- Mini window --------------------------------------------------------
 
   bool is_mini() const;
   // mini.moveToSpace: the page moves into `space_id` (default: the active space
@@ -168,7 +190,7 @@ class CluWindowMultitask {
   // top-right corner to the page size once its page leaves about:blank.
   void SetMiniPrompt();
   // The Mini window closes: its page goes to the archive with reason mini
-  // (decision 54), unless it moved.
+  // unless it moved.
   void OnMiniPageClosing(content::WebContents* contents);
   // Tests: the idle clock, and one idle check now.
   void SetMiniTickClockForTesting(const base::TickClock* clock);
@@ -176,7 +198,7 @@ class CluWindowMultitask {
 
   // ---- CluWindowState's hooks ---------------------------------------------------------------------------------------
 
-  // A table command of M6, or a page command for an open Peek or a Mini window.
+  // A multitask table command, or a page command for an open Peek or a Mini window.
   // Nullopt: not one of them, the window goes on. `run` false only answers
   // whether it would run.
   std::optional<bool> Dispatch(std::string_view id, bool run);
@@ -203,8 +225,6 @@ class CluWindowMultitask {
   void UpdateExtraPanes(const SplitRow& split);
   void OnExtraPaneTabLeaving(tabs::TabInterface* tab);
   void ClearExtraPanes();
-  // The strip's split of `row_id`'s page, ended without touching the model.
-  void RemoveStripSplitOf(const std::string& row_id);
   // A split Chromium ended that Clu did not end: the model's split goes too
   // (posted, after the strip settled).
   void OnStripSplitRemoved(std::vector<std::string> row_ids);
@@ -216,6 +236,12 @@ class CluWindowMultitask {
   int SplitRoom(const SplitRow& split);
   void Watch(content::WebContents* contents);
   void Unwatch(content::WebContents* contents);
+  // A page of this window was discarded (in place, or replaced by `contents`):
+  // a page on screen loads again.
+  void OnPageDiscarded(content::WebContents* contents);
+  // A replacing discard of the page beside the active one in Chromium's split:
+  // its pane shows the new page.
+  void ShowReplacedSplitPage(content::WebContents* contents);
   std::vector<std::string> ShownRows();
   void InitMini();
   void UpdateMiniTarget();
@@ -245,6 +271,8 @@ class CluWindowMultitask {
 
     std::string target_space_id;
     bool confirming = false;
+    // A confirmed move into another profile's space waits for its window.
+    bool move_pending = false;
     bool moved = false;
     bool prompt = false;
     base::TimeTicks last_used;

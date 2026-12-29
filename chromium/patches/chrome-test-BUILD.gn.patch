@@ -1,20 +1,20 @@
 diff --git a/chrome/test/BUILD.gn b/chrome/test/BUILD.gn
-index b0ef6f56ecd6a27bbdb508455b79b783c389853e..1e1f5ed8eb2e2bcec6d691bd3707f9c0ed468e7c 100644
+index 307358f3adda69e6f853f41835618addaf9742c0..b73cbd4db3a11f6d495956d79aa487ab8a82450f 100644
 --- a/chrome/test/BUILD.gn
 +++ b/chrome/test/BUILD.gn
-@@ -1510,6 +1510,7 @@ if (!is_android) {
-       "//chrome/test/payments:test_support",
-       "//chrome/test/user_education:impl",
+@@ -1495,6 +1495,7 @@ if (!is_android) {
+       "//chrome/test/interaction:browser_tests",
+       "//chrome/test/media_router/access_code_cast:access_code_cast_integration_base",
        "//chrome/test/v8:browser_tests",
 +      "//clu:browser_tests",
-       "//components/cdm/common:buildflags",
-       "//components/compose:buildflags",
-       "//components/lens:buildflags",
-@@ -2762,6 +2763,7 @@ test("unit_tests") {
-     "//chrome/test/base:chrome_render_view_host_test_harness",
-     "//chrome/test/base:testing_browser_process",
-     "//chrome/test/base:testing_browser_process_impl",
+       "//components/offline_items_collection/core/test_support",
+       "//components/origin_trials/test",
+       "//components/record_replay/content/renderer:browser_tests",
+@@ -2672,6 +2673,7 @@ test("unit_tests") {
+     "//chrome/renderer:unit_tests",
+     "//chrome/services/file_util:unit_tests",
+     "//chrome/services/readaloud:unit_tests",
 +    "//clu:unit_tests",
      "//components/mirroring:mirroring_tests",
-     "//components/privacy_sandbox/privacy_sandbox_attestations",
-     "//components/privacy_sandbox/privacy_sandbox_attestations:metrics",
+     "//components/sharing_message:unit_tests",
+     "//components/tabs:unit_tests",

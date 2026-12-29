@@ -29,7 +29,10 @@ export type SpaceSymbol = (typeof SPACE_SYMBOLS)[number]
 export type SpaceIcon = { kind: 'emoji'; value: string } | { kind: 'letter' } | { kind: 'symbol'; value: SpaceSymbol }
 
 export interface ThemeColor { h: number; s: number }
-export interface SpaceTheme { colors: ThemeColor[]; intensity: number; grain: number }
+/** How many noise textures the editor's "Cycle noise texture" button steps through; a theme without `noise`
+ * draws texture 0. */
+export const NOISE_TEXTURES = 4
+export interface SpaceTheme { colors: ThemeColor[]; intensity: number; grain: number; noise?: number }
 
 export interface Layout {
   contentSize: { width: number; height: number }
@@ -57,7 +60,7 @@ export type MenuItem =
   | { kind: 'item'; id: string; label: string; enabled?: boolean; destructive?: boolean; checked?: boolean; submenu?: MenuItem[]; keys?: string }
   | { kind: 'separator' }
 
-/** Overlay surface ids. Core surfaces plus every lane's; lanes add ids in their own surfaces.ts registry. */
+/** Overlay surface ids. Core surfaces plus every module's; modules add ids in their own surfaces.ts registry. */
 export type SurfaceId = string
 
 export type Modality = 'modal' | 'light-dismiss' | 'passive'

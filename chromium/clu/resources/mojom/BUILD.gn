@@ -26,6 +26,9 @@ build_webui("build") {
     "$root_gen_dir/clu/common/mojom/split.mojom-webui.ts",
     "$root_gen_dir/clu/common/mojom/multitask.mojom-webui.ts",
     "$root_gen_dir/clu/common/mojom/quality.mojom-webui.ts",
+    "$root_gen_dir/clu/common/mojom/agent.mojom-webui.ts",
+    "$root_gen_dir/clu/common/mojom/groups.mojom-webui.ts",
+    "$root_gen_dir/clu/common/mojom/reading.mojom-webui.ts",
   ]
   mojo_base_path = "mojom"
   ts_deps = [ "//ui/webui/resources/mojo:build_ts" ]

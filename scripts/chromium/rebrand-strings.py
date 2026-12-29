@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
-"""Rewrites "Chromium" and the bare word "Chrome" to "Rio", the product name, in Chromium's product strings
-(docs/chromium/PLAN.md 2.2, M1).
+"""Rewrites "Chromium" and the bare word "Chrome" to "Rio", the product name, in Chromium's product strings.
 
 Covers every .grd whose messages name Chromium on Mac (GRDS, with their nested <part> files) and every .xtb
 translation they list. Only <message> bodies change, so license headers and descriptions stay. Kept as is:

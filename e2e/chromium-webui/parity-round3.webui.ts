@@ -1,7 +1,7 @@
-// Fixes in the frame and overlay WebUIs (docs/chromium/fixes.md): the space name
+// Fixes in the frame and overlay WebUIs: the space name
 // row's right-click menu and its Live Folders ▸, a drop above a pinned split row, the theme editor of a space
 // with no theme, the selected favorite's ring and the row speaker's place and delay. Shots go to $CLU_SHOTS_DIR/fix-round3.
-import { expect, harnessTest, state, tab, WINDOW, type Harness } from './fixture'
+import { atRest, expect, harnessTest, state, tab, WINDOW, type Harness } from './fixture'
 
 const test = harnessTest('fix-round3')
 const HOME = '00000000-0000-4000-8000-000300000001'
@@ -83,6 +83,8 @@ test('a space with no theme opens the editor with the handles of the theme its s
   await ui.frameDoc().evaluate((spaceId) => window.clu.theme.openPicker({ spaceId, anchor: { x: 12, y: 96, width: 236, height: 28 } }), HOME)
   const picker = ui.overlay.locator('.clu-theme-picker')
   await expect(picker).toBeVisible()
+  // The tap below lands at the canvas center + 80 and the shot shows the handles only once the editor is at full size.
+  await atRest(picker)
   await expect(picker).toHaveAttribute('data-colors', '2')
   await expect(picker.locator('.clu-tp-handle')).toHaveCount(2)
   await expect(picker.getByText('Tap to pick a color for this space')).toHaveCount(0)
@@ -101,20 +103,29 @@ test('a space with no theme opens the editor with the handles of the theme its s
   await ui.shot('theme-no-theme-tap')
 })
 
-// The selected favorite's ring is the space's accent, whatever color the site icon has.
-test('the selected favorite carries a ring in the space accent, not the icon color', async ({ ui }) => {
+// The selected favorite's ring takes its site icon's color (a gold ring on Meet), the space accent
+// while the browser has no icon color for it.
+test('the selected favorite carries a ring in its site icon color, the space accent without one', async ({ ui }) => {
   const fav = ui.frame.locator('.clu-favorite').first()
   const id = await fav.getAttribute('data-tab-id')
   if (!id) throw new Error('no favorite')
-  await host(ui, ['tabs', id, 'iconColor'], '#494949')
+  await host(ui, ['tabs', id, 'iconColor'], '#f9cb35')
   await host(ui, ['spaces', HOME, 'accent'], '#e8762b')
   await host(ui, ['windows', WINDOW, 'activeTabId'], id)
   await expect(fav).toHaveAttribute('data-active', 'true')
-  await expect
-    .poll(() => fav.locator('.clu-favorite-tile').evaluate((el) => getComputedStyle(el).boxShadow))
-    .toContain('rgb(232, 118, 43) 0px 0px 0px 2px inset')
-  expect(await fav.locator('.clu-favorite-tile').evaluate((el) => getComputedStyle(el).boxShadow)).not.toContain('rgb(73, 73, 73)')
-  await ui.shot('favorite-ring-accent')
+  const shadow = () => fav.locator('.clu-favorite-tile').evaluate((el) => getComputedStyle(el).boxShadow)
+  await expect.poll(shadow).toContain('rgb(249, 203, 53) 0px 0px 0px 2px inset')
+  await ui.shot('favorite-ring-icon')
+  await host(ui, ['tabs', id, 'iconColor'], null)
+  await expect.poll(shadow).toContain('rgb(232, 118, 43) 0px 0px 0px 2px inset')
+  // A monochrome icon (a white logo on clear, GitHub's black glyph, a two-tone icon's gray) keeps the accent, so the
+  // ring never disappears into the tile.
+  for (const mono of ['#ffffff', '#000000', '#808080']) {
+    await host(ui, ['tabs', id, 'iconColor'], '#f9cb35')
+    await expect.poll(shadow).toContain('rgb(249, 203, 53) 0px 0px 0px 2px inset')
+    await host(ui, ['tabs', id, 'iconColor'], mono)
+    await expect.poll(shadow).toContain('rgb(232, 118, 43) 0px 0px 0px 2px inset')
+  }
 })
 
 test('a playing row shows its speaker 0.8 s after the sound starts, its box 3 left of the slot', async ({ ui }) => {

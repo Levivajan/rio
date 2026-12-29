@@ -136,3 +136,55 @@ describe('computeDrop', () => {
     expect(computeDrop(gapped, W + 20, 137, todayTab('t0', 0))).toBeNull()
   })
 })
+
+// Today: x0, group g (x1, x2, x3), x4. The rows of g are drawn one level in; their drop rects keep the list's left edge.
+describe('tab groups', () => {
+  const g = { id: 'g', first: 1, count: 3 }
+  const rect = (i: number) => ({ x: 0, y: i * H, width: W, height: H })
+  const row = (id: string, index: number, at: number, grouped = false): FlatRow => ({ kind: 'tab', id, section: 'today', spaceId: S, level: 1, path: [p(id, null, index)], rect: rect(at), ...(grouped ? { group: g } : {}) })
+  const header = (expanded: boolean): FlatRow => ({ kind: 'group', id: 'g', section: 'today', spaceId: S, level: 1, path: [p('x1', null, 1)], rect: rect(1), expanded, group: g })
+  const open = [row('x0', 0, 0), header(true), row('x1', 1, 2, true), row('x2', 2, 3, true), row('x3', 3, 4, true), row('x4', 4, 5)]
+  const shut = [row('x0', 0, 0), header(false), row('x4', 4, 2)]
+  const drop = (rows: FlatRow[], at: number, frac: number, d: DraggedNode, indent = 0) => computeDrop(rows, 100, at * H + H * frac, d, indent)?.target ?? null
+  const x0 = { ...todayTab('x0', 0), groupId: null }
+  const x4 = { ...todayTab('x4', 4), groupId: null }
+  const t = (index: number, groupId?: string) => ({ section: 'today', spaceId: S, index, ...(groupId ? { groupId } : {}) })
+
+  it('joins the group between its rows and on its header, and stays out above it', () => {
+    expect(drop(open, 3, 0.2, x4)).toEqual(t(2, 'g'))
+    expect(drop(open, 1, 0.9, x4)).toEqual(t(1, 'g'))
+    expect(drop(open, 1, 0.5, x4)).toEqual(t(4, 'g'))
+    expect(drop(open, 1, 0.1, x4)).toEqual(t(1))
+  })
+
+  it('lets the indent decide under the last row', () => {
+    expect(drop(open, 4, 0.9, x0, 16)).toEqual(t(3, 'g'))
+    expect(drop(open, 4, 0.9, x0, 0)).toEqual(t(3))
+  })
+
+  it('leaves the group without changing place', () => {
+    const x3 = { ...todayTab('x3', 3), groupId: 'g' }
+    // Its own row takes nothing, so the row under it decides.
+    expect(drop(open, 5, 0.1, x3)).toEqual(t(3))
+    // Dropped where it is, in the same group, nothing changes.
+    const x2 = { ...todayTab('x2', 2), groupId: 'g' }
+    expect(drop(open, 4, 0.1, x2)).toBeNull()
+  })
+
+  it('goes into a closed group on its header and after it under it', () => {
+    expect(drop(shut, 1, 0.5, x0)).toEqual(t(3, 'g'))
+    expect(drop(shut, 1, 0.9, x0)).toEqual(t(3))
+  })
+
+  it('moves a whole group past other rows and never into itself, another group or Favorites', () => {
+    const whole: DraggedNode = { id: 'g', kind: 'group', section: 'today', spaceId: S, parentId: null, index: 1, groupId: null, count: 3 }
+    expect(drop(open, 5, 0.9, whole)).toEqual(t(2))
+    expect(drop(open, 0, 0.1, whole)).toEqual(t(0))
+    expect(drop(open, 3, 0.5, whole)).toBeNull()
+    const other: DraggedNode = { ...whole, id: 'k', index: 9, count: 2 }
+    expect(drop(open, 3, 0.2, other)).toBeNull()
+    expect(drop(open, 1, 0.2, other)).toEqual(t(1))
+    expect(drop(open, 4, 0.9, other)).toEqual(t(4))
+    expect(computeDrop(rows, 20, FAV_Y + 10, whole)).toBeNull()
+  })
+})

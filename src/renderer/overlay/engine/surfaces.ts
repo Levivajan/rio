@@ -2,7 +2,6 @@
 import type { SurfaceRegistry } from '../core/types'
 import { AuthDialog } from './AuthDialog'
 import { ClientCertPrompt } from './ClientCertPrompt'
-import { ContextMenu } from './ContextMenu'
 import './engine.css'
 import { FindBar } from './FindBar'
 import { FullscreenNotice } from './FullscreenNotice'
@@ -18,7 +17,6 @@ export const surfaces: SurfaceRegistry = {
   'fullscreen-notice': FullscreenNotice,
   'leave-prompt': LeaveSitePrompt,
   'nav-swipe-arrow': NavSwipeArrow,
-  'page-menu': ContextMenu,
   'unresponsive-prompt': UnresponsivePrompt,
   'zoom-pill': ZoomPill
 }

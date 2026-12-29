@@ -47,6 +47,17 @@ std::string CapUtf8(std::string_view text, size_t max) {
   return out;
 }
 
+base::ListValue BlockedPopupsValue(
+    const std::vector<BlockedPopupSnapshot>& popups) {
+  base::ListValue list;
+  for (const BlockedPopupSnapshot& popup : popups) {
+    list.Append(base::DictValue()
+                    .Set("id", popup.id)
+                    .Set("url", CapUtf8(popup.url, kMaxPopupUrl)));
+  }
+  return list;
+}
+
 base::DictValue SiteTabValue(const SiteTabSnapshot& s) {
   base::Value tweak;
   if (s.tweak) {
@@ -70,9 +81,14 @@ base::DictValue SiteTabValue(const SiteTabSnapshot& s) {
       .Set("blockedCount", s.blocked_count)
       .Set("blockingEnabled", s.blocking_enabled)
       .Set("devMode", s.dev_mode)
+      .Set("ignoreCache", s.ignore_cache)
+      .Set("blockedPopups", BlockedPopupsValue(s.blocked_popups))
       // src/shared/state/tweaks.ts
       .Set("tweak", std::move(tweak))
-      .Set("zapMode", std::move(zap));
+      .Set("zapMode", std::move(zap))
+      // src/shared/state/reading.ts
+      .Set("reader", ReaderValue(s.reading))
+      .Set("translation", TranslationValue(s.reading));
 }
 
 base::Value ActionRowValue(const std::optional<ActionRowSnapshot>& row) {

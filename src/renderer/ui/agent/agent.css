@@ -1,0 +1,215 @@
+/* Let agents use Rio: the soft ring on held rows and the pill, the row label, the sheet. Colors come from tokens.css,
+   so the sheet follows Rio's theme (data-theme), never the system's. */
+:root {
+  --agent-tint: rgb(164 108 240);
+  --agent-ink: rgb(122 63 214);
+}
+:root[data-theme='dark'] {
+  --agent-ink: rgb(200 168 255);
+}
+.clu-tab-row[data-agent='held'],
+.clu-url-pill[data-agent='held'] {
+  box-shadow: 0 0 0 2px var(--agent-tint), 0 0 14px 2px color-mix(in srgb, var(--agent-tint) 35%, transparent);
+}
+.clu-agent-label {
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+  margin-left: auto;
+  flex: none;
+  padding: 2px 7px;
+  border-radius: 6px;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--agent-ink);
+  background: color-mix(in srgb, var(--agent-tint) 16%, transparent);
+}
+.clu-agent-stop {
+  flex: none;
+  /* Clear of the copy button and the site controls slot, which sit absolutely at the pill's right end and keep
+     taking clicks while hidden (shell.css). */
+  margin-right: calc(56px + var(--pill-pins, 0px) + var(--reading-width, 0px));
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 6px;
+  font-size: 11px;
+  color: inherit;
+  background: var(--control-fill);
+}
+.clu-agent-sheet {
+  display: grid;
+  /* One column no wider than the card: a grid's auto column grows to its longest word (a path, a name) and pushed the
+     lines and the buttons out past the card and under the page. */
+  grid-template-columns: minmax(0, 1fr);
+  gap: 9px;
+  margin: 8px;
+  padding: 12px;
+  border-radius: 12px;
+  font-size: 12.5px;
+  color: var(--ink);
+  background: color-mix(in srgb, var(--popover-bg) 92%, transparent);
+  box-shadow: var(--shadow-2);
+  animation: clu-agent-in 240ms cubic-bezier(0.2, 0.9, 0.3, 1.15);
+}
+/* What an agent does now, quieter than a card that asks something. In rows, so its words fit the default sidebar. */
+.clu-agent-work {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 4px;
+  margin: 8px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  font-size: 12px;
+  color: var(--ink);
+  background: color-mix(in srgb, var(--popover-bg) 92%, transparent);
+  box-shadow: var(--shadow-1);
+}
+.clu-agent-work-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.clu-agent-work-name,
+.clu-agent-work-tab {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.clu-agent-work-name {
+  font-weight: 600;
+}
+.clu-agent-work-tab {
+  font-size: 11.5px;
+}
+.clu-agent-work .clu-agent-button {
+  height: 22px;
+  padding: 0 8px;
+  font-size: 11px;
+}
+/* Over the open Library, pinned to the sidebar's bottom edge. */
+.clu-agent-library-dock {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 5;
+}
+.clu-agent-sheet-title {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.clu-agent-sheet-line {
+  font-size: 11.5px;
+  color: var(--ink-2);
+  overflow-wrap: anywhere;
+}
+.clu-agent-badge {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  color: white;
+  font-size: 11px;
+  background: var(--agent-tint);
+}
+/* The agent's app icon in the badge's place. macOS app icons carry their own shape; the radius rounds one that
+   doesn't the way the Dock does (about 22% of the side). */
+.clu-agent-icon {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  border-radius: 5px;
+  object-fit: contain;
+}
+.clu-agent-label-icon {
+  flex: none;
+  width: 12px;
+  height: 12px;
+  border-radius: 3px;
+  object-fit: contain;
+}
+.clu-agent-sheet-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  justify-content: flex-end;
+}
+.clu-agent-button {
+  flex: none;
+  white-space: nowrap;
+  height: 26px;
+  padding: 0 12px;
+  border-radius: 7px;
+  font-size: 12px;
+  color: inherit;
+  background: var(--control-fill);
+}
+.clu-agent-button:hover {
+  background: var(--control-fill-strong);
+}
+/* The app's name is the signature's and can be long: the button shrinks to the card and cuts it. */
+.clu-agent-button[data-agent='always'] {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.clu-agent-button[data-primary='true'] {
+  color: white;
+  background: var(--primary);
+}
+@media (prefers-reduced-motion: reduce) {
+  .clu-agent-sheet {
+    animation: none;
+  }
+}
+@keyframes clu-agent-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+}
+.clu-agent-log-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.clu-agent-log-copy {
+  font-size: 11px;
+  color: inherit;
+  opacity: 0.7;
+  background: none;
+}
+.clu-agent-log-copy:hover {
+  opacity: 1;
+}
+.clu-agent-log-rows {
+  display: grid;
+  gap: 2px;
+  margin: 0;
+  padding: 0 10px;
+  list-style: none;
+}
+.clu-agent-log-row {
+  display: flex;
+  gap: 8px;
+  font-size: 11.5px;
+  line-height: 18px;
+}
+.clu-agent-log-time {
+  flex: none;
+  opacity: 0.55;
+  font-variant-numeric: tabular-nums;
+}
+.clu-agent-log-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

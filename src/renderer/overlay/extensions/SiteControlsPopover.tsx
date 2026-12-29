@@ -1,4 +1,4 @@
-// Site controls popover (PLAN decision 8). An arrow at the
+// Site controls popover. An arrow at the
 // sliders button, four square page actions (Share, Site tweaks, Screenshot, Capture text), "Extensions" (each action's
 // icon and badge, then "+" for the store), "Settings" (one row per site permission with a decision), then the
 // connection pill and a round "…" button. Its menu:
@@ -6,17 +6,19 @@
 // with Rio's own controls (blocking, Site tweaks, every permission, zoom) and a back button. An internal page has no site, so only zoom applies to it.
 import { useCallback, useEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react'
 import { permissionLabel, type PermissionRow } from '../../../shared/capabilities'
+import { DARK_WEBSITES_KEY, LIGHT_SITES_KEY, lightSitesOf, withLightSite } from '../../../shared/darkPages'
 import { LOOK } from '../../../shared/look/tokens'
 import type { OverlaySurfaceState } from '../../../shared/state'
 import type { ActionButton } from '../../../shared/state/extensions'
 import { siteControlsPage } from '../../../shared/state/extensions'
 import { invoke } from '../../common/invoke'
-import { actionLabel } from '../../ui/extensions/ActionRow'
+import { actionHandlers, actionLabel } from '../../ui/extensions/PinnedActions'
 import { IconButton } from '../../common/IconButton'
 import { STORE_URL } from './ExtensionsMenu'
 import { MenuList } from '../../common/MenuList'
 import type { MenuItem } from '../../../shared/types'
 import { useCluState } from '../../common/useCluState'
+import { useCommandBarOpened } from '../../common/useCommandBarOpened'
 import { useReducedMotion } from '../../common/useReducedMotion'
 import { SitePermissionsPanel } from '../capabilities/SitePermissionsPanel'
 import { closeInstance, type SurfaceProps } from '../core/types'
@@ -35,13 +37,13 @@ const NO_SURFACES: OverlaySurfaceState[] = []
 /** Dismissing (Esc, a click outside) plays the 120 ms entry reversed before the panel closes. */
 export const SITE_CONTROLS_CLOSE_MS = LOOK.motion.spaceTintMs
 
-/** Under the button with its arrow on the button's center, kept inside the window. */
-export function popoverPosition(anchor: { x: number; y: number; width: number; height: number }, viewport: { width: number; height: number }) {
+/** Under the button with its arrow on the button's center, a panel `width` wide kept inside the window. */
+export function popoverPosition(anchor: { x: number; y: number; width: number; height: number }, viewport: { width: number; height: number }, width = WIDTH) {
   const top = anchor.y + anchor.height + GAP
   const center = anchor.x + anchor.width / 2
-  const left = Math.max(MARGIN, Math.min(center - WIDTH / 2, viewport.width - WIDTH - MARGIN))
+  const left = Math.max(MARGIN, Math.min(center - width / 2, viewport.width - width - MARGIN))
   // The 27 wide arrow stays clear of the 21 pt corners.
-  const arrow = Math.max(ARROW_INSET, Math.min(center - left, WIDTH - ARROW_INSET))
+  const arrow = Math.max(ARROW_INSET, Math.min(center - left, width - ARROW_INSET))
   return { left, top, maxHeight: Math.max(0, viewport.height - top - MARGIN), arrow }
 }
 
@@ -72,6 +74,9 @@ const SolidLock = () => (
 const GEAR = 'M9 6.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5M9 1.5v2M9 14.5v2M1.5 9h2M14.5 9h2M3.7 3.7l1.4 1.4M12.9 12.9l1.4 1.4M3.7 14.3l1.4-1.4M12.9 5.1l1.4-1.4'
 /** Developer Mode's hammer. */
 const HAMMER = 'M10 4.5 4 10.5a1.4 1.4 0 0 0 2 2l6-6M8.5 3l2-1.2 4.2 4.2-1.2 2-1.4-1.4-2.2.4-.4-2.2z'
+/** Refresh without cache: a turning arrow. */
+const SUN = 'M9 5.8a3.2 3.2 0 1 1 0 6.4 3.2 3.2 0 0 1 0-6.4zM9 1.8v1.5M9 14.7v1.5M1.8 9h1.5M14.7 9h1.5M3.9 3.9 5 5M13 13l1.1 1.1M3.9 14.1 5 13M13 5l1.1-1.1'
+const REFRESH = 'M14.5 9a5.5 5.5 0 1 1-1.7-4M13.5 2v3.2h-3.2'
 /** The "…" menu. */
 export const MORE_MENU: MenuItem[] = [
   { kind: 'item', id: 'page.clearCacheAndRefresh', label: 'Clear Cache' },
@@ -93,8 +98,9 @@ function webOrigin(url: string | undefined): string | null {
   }
 }
 
-/** The site's permissions with a decision, the ones that differ from the default (Ask). */
-function useSiteSettings(tabId: string, url: string | undefined): PermissionRow[] {
+/** The site's permissions with a decision, the ones that differ from the default (Ask). Read again each time they
+ *  come back on screen (`shown`), since All Site Settings changes them. */
+function useSiteSettings(tabId: string, url: string | undefined, shown: boolean): PermissionRow[] {
   const profileId = useCluState((s) => s.tabs[tabId]?.profileId ?? '')
   const origin = webOrigin(url)
   const [rows, setRows] = useState<PermissionRow[]>([])
@@ -104,8 +110,8 @@ function useSiteSettings(tabId: string, url: string | undefined): PermissionRow[
     setRows(r.ok ? r.value.filter((row) => row.decision === 'allow' || row.decision === 'deny') : [])
   }, [origin, profileId])
   useEffect(() => {
-    void load()
-  }, [load])
+    if (shown) void load()
+  }, [load, shown])
   return rows
 }
 
@@ -121,11 +127,18 @@ export function SiteControlsPopover({ instance, windowId }: SurfaceProps) {
   const site = useCluState((s) => siteControlsPage(s, windowId)?.site ?? null)
   const count = useCluState((s) => Math.max(0, siteControlsPage(s, windowId)?.blockedCount ?? 0))
   const enabled = useCluState((s) => siteControlsPage(s, windowId)?.blockingEnabled ?? true)
+  // Settings ▸ Advanced has the blocker off on every site: the site's own switch would do nothing.
+  const blockerOff = useCluState((s) => s.settings.global['blocking.enabled'] === false)
   const devMode = useCluState((s) => siteControlsPage(s, windowId)?.devMode ?? false)
+  const ignoreCache = useCluState((s) => siteControlsPage(s, windowId)?.ignoreCache ?? false)
+  // Show websites dark is on: this site may keep its own colors. A private window leaves no list of its sites.
+  const darkSites = useCluState((s) => s.settings.global[DARK_WEBSITES_KEY] === true && !s.windows[windowId]?.private)
+  const lightSites = useCluState((s) => s.settings.global[LIGHT_SITES_KEY])
+  const keepsLight = site !== null && lightSitesOf(lightSites).includes(site)
   const security = useCluState((s) => (tabId ? s.tabs[tabId]?.security : undefined) ?? (url?.startsWith('https:') ? 'secure' : 'none'))
   const actions = useCluState((s) => s.windows[windowId]?.actionRow?.actions ?? NONE)
-  const settings = useSiteSettings(tabId ?? '', url)
   const [more, setMore] = useState(false)
+  const settings = useSiteSettings(tabId ?? '', url, !more)
   // Where the "…" menu hangs, in the panel's own coordinates: under the button, or over it near the window's bottom.
   const [menuAt, setMenuAt] = useState<{ right: number; top?: number; bottom?: number } | null>(null)
   const moreRect = useRef({ x: 0, y: 0, width: 0, height: 0 })
@@ -143,6 +156,7 @@ export function SiteControlsPopover({ instance, windowId }: SurfaceProps) {
 
   const [closing, setClosing] = useState(false)
   const reduced = useReducedMotion()
+  useCommandBarOpened(windowId, useCallback(() => setClosing(true), []))
   // Only the top light-dismiss surface takes the outside click; a menu opened over the panel closes first.
   const top = useCluState((s) => (s.windows[windowId]?.overlay.surfaces ?? NO_SURFACES).filter((i) => i.layer === instance.layer && i.modality === 'light-dismiss').at(-1)?.instanceId === instance.instanceId)
   useEffect(() => {
@@ -241,11 +255,17 @@ export function SiteControlsPopover({ instance, windowId }: SurfaceProps) {
                     className="clu-site-controls-tile clu-action-button"
                     data-action={a.id}
                     data-badge={a.badge || undefined}
-                    aria-disabled={!a.enabled || undefined}
-                    onClick={(e) => void invoke(clu().extensions.runAction({ id: a.id, anchor: rectOf(e) }))}
+                    data-idle={!a.enabled || undefined}
+                    data-pinned={a.pinned || undefined}
+                    {...actionHandlers(a)}
                   >
                     {a.icon ? <img src={a.icon} alt="" width={14} height={14} draggable={false} /> : <span className="clu-action-letter">{a.name.slice(0, 1).toUpperCase()}</span>}
                     {a.badge ? <span className="clu-site-controls-badge" aria-hidden="true">{a.badge.slice(0, 4)}</span> : null}
+                    {a.pinned ? (
+                      <svg className="clu-site-controls-pin" width="8" height="8" viewBox="0 0 8 8" fill="currentColor" aria-hidden="true">
+                        <path d="M2.5.75h3v2.5L6.75 4.5v.75H4.4L4 7.5l-.4-2.25H1.25V4.5L2.5 3.25z" />
+                      </svg>
+                    ) : null}
                   </IconButton>
                 ))}
                 <IconButton
@@ -297,15 +317,72 @@ export function SiteControlsPopover({ instance, windowId }: SurfaceProps) {
                       </button>
                     </li>
                   ) : null}
+                  {site && darkSites ? (
+                    <li>
+                      <button
+                        type="button"
+                        className="clu-site-controls-setting"
+                        data-keep-light={keepsLight ? 'on' : 'off'}
+                        aria-pressed={keepsLight}
+                        onClick={() => {
+                          const next = withLightSite(lightSitesOf(lightSites), site, !keepsLight)
+                          if (next) void invoke(clu().settings.set({ key: LIGHT_SITES_KEY, scope: 'global', value: next }))
+                        }}
+                      >
+                        <span className="clu-site-controls-setting-icon" aria-hidden="true">
+                          <Glyph d={SUN} />
+                        </span>
+                        <span className="clu-site-controls-setting-text">
+                          <strong>Keep this site light</strong>
+                          <span>{keepsLight ? 'On' : 'Off'}</span>
+                        </span>
+                      </button>
+                    </li>
+                  ) : null}
+                  {site && (devMode || ignoreCache) ? (
+                    <li>
+                      <button
+                        type="button"
+                        className="clu-site-controls-setting"
+                        data-ignore-cache={ignoreCache ? 'on' : 'off'}
+                        aria-pressed={ignoreCache}
+                        onClick={() => void invoke(clu().siteControls.setIgnoreCache({ tabId, on: !ignoreCache }))}
+                      >
+                        <span className="clu-site-controls-setting-icon" aria-hidden="true">
+                          <Glyph d={REFRESH} />
+                        </span>
+                        <span className="clu-site-controls-setting-text">
+                          <strong>Refresh without cache</strong>
+                          <span>{ignoreCache ? 'On' : 'Off'}</span>
+                        </span>
+                      </button>
+                    </li>
+                  ) : null}
                 </ul>
               </section>
             ) : null}
           </div>
           <div className="clu-site-controls-footer">
-            <span className="clu-site-controls-security" data-security={security}>
-              {secure ? <SolidLock /> : <Glyph d={OPEN_LOCK} />}
-              {secure ? 'Secure' : site ? 'Not secure' : 'Rio page'}
-            </span>
+            {secure && tabId ? (
+              <button
+                type="button"
+                className="clu-site-controls-security"
+                data-security={security}
+                aria-label="Secure. Show certificate"
+                onClick={() => {
+                  close()
+                  void invoke(clu().siteControls.showCertificate({ tabId }))
+                }}
+              >
+                <SolidLock />
+                Secure
+              </button>
+            ) : (
+              <span className="clu-site-controls-security" data-security={security}>
+                <Glyph d={OPEN_LOCK} />
+                {site ? 'Not secure' : 'Rio page'}
+              </span>
+            )}
             <IconButton
               aria-label="More site controls"
               aria-haspopup="menu"
@@ -337,7 +414,8 @@ export function SiteControlsPopover({ instance, windowId }: SurfaceProps) {
               onPick={(id) => {
                 setMenuAt(null)
                 if (id === 'all') return setMore(true)
-                // Rio's extensions menu (pin, options, remove, and Chromium's page) hangs from the "…" button.
+                // Rio's extensions menu (run, pin, Add Extension…, Manage Extensions…) opens where the "…" button was;
+                // Site controls closes with it (one prompt at a time).
                 if (id === 'extensions.open') return void invoke(clu().extensions.openMenu({ anchor: moreRect.current }))
                 if (id === 'store') {
                   close()
@@ -355,9 +433,9 @@ export function SiteControlsPopover({ instance, windowId }: SurfaceProps) {
             <section className="clu-site-controls-blocking" aria-label="Blocking">
               <div className="clu-site-controls-row">
                 <span aria-hidden="true">Block ads and trackers</span>
-                <Toggle label="Block ads and trackers" checked={enabled} onChange={(on) => void invoke(clu().blocking.setSiteEnabled({ tabId, enabled: on }))} />
+                <Toggle label="Block ads and trackers" checked={enabled && !blockerOff} disabled={blockerOff} onChange={(on) => void invoke(clu().blocking.setSiteEnabled({ tabId, enabled: on }))} />
               </div>
-              <p data-blocking-status>{enabled ? `${count} blocked on this page` : `Off for ${site}`}</p>
+              <p data-blocking-status>{blockerOff ? 'Off on every site in Settings' : enabled ? `${count} blocked on this page` : `Off for ${site}`}</p>
             </section>
           ) : null}
           {site ? (

@@ -87,6 +87,44 @@ describe('Tooltip', () => {
     act(() => vi.advanceTimersByTime(LOOK.tooltip.outMs + 60))
     expect(screen.queryByRole('tooltip')).toBeNull()
   })
+
+  it.each([
+    ['a press', () => fireEvent.pointerDown(screen.getByRole('button'))],
+    ['a press elsewhere', () => fireEvent.pointerDown(document.body)],
+    ['a key', () => fireEvent.keyDown(document.body, { key: 's', metaKey: true })],
+    ['the wheel', () => fireEvent.wheel(document.body)],
+    ['a scroll', () => fireEvent.scroll(document.body)]
+  ])('goes away at once on %s and stays away until the pointer comes back', (_name, act_) => {
+    render(
+      <Tooltip label="More options">
+        <button type="button">t</button>
+      </Tooltip>
+    )
+    const anchor = hover(10, 10)
+    expect(screen.getByRole('tooltip')).toBeInTheDocument()
+    act_()
+    expect(screen.queryByRole('tooltip')).toBeNull()
+    fireEvent.pointerMove(anchor, { clientX: 12, clientY: 12 })
+    act(() => vi.advanceTimersByTime(5000))
+    expect(screen.queryByRole('tooltip')).toBeNull()
+    fireEvent.pointerLeave(anchor)
+    hover(10, 10)
+    expect(screen.getByRole('tooltip')).toBeInTheDocument()
+  })
+
+  it('never shows after a press before its delay', () => {
+    render(
+      <Tooltip label="More options">
+        <button type="button">t</button>
+      </Tooltip>
+    )
+    const anchor = document.querySelector('.clu-tooltip-anchor') as HTMLElement
+    fireEvent.pointerEnter(anchor, { clientX: 5, clientY: 5 })
+    act(() => vi.advanceTimersByTime(LOOK.tooltip.delayMs - 50))
+    fireEvent.pointerDown(screen.getByRole('button'))
+    act(() => vi.advanceTimersByTime(5000))
+    expect(screen.queryByRole('tooltip')).toBeNull()
+  })
 })
 
 describe('Tooltip in the frame', () => {
@@ -122,6 +160,28 @@ describe('Tooltip in the frame', () => {
     expect(tips().at(-1)).toEqual({})
   })
 
+  it('sends the chip and the second line too, and only the ⌥ text while ⌥ is down', async () => {
+    render(
+      <Tooltip label="Copy" chip="Work" detail="A second line" command="nav.back" altLabel="Copy as Markdown">
+        <button type="button">t</button>
+      </Tooltip>
+    )
+    const anchor = hover(40, 20)
+    await act(async () => {})
+    expect(tips().at(-1)).toMatchObject({ label: 'Copy', chip: 'Work', detail: 'A second line', keys: ['⌘', '['] })
+    expect(screen.getByRole('tooltip')).toHaveAttribute('data-detail')
+    fireEvent.keyDown(window, { key: 'Alt', altKey: true })
+    await act(async () => {})
+    expect(screen.getByRole('tooltip')).toHaveTextContent(/^Copy as Markdown$/)
+    expect(tips().at(-1)).toMatchObject({ label: 'Copy as Markdown', keys: [] })
+    expect(tips().at(-1)).not.toHaveProperty('chip')
+    fireEvent.keyUp(window, { key: 'Alt', altKey: false })
+    expect(screen.getByRole('tooltip')).toHaveTextContent('CopyWork')
+    // With the keyboard in the page only the pointer tells.
+    fireEvent.pointerMove(anchor, { altKey: true })
+    expect(screen.getByRole('tooltip')).toHaveTextContent(/^Copy as Markdown$/)
+  })
+
   it('hides the overlay pill when its button goes away while it shows', async () => {
     const view = render(
       <Tooltip label="Reload">
@@ -132,6 +192,19 @@ describe('Tooltip in the frame', () => {
     await act(async () => {})
     expect(tips().at(-1)).toMatchObject({ label: 'Reload' })
     view.unmount()
+    expect(tips().at(-1)).toEqual({})
+  })
+
+  it('hides the overlay pill without a fade on a press', async () => {
+    render(
+      <Tooltip label="More options">
+        <button type="button">t</button>
+      </Tooltip>
+    )
+    hover(10, 10)
+    await act(async () => {})
+    fireEvent.pointerDown(screen.getByRole('button'))
+    await act(async () => {})
     expect(tips().at(-1)).toEqual({})
   })
 

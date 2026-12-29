@@ -46,6 +46,9 @@ import { multitaskCommands } from './commands/multitask'
 // #region clu:quality (edit only inside this block)
 import { qualityCommands } from './commands/quality'
 // #endregion clu:quality
+// #region clu:reading (edit only inside this block)
+import { readingCommands } from './commands/reading'
+// #endregion clu:reading
 
 export type { CommandEntry, MenuName, Route, Variant } from './commands/define'
 
@@ -94,8 +97,11 @@ export const commandTable: readonly CommandEntry[] = [
   ...multitaskCommands,
   // #endregion clu:multitask
   // #region clu:quality (edit only inside this block)
-  ...qualityCommands
+  ...qualityCommands,
   // #endregion clu:quality
+  // #region clu:reading (edit only inside this block)
+  ...readingCommands
+  // #endregion clu:reading
 ]
 
 const byId = new Map(commandTable.map((e) => [e.id, e]))
@@ -114,10 +120,16 @@ const NAMED_CODES: Record<string, string> = {
   '[': 'BracketLeft', ']': 'BracketRight', '=': 'Equal', '-': 'Minus', '.': 'Period', ',': 'Comma', '/': 'Slash',
   ';': 'Semicolon', "'": 'Quote', '`': 'Backquote', '\\': 'Backslash',
   Left: 'ArrowLeft', Right: 'ArrowRight', Up: 'ArrowUp', Down: 'ArrowDown',
-  Tab: 'Tab', Backspace: 'Backspace', Enter: 'Enter', Escape: 'Escape', Esc: 'Escape', Space: 'Space'
+  Tab: 'Tab', Backspace: 'Backspace', Enter: 'Enter', Escape: 'Escape', Esc: 'Escape', Space: 'Space', F12: 'F12'
 }
 
-/** Parses `Cmd+Shift+]` into a physical key code plus exact modifiers. `Plus` is Shift+=. */
+/** F1 to F12, the same word in a chord and as a DOM code. */
+export const FUNCTION_KEY = /^F(?:[1-9]|1[0-2])$/
+
+const SHIFTED_CODES: Record<string, string> = { Plus: 'Equal', '{': 'BracketLeft', '}': 'BracketRight' }
+
+/** Parses `Cmd+Shift+]` into a physical key code plus exact modifiers. `Plus` is Shift+=, `{` and `}` are Shift+[ and
+ *  Shift+], shown as the shifted key (⌘}, ⌘+). */
 export function parseChord(chord: string): Chord {
   const parts = chord.split('+')
   // `Cmd+=` and `Ctrl+Shift+-` split cleanly; a trailing empty part means the key was '+'.
@@ -131,11 +143,13 @@ export function parseChord(chord: string): Chord {
   for (const m of mods) {
     if (!['Cmd', 'Ctrl', 'Shift', 'Option', 'Alt'].includes(m)) throw new Error(`unknown modifier ${m} in ${chord}`)
   }
-  if (key === 'Plus') {
-    c.code = 'Equal'
+  const shifted = SHIFTED_CODES[key]
+  if (shifted) {
+    c.code = shifted
     c.shift = true
   } else if (/^[A-Z]$/.test(key)) c.code = `Key${key}`
   else if (/^[0-9]$/.test(key)) c.code = `Digit${key}`
+  else if (FUNCTION_KEY.test(key)) c.code = key
   else {
     const named = NAMED_CODES[key]
     if (named === undefined) throw new Error(`unknown key ${key} in ${chord}`)
@@ -153,12 +167,13 @@ export function formatChord(chord: string): string {
   const c = parseChord(chord)
   const key = chord.split('+').pop() || '+'
   const keyLabel: Record<string, string> = { Left: '←', Right: '→', Up: '↑', Down: '↓', Backspace: '⌫', Tab: '⇥', Enter: '↩', Escape: '⎋', Plus: '+' }
-  return `${c.ctrl ? '⌃' : ''}${c.alt ? '⌥' : ''}${c.shift ? '⇧' : ''}${c.meta ? '⌘' : ''}${keyLabel[key] ?? key}`
+  const shown = ['Plus', '+', '{', '}'].includes(key)
+  return `${c.ctrl ? '⌃' : ''}${c.alt ? '⌥' : ''}${c.shift && !shown ? '⇧' : ''}${c.meta ? '⌘' : ''}${keyLabel[key] ?? key}`
 }
 
 /** One keycap per key, macOS order (⌃⌥⇧⌘ then the key), as tooltips show a shortcut: `Cmd+S` gives ['⌘', 'S']. */
 export function chordKeys(chord: string): string[] {
-  return Array.from(formatChord(chord))
+  return formatChord(chord).match(/[A-Za-z]\w+|./gu) ?? []
 }
 
 export interface RouterBinding { id: string; chord: Chord; variant: Variant }

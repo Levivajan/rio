@@ -12,6 +12,8 @@ struct ShellSetSidebarWidthInput {
 
 struct ShellSetSidebarPeekInput {
   bool open;
+  string? instance_id;  // UUID v4
+  bool? escape;
 };
 
 struct ShellHoldSidebarPeekInput {
@@ -28,16 +30,23 @@ struct ShellOpenNavHistoryInput {
   Rect anchor;
 };
 
-struct ShellOpenToolbarMenuInput {
-  Point anchor;
-};
-
 struct ShellTooltipInput {
   string? label;  // <= 200 chars
+  string? chip;  // <= 200 chars
+  string? detail;  // <= 200 chars
   array<string>? keys;  // 0..8 items, each <= 16 chars
   Rect? rect;
   bool? above;
   bool? closing;
+};
+
+enum ShellSetChromeInputMode {
+  kLight = 0,  // "light"
+  kDark = 1,  // "dark"
+};
+
+struct ShellSetChromeInput {
+  ShellSetChromeInputMode mode;
 };
 
 interface ShellHandler {
@@ -65,9 +74,9 @@ interface ShellHandler {
   // shell.openNavHistory; allow: ui, overlay.
   OpenNavHistory(ShellOpenNavHistoryInput input) => (CallResult result);
 
-  // shell.openToolbarMenu; allow: ui, overlay.
-  OpenToolbarMenu(ShellOpenToolbarMenuInput input) => (CallResult result);
-
   // shell.tooltip; allow: ui.
   Tooltip(ShellTooltipInput input) => (CallResult result);
+
+  // shell.setChrome; allow: ui.
+  SetChrome(ShellSetChromeInput input) => (CallResult result);
 };

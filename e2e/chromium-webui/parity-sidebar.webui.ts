@@ -1,5 +1,5 @@
 // Sidebar look: shoots the
-// sidebar at five widths in light and dark into shots/parity/sidebar/ and pins every breakpoint and size,
+// sidebar at five widths in light and dark and pins every breakpoint and size,
 // so a change that brings a difference back fails here.
 import type { Locator } from '@playwright/test'
 import { mkdirSync } from 'node:fs'
@@ -144,11 +144,23 @@ test('"..." opens the design\'s popover (200 wide, 40 pt rows, icons and keys), 
   await expect.poll(async () => (await state(ui)).windows[WINDOW]?.shell.sidebar.hidden).toBe(true)
 })
 
-test('"+" opens the design\'s popover above it with New Space, New Folder, New Split ⌃⇧= and New Tab ⌘T, and turns into ×', async ({ ui }) => {
+test('"+" opens its popover above it with New Space, New Folder, the dimmed New Canvas ⌃⇧E and New Site Tweak, New Split ⌃⇧= and New Tab ⌘T, and turns into ×', async ({ ui }) => {
   await ui.frame.locator('.clu-space-new').click()
   const pop = ui.overlay.locator('[data-surface="menu-popover"] .clu-menu-popover')
-  await expect(pop.locator('.clu-menu-popover-label')).toHaveText(['New Space', 'New Folder', 'New Split', 'New Tab'])
-  await expect(pop.locator('.clu-menu-popover-keys')).toHaveText(['⌃ ⇧ =', '⌘ T'])
+  await expect(pop.locator('.clu-menu-popover-label')).toHaveText(['New Space', 'New Folder', 'New Canvas', 'New Site Tweak', 'New Split', 'New Tab'])
+  await expect(pop.locator('.clu-menu-popover-keys')).toHaveText(['⌃ ⇧ E', '⌃ ⇧ =', '⌘ T'])
+  await expect(pop.locator('[role="separator"]')).toHaveCount(2)
+  await expect(pop.locator('.clu-menu-popover-icon svg')).toHaveCount(6)
+  // New Canvas and New Site Tweak are dimmed (#797880), as their two rows are.
+  for (const id of ['canvas.new', 'tweaks.open']) {
+    const row = pop.locator(`[data-id="${id}"]`)
+    await expect(row).toBeDisabled()
+    await expect(row).toHaveCSS('color', 'rgb(121, 120, 128)')
+  }
+  // The panel: 290 tall at 2x; six 40 rows, two 17 separators (a 1 pt line 12 in from each side) and 8
+  // above and below.
+  await expect(pop).toHaveCSS('height', '290px')
+  await expect(pop.locator('[role="separator"]').first()).toHaveCSS('margin', '8px 12px')
   await expect(pop).toHaveCSS('width', '210px')
   // Once its 120 ms grow has ended.
   await expect.poll(async () => Math.round((await pop.boundingBox())?.width ?? 0)).toBe(210)
@@ -269,13 +281,13 @@ test('Today\'s divider is 20.5 tall with "↓ Clear" fading in while the pointer
   await shot(ui, 'today-clear-light')
 })
 
-test('the row menus are the design\'s, in its order', async ({ ui }) => {
+test('the row menus are in the design order, with Tab Group and Container after Move to', async ({ ui }) => {
   const nav = ui.frame.locator('nav.clu-sidebar')
   const menu = ui.overlay.locator('[data-surface="menu"]')
   const pinned = nav.locator('.clu-tab-row[data-tab-id]').first()
   await pinned.click({ button: 'right' })
   await expect(menu.locator('.clu-menu-item').first()).toHaveText('Copy Link⇧⌘C')
-  await expect(menu.locator('.clu-menu-item')).toHaveText(['Copy Link⇧⌘C', 'Share', 'Change Icon…', 'Rename…', 'Mute', 'Customize Page…', 'Edit Pinned Page', 'Add Split View', 'Duplicate', 'Move to', 'Remove Pin'])
+  await expect(menu.locator('.clu-menu-item')).toHaveText(['Copy Link⇧⌘C', 'Share', 'Change Icon…', 'Rename…', 'Mute', 'Customize Page…', 'Edit Pinned Page', 'Add Split View', 'Duplicate', 'Move to', 'Tab Group', 'Container', 'Remove Pin'])
   await shot(ui, 'menu-pinned-light')
 })
 
@@ -330,7 +342,36 @@ test('a pointer flung left reveals the hidden sidebar from x 9, before it lands 
   await expect.poll(() => hostCalls(ui, 'shell.setSidebarPeek')).toEqual([{ open: true }])
 })
 
-test('dragging a Today row over Pinned draws the design\'s ring and line in the gap; over a folder, the band', async ({ ui }) => {
+// Every space's list drew a layer of its own: the lists laid out ahead of a first switch, and the one a switch slides
+// out, took the dragged row's copy and the folder's band with them.
+test('a drag has one ghost, which keeps its row while a switch slides another space in', async ({ ui }) => {
+  const row = ui.frame.locator(`nav.clu-sidebar [data-tab-id="${tab(22)}"]`)
+  const from = await row.boundingBox()
+  if (!from) throw new Error('row not laid out')
+  await ui.page.mouse.move(from.x + 60, from.y + 15)
+  await ui.page.mouse.down()
+  await ui.page.mouse.move(from.x + 60, from.y - 20, { steps: 3 })
+  await expect(ui.frame.locator('.clu-drag-ghost .clu-row-title')).toHaveCount(1)
+  await ui.frameDoc().evaluate(() => {
+    const w = window as unknown as { cluLayers: number }
+    w.cluLayers = 1
+    new MutationObserver(() => {
+      w.cluLayers = Math.max(w.cluLayers, document.querySelectorAll('.clu-drag-layer').length)
+    }).observe(document.body, { childList: true })
+  })
+  const nav = ui.frame.locator('nav.clu-sidebar')
+  const home = await nav.getAttribute('data-active-space')
+  await ui.page.keyboard.press('Control+2')
+  await expect(nav).not.toHaveAttribute('data-active-space', home ?? '')
+  await expect(nav.locator('.clu-space-slider')).toHaveAttribute('data-state', 'idle')
+  await expect(ui.frame.locator('.clu-drag-ghost .clu-row-title')).toHaveCount(1)
+  expect(await ui.frameDoc().evaluate(() => (window as unknown as { cluLayers: number }).cluLayers)).toBe(1)
+  await ui.page.keyboard.press('Escape')
+  await ui.page.mouse.up()
+  await expect(ui.frame.locator('.clu-drag-layer')).toHaveCount(0)
+})
+
+test('dragging a Today row over Pinned draws a ring and line in the gap; over a folder, the band', async ({ ui }) => {
   const nav = ui.frame.locator('nav.clu-sidebar')
   const row = nav.locator(`[data-tab-id="${tab(22)}"]`)
   const target = nav.locator('.clu-tab-row[data-tab-id]').first()
@@ -516,7 +557,7 @@ test('⇧⌘D puts the URL bar across the top of the page; its right-click asks 
   expect([field.x, field.width, field.height, field.y + field.height / 2]).toEqual([card.x, card.width, 30, 23.5])
   await shot(ui, 'toolbar-light')
   await ui.frame.locator('[data-shell="toolbar"] [data-shell="url-host"]').click({ button: 'right' })
-  expect((await hostCalls(ui, 'shell.openToolbarMenu')).length).toBe(1)
+  expect(await hostCalls(ui, 'tabs.openMenu')).toEqual([expect.objectContaining({ menu: 'address' })])
   await ui.page.keyboard.press('Meta+Shift+D')
   await expect.poll(async () => (await state(ui)).windows[WINDOW]?.shell.toolbar).toBe(false)
   await expect(ui.frame.locator('[data-shell="toolbar"]')).toHaveCount(0)

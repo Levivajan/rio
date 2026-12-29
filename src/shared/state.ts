@@ -1,4 +1,4 @@
-// State snapshot composition. Each lane's fields come from src/shared/state/<lane>.ts.
+// State snapshot composition. Each module's fields come from src/shared/state/<module>.ts.
 import { defaultCoreApp, defaultCoreWindow, type CoreAppFields, type CoreWindowFields, type WindowInit } from './state/core'
 import type { ProfileId, SpaceId, SplitId, TabId, WindowId, FolderId } from './types'
 // #region clu:platform (edit only inside this block)
@@ -7,6 +7,9 @@ import { defaultPlatformApp, type PlatformAppFields } from './state/platform'
 // #region clu:data (edit only inside this block)
 import { defaultDataApp, defaultDataTop, type DataAppFields, type DataTopFields } from './state/data'
 // #endregion clu:data
+// #region clu:agent (edit only inside this block)
+import { defaultAgentTop, type AgentTopFields } from './state/agent'
+// #endregion clu:agent
 // #region clu:spaces (edit only inside this block)
 import {
   defaultSpacesProfile, defaultSpacesSpace, defaultSpacesTop, defaultSpacesWindow,
@@ -21,8 +24,8 @@ import { defaultCapabilitiesTop, defaultCapabilitiesWindow, type CapabilitiesTop
 // #endregion clu:capabilities
 // #region clu:extensions (edit only inside this block)
 import {
-  defaultExtensionsProfile, defaultExtensionsTab, defaultExtensionsWindow,
-  type ExtensionsProfileFields, type ExtensionsTabFields, type ExtensionsWindowFields
+  defaultExtensionsProfile, defaultExtensionsTab, defaultExtensionsWindow, defaultPopupsTab,
+  type ExtensionsProfileFields, type ExtensionsTabFields, type ExtensionsWindowFields, type PopupsTabFields
 } from './state/extensions'
 // #endregion clu:extensions
 // #region clu:tweaks (edit only inside this block)
@@ -52,14 +55,17 @@ import { defaultSplitTab, defaultSplitTop, defaultSplitWindow, type SplitTabFiel
 // #region clu:multitask (edit only inside this block)
 import { defaultMultitaskWindow, type MultitaskWindowFields } from './state/multitask'
 // #endregion clu:multitask
+// #region clu:reading (edit only inside this block)
+import { defaultReadingTab, type ReadingTabFields } from './state/reading'
+// #endregion clu:reading
 
 export type { PageFields } from './state/engine'
-export type { NodeRef, TabInit, TabSection, FolderState, SidebarRequest } from './state/tabs'
-export type { SpaceInit, ProfileInit } from './state/spaces'
+export type { NodeRef, TabInit, TabSection, FolderState, SidebarRequest, TabGroupState } from './state/tabs'
+export type { SpaceInit, ProfileInit, SpacePreview } from './state/spaces'
 export type { WindowInit, OverlaySurfaceState, ToastState } from './state/core'
 export type { SplitState } from './state/split'
 
-export type TabState = PageFields & TabsTabFields & SplitTabFields & ExtensionsTabFields & TweaksTabFields
+export type TabState = PageFields & TabsTabFields & SplitTabFields & ExtensionsTabFields & PopupsTabFields & TweaksTabFields & ReadingTabFields
 export type WindowState = CoreWindowFields & SpacesWindowFields & TabsWindowFields & ShellWindowFields & CapabilitiesWindowFields &
   CommandWindowFields & SplitWindowFields & MultitaskWindowFields & EngineWindowFields & ExtensionsWindowFields
 export type SpaceState = SpacesSpaceFields & ThemeSpaceFields & TabsSpaceFields
@@ -75,7 +81,7 @@ export type CluState = {
   windows: Record<WindowId, WindowState>
   splits: Record<SplitId, SplitTopFields['splits'][string]>
   folders: Record<FolderId, TabsTopFields['folders'][string]>
-} & SpacesTopFields & Omit<TabsTopFields, 'folders'> & Omit<SplitTopFields, 'splits'> & CapabilitiesTopFields & ArchiveTopFields & DataTopFields
+} & SpacesTopFields & Omit<TabsTopFields, 'folders'> & Omit<SplitTopFields, 'splits'> & CapabilitiesTopFields & ArchiveTopFields & DataTopFields & AgentTopFields
 
 export function defaultTabState(init: TabInit): TabState {
   return {
@@ -87,13 +93,17 @@ export function defaultTabState(init: TabInit): TabState {
     // #endregion clu:split
     // #region clu:extensions (edit only inside this block)
     ...defaultExtensionsTab(),
+    ...defaultPopupsTab(),
     // #endregion clu:extensions
     // #region clu:tweaks (edit only inside this block)
     ...defaultTweaksTab(),
     // #endregion clu:tweaks
     // #region clu:tabs (edit only inside this block)
-    ...defaultTabsTab(init)
+    ...defaultTabsTab(init),
     // #endregion clu:tabs
+    // #region clu:reading (edit only inside this block)
+    ...defaultReadingTab()
+    // #endregion clu:reading
   }
 }
 
@@ -180,7 +190,7 @@ export function defaultState(): CluState {
     ...defaultSpacesTop(),
     // #endregion clu:spaces
     // #region clu:tabs (edit only inside this block)
-    favorites: defaultTabsTop().favorites,
+    ...(({ folders: _folders, ...rest }) => rest)(defaultTabsTop()),
     // #endregion clu:tabs
     // #region clu:capabilities (edit only inside this block)
     ...defaultCapabilitiesTop(),
@@ -191,6 +201,9 @@ export function defaultState(): CluState {
     // #region clu:data (edit only inside this block)
     ...defaultDataTop(),
     // #endregion clu:data
+    // #region clu:agent (edit only inside this block)
+    ...defaultAgentTop(),
+    // #endregion clu:agent
     // #region clu:split (edit only inside this block)
     ...(({ splits: _splits, ...rest }) => rest)(defaultSplitTop())
     // #endregion clu:split
@@ -202,8 +215,8 @@ export function defaultState(): CluState {
 export type PatchOp = { op: 'set'; path: string[]; value: unknown } | { op: 'del'; path: string[] }
 export type StateMessage = { kind: 'snapshot'; rev: number; state: CluState } | { kind: 'patch'; rev: number; ops: PatchOp[] }
 
-/** Collections whose children are records with one creator (PLAN 3.14). */
-export const RECORD_COLLECTIONS = ['tabs', 'windows', 'spaces', 'profiles', 'splits', 'folders'] as const
+/** Collections whose children are records with one creator. */
+export const RECORD_COLLECTIONS = ['tabs', 'windows', 'spaces', 'profiles', 'splits', 'folders', 'groups'] as const
 
 const FORBIDDEN_KEYS = new Set(['__proto__', 'prototype', 'constructor'])
 

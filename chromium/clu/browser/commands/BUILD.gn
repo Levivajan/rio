@@ -1,6 +1,6 @@
 # Copyright 2026 The Rio Authors. All rights reserved.
 
-# The generated PLAN 8 key table (scripts/chromium/gen-mojom.ts) and how its commands meet Chromium's
+# The generated key table (scripts/chromium/gen-mojom.ts) and how its commands meet Chromium's
 # (clu_command_routes.h). Pure, so the unit tests need nothing else.
 source_set("commands") {
   sources = [

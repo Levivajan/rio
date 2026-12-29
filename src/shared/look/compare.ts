@@ -1,4 +1,4 @@
-// The M11 comparator: judges what a screenshot suite read (chromium/clu/test/data/look/measure.js in the frame and
+// The look comparator: judges what a screenshot suite read (chromium/clu/test/data/look/measure.js in the frame and
 // overlay WebUIs, pixels from the screenshot, native values from the browser test) against LOOK_TARGETS. The WebUI
 // harness calls it directly; clu_browsertests write their readings as JSON (CluLook*), which
 // `node scripts/chromium/run-ts.mjs scripts/chromium/look-compare.ts <file>` judges the same way.

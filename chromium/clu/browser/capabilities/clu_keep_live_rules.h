@@ -6,7 +6,7 @@
 #include <optional>
 #include <string_view>
 
-// Clu's hibernation exemptions in Memory Saver terms (docs/PLAN.md 3.6 and 12.12, docs/chromium/m9.md). Chromium's
+// Clu's hibernation exemptions in Memory Saver terms. Chromium's
 // discard policy already keeps visible, audible, capturing, picture-in-picture, DevTools, notification and form-edit
 // pages live and waits after a tab was last seen; what it does not know is Clu's own windows and splits. Pure, so the
 // rule is testable without a browser.

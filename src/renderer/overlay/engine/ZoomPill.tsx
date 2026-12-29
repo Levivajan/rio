@@ -1,4 +1,4 @@
-// Zoom pill (06 2.7): a passive surface at the top right of the page; main hides it after the last change.
+// Zoom pill: a passive surface at the top right of the page; main hides it after the last change.
 import type { SurfaceProps } from '../core/types'
 import { ZoomControls } from './ZoomControls'
 

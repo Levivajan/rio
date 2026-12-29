@@ -103,6 +103,21 @@ describe('compile', () => {
     expect(c.skipped['generic-cap']).toBe(1)
   })
 
+  // Settings switches each kind of list on its own, so every rule knows which kinds asked for it.
+  it('says which rules each kind of list asked for, with the shared ones in both', () => {
+    const c = compile([
+      { kind: 'ads', text: '||ads.example^\n/both.js\n/ad.js\n@@/ok-ad.js' },
+      { kind: 'trackers', text: '||spy.example^\n||ads.example^\n/both.js\n/track.js\n@@/ok-track.js' }
+    ])
+    const of = (kind: 'ads' | 'trackers') => c.rules.filter((r) => c.lists[kind].some(([a, b]) => r.id >= a && r.id <= b)).map((r) => r.condition.urlFilter ?? r.condition.requestDomains)
+    expect(of('ads')).toEqual(['/ok-ad.js', ['ads.example'], '/ad.js', '/both.js'])
+    // A host both kinds name is blocked by each on its own, so one switch off never lets it through.
+    expect(of('trackers')).toEqual(['/ok-track.js', ['ads.example', 'spy.example'], '/both.js', '/track.js'])
+    expect(c.lists).toEqual({ ads: [[1, 1], [3, 3], [5, 6]], trackers: [[2, 2], [4, 4], [6, 7]] })
+    expect((JSON.parse(resources(c).rules) as { lists: unknown }).lists).toEqual(c.lists)
+    expect(compile([{ kind: 'ads', text: '/a.js' }]).version).not.toBe(compile([{ kind: 'trackers', text: '/a.js' }]).version)
+  })
+
   it('versions the output by content', () => {
     expect(compile(['||a.example^']).version).toBe(compile(['||a.example^']).version)
     expect(compile(['||a.example^']).version).not.toBe(compile(['||b.example^']).version)
@@ -136,7 +151,7 @@ describe('buildBlocker', () => {
       expect(built.lists.map((l) => l.slice(dir.length + 1))).toEqual(['a.txt', 'b.txt'])
       const written = JSON.parse(readFileSync(join(dir, 'out', 'blocker-rules.json'), 'utf8')) as { version: string; rules: unknown[] }
       expect(written).toEqual(JSON.parse(resources(built.compiled).rules))
-      expect(buildBlocker(join(dir, 'out2'), join(dir, 'missing')).lists).toEqual([join(FIXTURE_DIR, 'filters.txt')])
+      expect(buildBlocker(join(dir, 'out2'), join(dir, 'missing')).lists).toEqual([join(FIXTURE_DIR, 'filters.txt'), join(FIXTURE_DIR, 'trackers.txt')])
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }

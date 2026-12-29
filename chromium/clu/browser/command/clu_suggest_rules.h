@@ -7,7 +7,7 @@
 #include <string_view>
 #include <vector>
 
-// Search suggestion rules (04-command F7). Chromium's AutocompleteController fetches the suggestions; these say what
+// Search suggestion rules. Chromium's AutocompleteController fetches the suggestions; these say what
 // may leave the machine and what the bar lists.
 namespace clu {
 

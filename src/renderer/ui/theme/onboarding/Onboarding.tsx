@@ -1,19 +1,27 @@
-// First-run onboarding (docs/plan/01-shell.md F12, PLAN decisions 34 and 48): a full-window takeover in
+// First-run onboarding: a full-window takeover in
 // the UI webContents while app.onboarding.show is set. No page view is attached; the frame behind it is inert and the
 // traffic lights stay visible. Steps: welcome, look, moves, default browser, import, done; each has Back and
 // "Skip setup". "Start browsing" opens the command bar in new-tab mode; "Skip setup" leaves the empty state.
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react'
 import iconUrl from '../../../../../assets/brand/clu-icon.svg'
 import { invoke } from '../../../common/invoke'
+import { useOpenAtLogin } from '../../../common/useOpenAtLogin'
 import { useCluState, useWindowId } from '../../../common/useCluState'
 import { useReducedMotion } from '../../../common/useReducedMotion'
-import { defaultThemeFor, themeToCss } from '../../../../shared/theme/space'
+import type { ResolvedMode } from '../../../../shared/theme/appearance'
+import type { SpaceTheme } from '../../../../shared/theme/types'
+import type { SpaceColor } from '../../../../shared/types'
+import { grainTileUrl } from '../grain'
+import { spaceLook } from '../layer'
+import '../theme.css'
 import { ThemeEditor } from '../../../overlay/theme/ThemePicker'
 import { defaultBrowserOutcome, isSidebarChord, lookZoom, nextStep, prevStep, stepsFor, type Step } from './steps'
 import './onboarding.css'
 import { clu } from '../../../common/clu'
 import { Button } from '../../../common/controls'
-import { SwitchChecklist, SwitchReplaceAsk, SwitchSummary, useSwitchImport } from '../../../common/SwitchImport'
+import { IMPORT_BROWSER_NAMES, IMPORT_SIDEBAR_NAME, IMPORT_SYSTEM_NAME } from '../../../../shared/import-names'
+import { nothingCame } from '../../../../shared/import-summary'
+import { ImportTiles, SwitchChecklist, SwitchReplaceAsk, SwitchSpaces, SwitchSummary, useSwitchImport } from '../../../common/SwitchImport'
 
 type HeadingRef = RefObject<HTMLHeadingElement | null>
 
@@ -21,6 +29,13 @@ type HeadingRef = RefObject<HTMLHeadingElement | null>
 const TOGGLE_HOLD_MS = 600
 /** What the look step's card keeps beside the editor: its 16 pt padding each side, the 20 pt gap, a 160 pt title column. */
 const LOOK_SIDE = 16 * 2 + 20 + 160
+
+/**
+ * What detection saw, so the Import step offers only what it can bring. `names`: the browsers it found besides the one
+ * with the sidebar file, as the import calls them.
+ */
+interface Found { switch: boolean; chrome: boolean; other: boolean; names: string[] }
+const listed = (names: string[]) => new Intl.ListFormat('en', { type: 'conjunction' }).format(names)
 
 export function Onboarding() {
   const show = useCluState((s) => s.app.onboarding.show)
@@ -34,14 +49,28 @@ function Takeover() {
   // Once the switch screen showed, imported or declined, the Import step does not ask again.
   const [switched, setSwitched] = useState(false)
   const [previous, setPrevious] = useState(0)
+  const [found, setFound] = useState<Found>({ switch: false, chrome: false, other: false, names: [] })
+  // The switch lives here, not on its screen: Not now leaves an import running, and the last step says how it ended.
+  const flow = useSwitchImport(previous)
+  const [seen, setSeen] = useState(false)
+  // Detection can answer after the user moved on; the switch screen only ever opens on the welcome step.
+  const at = useRef<Step>('welcome')
   useEffect(() => {
     let live = true
+    // Only whether the folders are there: macOS warns about an app that reads in them before the user asked for it.
     void clu()
-      .import.detect()
+      .import.detect({ quick: true })
+      .catch(() => null)
       .then((r) => {
-        if (!live || !r.ok || !r.value.arc.found) return
-        setPrevious(r.value.arc.previous)
-        setSwitching(true)
+        if (!live || !r?.ok) return
+        const { arc, seen } = r.value
+        const names = (seen?.browsers ?? []).map((b) => IMPORT_BROWSER_NAMES[b]).filter(Boolean)
+        if (seen?.chrome) names.unshift('Google Chrome')
+        if (seen?.system) names.push(IMPORT_SYSTEM_NAME)
+        setFound({ switch: arc.found, chrome: seen?.chrome === true, other: seen?.other === true, names })
+        if (!arc.found) return
+        setPrevious(arc.previous)
+        if (at.current === 'welcome') setSwitching(true)
       })
     return () => {
       live = false
@@ -53,17 +82,20 @@ function Takeover() {
   // The look edits the space this window shows (the sidebar behind the takeover), the first one only when
   // the window has none yet.
   const windowId = useWindowId()
+  // After an import it is the space the other browser's first space became, where the window goes when setup ends.
+  const imported = flow.result?.value?.mainSpaceId ?? null
   const spaceId = useCluState((s) => {
+    if (imported && s.spaces[imported]) return imported
     const active = windowId ? s.windows[windowId]?.activeSpaceId : undefined
     return active && s.spaces[active] ? active : (s.spaceOrder[0] ?? null)
   })
   const theme = useCluState((s) => (spaceId ? (s.spaces[spaceId]?.theme ?? null) : null))
   const color = useCluState((s) => (spaceId ? (s.spaces[spaceId]?.color ?? 'blue') : 'blue'))
   const heading = useRef<HTMLHeadingElement>(null)
-  const background = themeToCss(theme ?? defaultThemeFor(color), resolved).background
 
   const go = (s: Step) => {
     setToggled(false)
+    at.current = s
     setStep(s)
   }
 
@@ -99,7 +131,8 @@ function Takeover() {
   const back = step === 'welcome' ? undefined : () => go(prevStep(step, switched))
 
   return (
-    <div className="clu-ob" data-step={step} style={{ background }} role="dialog" aria-modal="true" aria-labelledby="clu-ob-title">
+    <div className="clu-ob" data-step={step} role="dialog" aria-modal="true" aria-labelledby="clu-ob-title">
+      <Backdrop theme={theme} color={color} resolved={resolved} />
       <div className="clu-ob-top">
         {step === 'done' ? null : (
           <Button className="clu-ob-link" onClick={skip}>
@@ -112,8 +145,9 @@ function Takeover() {
           {switching ? (
             <Switch
               heading={heading}
-              previous={previous}
+              flow={flow}
               next={(done) => {
+                setSeen(flow.result !== null)
                 setSwitching(false)
                 setSwitched(done)
               }}
@@ -133,10 +167,20 @@ function Takeover() {
           ) : step === 'default-browser' ? (
             <DefaultBrowser heading={heading} back={back} next={next} />
           ) : step === 'import' ? (
-            <Import heading={heading} back={back} next={next} />
+            <Import heading={heading} back={back} next={next} found={found} />
           ) : (
-            <Panel heading={heading} title="You're all set" back={back} actions={<Primary onClick={() => void start()}>Start browsing</Primary>}>
+            <Panel heading={heading} title="You're all set" back={back} actions={<Primary onClick={() => void start(imported !== null)}>Start browsing</Primary>}>
               <p>Type a site or a search in the command bar. Press ⌘T whenever you want a new page.</p>
+              {seen ? null : flow.running ? (
+                <p className="clu-ob-note" role="status">
+                  {flow.progress ?? 'Your import is still running…'}
+                </p>
+              ) : flow.result ? (
+                <SwitchSummary result={flow.result} />
+              ) : null}
+              {switched && (found.chrome || found.other) ? (
+                <p className="clu-ob-note">You can bring more over from {found.names.length > 0 ? listed(found.names) : 'other browsers'} at any time: Settings, Advanced, Import.</p>
+              ) : null}
             </Panel>
           )}
         </section>
@@ -150,9 +194,30 @@ function Takeover() {
   )
 }
 
-/** "Start browsing": hide onboarding, make sure the sidebar shows, then the command bar in new-tab mode. */
-async function start(): Promise<void> {
+/**
+ * The takeover's backdrop is the space itself as the frame draws it: the same stops, the corner layout for three
+ * colors and the grain tile at the window's opacity, so the editor's color and grain show together, at once, in light
+ * and dark. A space with no theme row draws the legacy look the sidebar shows, so the first edit moves nothing else.
+ */
+function Backdrop({ theme, color, resolved }: { theme: SpaceTheme | null; color: SpaceColor; resolved: ResolvedMode }) {
+  const look = spaceLook({ theme, color }, resolved)
+  const tile = grainTileUrl(theme?.noise)
+  const style = { '--clu-theme-c0': look.stops[0], '--clu-theme-c1': look.stops[1], '--clu-theme-c2': look.stops[2] } as CSSProperties
+  return (
+    <div className="clu-theme-bg clu-ob-bg" aria-hidden="true" data-colors={look.colors || undefined} style={style}>
+      {tile ? <div className="clu-theme-grain" style={{ backgroundImage: `url(${tile})`, opacity: look.grainOpacity }} /> : null}
+    </div>
+  )
+}
+
+/**
+ * "Start browsing": hide onboarding, make sure the sidebar shows, then the command bar in new-tab mode. After an import
+ * the browser moves on to the imported space, maybe in another window, and opens the command bar there: this one is
+ * closing, so it asks for nothing more.
+ */
+async function start(imported: boolean): Promise<void> {
   await clu().onboarding.complete({ skipped: false })
+  if (imported) return
   const r = await clu().state.get()
   const windowId = clu().windowId
   const w = r.ok && windowId ? r.value.windows[windowId] : undefined
@@ -266,6 +331,25 @@ function Moves({ toggled }: { toggled: boolean }) {
   )
 }
 
+/** Open Rio at login, off until the user ticks it; nothing in a build macOS can't open at login. */
+function AtLogin() {
+  const { status, note, busy, set } = useOpenAtLogin()
+  if (status === 'unavailable') return null
+  return (
+    <div>
+      <label className="clu-switch-item clu-ob-login">
+        <input type="checkbox" checked={status === 'on'} disabled={busy} onChange={(e) => void set(e.currentTarget.checked)} />
+        <span>Open Rio at login</span>
+      </label>
+      {note ? (
+        <p className="clu-ob-note" role="status">
+          {note}
+        </p>
+      ) : null}
+    </div>
+  )
+}
+
 function DefaultBrowser({ heading, back, next }: { heading: HeadingRef; back?: () => void; next: () => void }) {
   const isDefault = useCluState((s) => s.app.defaultBrowser === 'default')
   const [unavailable, setUnavailable] = useState(false)
@@ -281,6 +365,7 @@ function DefaultBrowser({ heading, back, next }: { heading: HeadingRef; back?: (
     return (
       <Panel heading={heading} title="Rio is your default browser" back={back} actions={<Primary onClick={next}>Continue</Primary>}>
         <p>Links you open in other apps already come here.</p>
+        <AtLogin />
       </Panel>
     )
   }
@@ -303,6 +388,7 @@ function DefaultBrowser({ heading, back, next }: { heading: HeadingRef; back?: (
       }
     >
       <p>Links you click in Mail, Messages and other apps then open in a Mini window, so you can read them and get back to work.</p>
+      <AtLogin />
       {unavailable ? (
         <p className="clu-ob-note" role="status">
           Install Rio in Applications to make it your default browser.
@@ -318,37 +404,46 @@ function DefaultBrowser({ heading, back, next }: { heading: HeadingRef; back?: (
  * the window to the imported main space.
  */
 /** `next(done)`: done is true after an import that worked or a Not now, false after one that failed. */
-function Switch({ heading, previous, next }: { heading: HeadingRef; previous: number; next: (done: boolean) => void }) {
-  const { items, toggle, running, progress, result, run, replacing, replace, keep } = useSwitchImport(previous)
-  const actions = result ? (
-    <Primary onClick={() => next(!result.error && result.value !== null)}>Continue</Primary>
+function Switch({ heading, flow, next }: { heading: HeadingRef; flow: ReturnType<typeof useSwitchImport>; next: (done: boolean) => void }) {
+  const { items, toggle, running, progress, result, run, replacing, question, replace, keep, choice, noSpace, retrySecrets, wantsSecrets } = flow
+  const secrets = wantsSecrets ? () => void retrySecrets() : undefined
+  const actions = result && !running ? (
+    // An empty sidebar file brought nothing, so the Import step still has something to offer.
+    <Primary onClick={() => next(!result.error && result.value !== null && !nothingCame(result.value))}>Continue</Primary>
   ) : (
     <>
       <Button onClick={() => next(true)}>Not now</Button>
-      <Button variant="primary" disabled={running || replacing !== null} onClick={() => void run()}>
+      <Button variant="primary" disabled={running || replacing !== null || noSpace} onClick={() => void run()}>
         {running ? 'Bringing it over…' : 'Bring everything over'}
       </Button>
     </>
   )
   return (
     <Panel heading={heading} title="Bring everything over" icon actions={actions}>
-      <p>Rio found another browser on this Mac. Bring your spaces, tabs and sign-ins over in one go; its files are only read.</p>
-      {result ? (
-        <SwitchSummary result={result} />
+      <p>Rio found {IMPORT_SIDEBAR_NAME} on this Mac. Bring your spaces, tabs and sign-ins over in one go; its files are only read.</p>
+      {result && !running ? (
+        <SwitchSummary result={result} retry={secrets} />
       ) : replacing !== null ? (
-        <SwitchReplaceAsk previous={replacing} replace={replace} keep={keep} />
+        <SwitchReplaceAsk previous={replacing} question={question} replace={replace} keep={keep} secrets={secrets} />
       ) : running ? (
-        <p className="clu-ob-note" role="status">
-          {progress ?? 'Starting…'}
-        </p>
+        <>
+          <p className="clu-ob-note" role="status">
+            {progress ?? 'Starting…'}
+          </p>
+          <ImportTiles />
+        </>
       ) : (
-        <SwitchChecklist items={items} toggle={toggle} disabled={running} />
+        <>
+          <SwitchChecklist items={items} toggle={toggle} disabled={running} />
+          <SwitchSpaces choice={choice} disabled={running} />
+        </>
       )}
     </Panel>
   )
 }
 
-function Import({ heading, back, next }: { heading: HeadingRef; back?: () => void; next: () => void }) {
+function Import({ heading, back, next, found }: { heading: HeadingRef; back?: () => void; next: () => void; found: Found }) {
+  const names = found.switch ? [IMPORT_SIDEBAR_NAME, ...found.names] : found.names
   const [failed, setFailed] = useState(false)
   const finish = async (opened: Promise<{ ok: boolean }>) => {
     if ((await opened).ok) await clu().onboarding.complete({ skipped: false })
@@ -358,16 +453,20 @@ function Import({ heading, back, next }: { heading: HeadingRef; back?: () => voi
   // profile and what to bring, the Import from Arc card the sidebar file, Chromium's password page the CSV file;
   // opening one ends setup.
   const command = (id: 'settings.importChrome' | 'settings.importArc') => finish(invoke(clu().commands.run({ id })))
+  // Advanced holds every other source: another browser's profile, an exported file, the browser that comes with macOS.
+  const advanced = () => finish(invoke(clu().settings.open({ section: 'advanced' })))
   const passwords = () => finish(invoke(clu().import.openPasswords()))
   return (
     <Panel heading={heading} title="Bring everything over" back={back} actions={<Primary onClick={next}>Skip</Primary>}>
       <p>
-        Switching browsers? Bring your spaces, pinned tabs, favorites, history, saved passwords and sign-ins from another browser, or bookmarks and
-        history from Google Chrome.
+        {found.switch || found.chrome || found.other
+          ? `${names.length > 0 ? `Rio found ${listed(names)} on this Mac.` : 'Switching browsers?'} Bring your bookmarks, history, open tabs, saved passwords and sign-ins over. The files are only read.`
+          : 'Rio found no other browser on this Mac. You can still bring over a file you exported from one.'}
       </p>
       <div className="clu-ob-sources">
-        <Button onClick={() => void command('settings.importArc')}>Switch from another browser</Button>
-        <Button onClick={() => void command('settings.importChrome')}>From Google Chrome</Button>
+        {found.switch ? <Button onClick={() => void command('settings.importArc')}>Bring over spaces and tabs</Button> : null}
+        {found.chrome ? <Button onClick={() => void command('settings.importChrome')}>From Google Chrome</Button> : null}
+        <Button onClick={() => void advanced()}>{found.other ? 'From another browser or a file' : 'From an exported file'}</Button>
         <Button onClick={() => void passwords()}>Import passwords from a CSV file</Button>
       </div>
       {failed ? (

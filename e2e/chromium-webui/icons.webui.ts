@@ -1,4 +1,4 @@
-// The App icon picker and the new mark in the ui:fake harness (docs/chromium/icons.md): the settings window's Icon tab
+// The App icon picker and the new mark in the ui:fake harness: the settings window's Icon tab
 // shows the seven icons with Flat warm picked, a click or an arrow key saves appearance.appIcon, and onboarding's welcome
 // shows the Flat warm icon. Screenshots go to $CLU_SHOTS_DIR/chromium-icons-ui.
 import { mkdirSync } from 'node:fs'

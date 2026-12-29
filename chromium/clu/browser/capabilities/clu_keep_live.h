@@ -19,10 +19,11 @@ namespace content {
 class WebContents;
 }  // namespace content
 
-// Applies KeepLiveReason() to every tab of every window (docs/chromium/m9.md): a tab Clu keeps live is not
+// Applies KeepLiveReason() to every tab of every window: a tab Clu keeps live is not
 // auto-discardable, the flag chrome.tabs.update({autoDiscardable}) sets, so Memory Saver's proactive discards pass
 // it by. Clu only clears the flag on tabs it set it on, so an extension's choice stays. It also turns Memory Saver
-// on by default, as hibernation always was (docs/PLAN.md 3.6); the user can turn it off in chrome://settings.
+// on by default, as hibernation always was; the user can turn it off in chrome://settings. Start()
+// also starts CluTabSleep, the Electron Rio's sleep rule on top of Memory Saver.
 namespace clu {
 
 class CluKeepLive : public BrowserCollectionObserver,
@@ -38,6 +39,8 @@ class CluKeepLive : public BrowserCollectionObserver,
 
   // True when Clu holds `contents` live (tests).
   bool IsHeld(content::WebContents* contents) const;
+  // The panes a window shows changed (Rio's split of 3 or 4 is no Chromium split): every tab is set again.
+  void Update();
 
   // BrowserCollectionObserver:
   void OnBrowserCreated(BrowserWindowInterface* browser) override;

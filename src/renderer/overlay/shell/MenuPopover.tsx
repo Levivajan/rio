@@ -1,8 +1,9 @@
-// The sidebar's anchored menus (docs/chromium/parity-sidebar.md): the narrow top row's "…" and
+// The sidebar's anchored menus: the narrow top row's "…" and
 // the bottom bar's "+" open a dark popover with an arrow toward their button, not a native menu. The
 // visible panel is 200 wide for "…" and 210
-// for "+", rows are 40 tall with a 21 pt icon 17.5 and the label 50 from the panel's edge and the shortcut 16 from its
-// right, the hovered row is the space's accent inset 7.5, separators take 16. The browser builds the items
+// for "+" (the + panel is 210 x 290 at 2x: New Space, New Folder, —, a sketch board ⌃⇧E, a site
+// customizer, —, New Split, New Tab; Rio fills those two with a dimmed New Canvas and New Site Tweak), rows are 40 tall with a 21 pt icon 17.5 and the label 50 from the panel's edge and the shortcut 16 from its
+// right, the hovered row is the space's accent inset 7.5, separators take 17. The browser builds the items
 // (CluTabMenu) and runs the pick.
 import { useEffect, useMemo, useRef, useState, type ReactElement } from 'react'
 import { ReloadIcon } from '../../common/icons'
@@ -22,7 +23,8 @@ export const POPOVER = {
   new: { width: 210, placement: 'above' as const },
   row: 40,
   padding: 8,
-  separator: 16,
+  // The separator: a 1 pt line with 8 above and below, 12 in from each side.
+  separator: 17,
   arrow: { width: 16, height: 7 },
   gap: 5.5,
   // The "…" panel's top sits 4 lower than the "+" panel's gap gives (y 54).
@@ -35,6 +37,9 @@ const svg = { width: 21, height: 21, viewBox: '0 0 18 18', fill: 'none', stroke:
 /** Rio's own line icons for the items, by the menu item id the browser sends. */
 const ICONS: Record<string, () => ReactElement> = {
   'nav.reload': () => <ReloadIcon width={21} height={21} />,
+  'nav.stop': () => (
+    <svg {...svg}><path d="M4.25 4.25l9.5 9.5M13.75 4.25l-9.5 9.5" /></svg>
+  ),
   'sidebar.toggle': () => (
     <svg {...svg}><rect x="2" y="3.5" width="14" height="11" rx="2.2" /><path d="M7 3.5v11" /></svg>
   ),
@@ -49,8 +54,17 @@ const ICONS: Record<string, () => ReactElement> = {
   ),
   'tabs.newTab': () => (
     <svg {...svg}><rect x="2.5" y="2.5" width="13" height="13" rx="2.5" /><path d="M9 6v6M6 9h6" /></svg>
+  ),
+  'canvas.new': () => (
+    <svg {...svg}><path d="M2.5 14c1.8-2.6 3.4-7.6 5.3-8.2 1.6-.5.2 4.6 1.6 4.9 1.3.3 2.6-4.6 4-4.1 1.2.4-.6 4.8.7 5.3.6.2 1.1-.4 1.4-1" /></svg>
+  ),
+  'tweaks.open': () => (
+    <svg {...svg}><path d="M3.5 14.5l7.5-7.5M9.5 5.5l3 3M13 2.5v2.5M11.75 3.75h2.5M15 7.5v2M14 8.5h2" /></svg>
   )
 }
+
+/** Keys of items with no Rio command: New Canvas keeps ⌃⇧E on its dimmed row. */
+const FIXED_KEYS: Record<string, string[]> = { 'canvas.new': ['⌃', '⇧', 'E'] }
 
 const isItem = (e: PopoverEntry): e is PopoverItem => !('separator' in e)
 
@@ -87,6 +101,8 @@ export function MenuPopover({ instance }: SurfaceProps) {
     ref.current?.focus()
   }, [])
 
+  // Focus stays on the menu; VoiceOver reads the lit row through aria-activedescendant.
+  const rowId = (id: string) => `${instance.instanceId}-${id}`
   const pick = (id: string) => respond(instance.instanceId, id)
   const onKey = (e: React.KeyboardEvent) => {
     if (e.key === 'Escape') {
@@ -115,6 +131,7 @@ export function MenuPopover({ instance }: SurfaceProps) {
       ref={ref}
       role="menu"
       tabIndex={-1}
+      aria-activedescendant={active ? rowId(active) : undefined}
       aria-label={menu === 'new' ? 'New' : 'More options'}
       className="clu-menu-popover"
       data-menu={menu}
@@ -126,12 +143,14 @@ export function MenuPopover({ instance }: SurfaceProps) {
       <span className="clu-menu-popover-arrow" aria-hidden="true" style={{ left: pos.arrowX - POPOVER.arrow.width / 2 }} />
       {items.map((entry, i) => {
         if (!isItem(entry)) return <div key={`sep-${i}`} role="separator" className="clu-menu-popover-sep" />
-        const keys = shortcutKeys(entry.command, custom)
+        const keys = FIXED_KEYS[entry.id] ?? shortcutKeys(entry.command, custom)
         const Icon = ICONS[entry.id]
         return (
           <button
             key={entry.id}
+            id={rowId(entry.id)}
             type="button"
+            tabIndex={-1}
             role="menuitem"
             className="clu-menu-popover-row"
             data-id={entry.id}

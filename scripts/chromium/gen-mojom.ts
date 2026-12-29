@@ -1,4 +1,4 @@
-// zod-to-mojom (docs/chromium/PLAN.md 1.3 "Bridge"): turns the zod contract in src/shared/ipc/*.ts into
+// zod-to-mojom: turns the zod contract in src/shared/ipc/*.ts into
 // chromium/clu/common/mojom/<lane>.mojom (one interface per area), the TS wire table the MojoBridge encodes with
 // (src/renderer/common/bridge/mojo-wire.gen.ts), and the command table for C++ (chromium/clu/browser/commands).
 // Zod stays the single source of truth. Run `npm run gen:chromium`; `-- --check` fails when a file is stale.
@@ -11,7 +11,7 @@ import { anchor, commandResult, dropTarget, spaceIcon } from '../../src/shared/i
 import { point, rect } from '../../src/shared/schema'
 import { spaceThemeSchema, themeColorSchema } from '../../src/shared/theme/schema'
 import { tweakControls } from '../../src/shared/tweaks'
-import { commandTable, parseChord, type CommandEntry } from '../../src/shared/commands'
+import { commandTable, FUNCTION_KEY, parseChord, type CommandEntry } from '../../src/shared/commands'
 import type { Wire, WireField, WireStruct } from '../../src/shared/mojoWire'
 import { lookTokenFiles } from './gen-look'
 
@@ -540,7 +540,7 @@ export function generate(): Map<string, string> {
   const named = NAMED_TYPES.map(([n, s]) => [n, zodToIr(s, n)] as [string, Ir])
   const em = new Emitter(named)
   const lanes = contractByLane()
-  // One interface per area, in the file of the lane that defines the area first (window.* spans core and spaces).
+  // One interface per area, in the file of the module that defines the area first (window.* spans core and spaces).
   const homeOf = new Map<string, string>()
   for (const { lane, commands } of lanes) for (const [name] of commands) if (!homeOf.has(areaOf(name))) homeOf.set(areaOf(name), lane)
   const methods = new Map<string, string[]>()
@@ -618,7 +618,7 @@ function bridgeMojom(version: string): string {
   const codes = ERROR_CODES.map((c, i) => `  ${enumValueName(c)} = ${i},  // "${c}"`).join('\n')
   return `${HEADER}
 
-// The envelope and state channel every Clu WebUI uses (docs/PLAN.md 5.1, docs/chromium/m2-ui-bridge.md).
+// The envelope and state channel every Clu WebUI uses.
 module clu.mojom;
 
 // Hash of the generated lane and type files. SurfaceInfo carries the browser's copy; the WebUI refuses a mismatch.
@@ -705,17 +705,18 @@ ${sources.map((s) => `    "$root_gen_dir/clu/common/mojom/${s}.mojom-webui.ts",`
 `
 }
 
-// ---- command table for C++ (PLAN 1.3 "Keys") --------------------------------------------------
+// ---- command table for C++ (keys) -------------------------------------------------------------
 
 const VKEYS: Record<string, string> = {
   BracketLeft: 'VKEY_OEM_4', BracketRight: 'VKEY_OEM_6', Equal: 'VKEY_OEM_PLUS', Minus: 'VKEY_OEM_MINUS', Period: 'VKEY_OEM_PERIOD',
   Comma: 'VKEY_OEM_COMMA', Slash: 'VKEY_OEM_2', Semicolon: 'VKEY_OEM_1', Quote: 'VKEY_OEM_7', Backquote: 'VKEY_OEM_3', Backslash: 'VKEY_OEM_5',
   ArrowLeft: 'VKEY_LEFT', ArrowRight: 'VKEY_RIGHT', ArrowUp: 'VKEY_UP', ArrowDown: 'VKEY_DOWN', Tab: 'VKEY_TAB', Backspace: 'VKEY_BACK',
-  Enter: 'VKEY_RETURN', Escape: 'VKEY_ESCAPE', Space: 'VKEY_SPACE'
+  Enter: 'VKEY_RETURN', Escape: 'VKEY_ESCAPE', Space: 'VKEY_SPACE', F12: 'VKEY_F12'
 }
 export function vkeyOf(code: string): string {
   const m = /^(?:Key([A-Z])|Digit([0-9]))$/.exec(code)
   if (m) return `VKEY_${m[1] ?? m[2]}`
+  if (FUNCTION_KEY.test(code)) return `VKEY_${code}`
   const named = VKEYS[code]
   if (!named) throw new Error(`no ui::KeyboardCode for ${code}`)
   return named
@@ -733,7 +734,7 @@ function accel(keys: string): string {
 }
 
 export function commandTableFiles(table: readonly CommandEntry[]): [string, string][] {
-  const head = `${HEADER}\n// The PLAN 8 key table: route kRouter chords are reserved (pages never see them), kMenu chords are main-menu key\n// equivalents (pages get them first). A gtest checks this table against the browser's accelerators.`
+  const head = `${HEADER}\n// The key table: route kRouter chords are reserved (pages never see them), kMenu chords are main-menu key\n// equivalents (pages get them first). A gtest checks this table against the browser's accelerators.`
   const h = `${head}
 
 #ifndef CLU_BROWSER_COMMANDS_COMMAND_TABLE_H_
@@ -821,7 +822,7 @@ ${rows.join('\n')}
   ]
 }
 
-// ---- C++ guard and validators (docs/chromium/m2-shell.md) ------------------------------------
+// ---- C++ guard and validators ------------------------------------
 
 interface CppMethod { name: string; iface: string; lane: string; method: string; inputType: string | null; allow: readonly string[] }
 

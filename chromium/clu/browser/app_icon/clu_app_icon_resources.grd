@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<!-- The six alternate app icons (docs/chromium/icons.md), 512 px PNGs rendered by scripts/chromium/make-branding.mjs. -->
+<!-- The six alternate app icons, 512 px PNGs rendered by scripts/chromium/make-branding.mjs. -->
 <grit latest_public_release="0" current_release="1">
   <outputs>
     <output filename="grit/clu_app_icon_resources.h" type="rc_header">

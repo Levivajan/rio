@@ -1,4 +1,4 @@
-// Match budget (04-command F13): 10,000 history rows plus 500 tabs, 200 queries of 1 to 20 chars, p95 at or under
+// Match budget: 10,000 history rows plus 500 tabs, 200 queries of 1 to 20 chars, p95 at or under
 // 8 ms (the CI-tolerant gate). Each query runs the full rank without the incremental state, the worst case. The Mac
 // is shared with other work, so the gate takes the best p95 of three rounds over the same queries.
 import { performance } from 'node:perf_hooks'

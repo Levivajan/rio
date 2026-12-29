@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""Scans a built Rio.app for user-visible upstream names (docs/chromium/PLAN.md 2.2, M1). Used by check-brand.sh.
+"""Scans a built Rio.app for user-visible upstream names. Used by check-brand.sh.
 
 Looks at every string in the locale .pak files (all of the UI text) and every string value in the app's and
 framework's Info.plist and InfoPlist.strings files. Fails on "Chromium" and "Google Chrome" in any locale, on the bare
 word "Chrome" (the product, where Rio is meant) in any locale, on the code name "Clu" (whole word, case-sensitive; the
-product is Rio, docs/chromium/rio-rename.md) in any locale, on the forbidden words of forbidden_words() (whole word,
-case-sensitive) in any locale, and on the banned names of docs/PLAN.md 1 in English (other
+product is Rio) in any locale, on the forbidden words of forbidden_words() (whole word,
+case-sensitive) in any locale, and on the banned names below in English (other
 languages use some of them as ordinary words). The About line "made possible by the Chromium open source project",
-the few phrases in ALLOWED and the other products in CHROME_KEPT pass (PLAN 2.2). URLs and code names (chrome://,
+the few phrases in ALLOWED and the other products in CHROME_KEPT pass. URLs and code names (chrome://,
 chrome.runtime, ChromeOS, Chromebook) are lower case or one word, so the whole-word, case-sensitive match skips them.
 A string whose English names upstream or Chrome only inside an allowed phrase is allowed in every language, since
 translations word it freely.

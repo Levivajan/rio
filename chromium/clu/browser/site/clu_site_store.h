@@ -13,7 +13,7 @@
 #include "sql/database.h"
 #include "sql/meta_table.h"
 
-// One profile's blocking exceptions and Site tweaks (docs/plan/08-extensions.md "DB", docs/chromium/m7.md) in
+// One profile's blocking exceptions and Site tweaks in
 // <profile>/Clu/site.db, next to the tab model's clu.db. The file belongs to the profile, so rows carry no profile id.
 // Rows are read defensively: non-string code reads as '', unreadable zaps as none, junk controls as none, rows whose
 // site fails the site key round trip are skipped (and left alone).

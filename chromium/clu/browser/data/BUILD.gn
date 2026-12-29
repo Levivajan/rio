@@ -1,6 +1,6 @@
 # Copyright 2026 The Rio Authors. All rights reserved.
 
-# Clear browsing data (docs/chromium/m8.md, docs/plan/07-data.md). `:plan` is pure (the boxes and ranges as
+# Clear browsing data. `:plan` is pure (the boxes and ranges as
 # BrowsingDataRemover types); `:browsing_data` runs a plan on a profile's remover and model.
 
 source_set("plan") {
@@ -24,6 +24,8 @@ source_set("browsing_data") {
   deps = [
     "//base",
     "//chrome/browser/profiles:profile",
+    "//clu/browser/importer:site_storage",
+    "//clu/browser/model:container_partitions",
     "//clu/browser/model:service",
     "//content/public/browser",
     "//net",

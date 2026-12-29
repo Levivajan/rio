@@ -4,6 +4,14 @@ module clu.mojom;
 
 import "clu/common/mojom/bridge.mojom";
 
+struct PeekSwipeInput {
+  int32 x;  // [0, 4000]
+};
+
+struct PeekExpandInput {
+  bool? in_source;
+};
+
 enum PeekNavInputAction {
   kBack = 0,  // "back"
   kForward = 1,  // "forward"
@@ -14,6 +22,10 @@ enum PeekNavInputAction {
 
 struct PeekNavInput {
   PeekNavInputAction action;
+};
+
+struct PeekReaderInput {
+  bool on;
 };
 
 struct PeekAnimationDoneInput {
@@ -33,14 +45,26 @@ interface PeekHandler {
   // peek.close; allow: ui, overlay.
   Close() => (CallResult result);
 
+  // peek.scrimClose; allow: overlay.
+  ScrimClose() => (CallResult result);
+
+  // peek.swipe; allow: overlay.
+  Swipe(PeekSwipeInput input) => (CallResult result);
+
   // peek.expand; allow: ui, overlay.
-  Expand() => (CallResult result);
+  Expand(PeekExpandInput input) => (CallResult result);
 
   // peek.toSplit; allow: ui, overlay.
   ToSplit() => (CallResult result);
 
   // peek.nav; allow: ui, overlay.
   Nav(PeekNavInput input) => (CallResult result);
+
+  // peek.copyUrl; allow: overlay.
+  CopyUrl() => (CallResult result);
+
+  // peek.reader; allow: overlay.
+  Reader(PeekReaderInput input) => (CallResult result);
 
   // peek.animationDone; allow: overlay.
   AnimationDone(PeekAnimationDoneInput input) => (CallResult result);

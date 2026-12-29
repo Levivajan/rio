@@ -1,5 +1,5 @@
 diff --git a/chrome/browser/ui/views/frame/browser_native_widget_mac.mm b/chrome/browser/ui/views/frame/browser_native_widget_mac.mm
-index fd4cc9a121ef9a7bf20e1269bcb381eabf6fa055..394114aef0d51f3cab5fe61d7bcd8a114ba6e7ff 100644
+index 261d99025282d4150b4a158a76e4f343ffa8df45..641acd6f133a6cb7fe2f701455885bc238cfc5cb 100644
 --- a/chrome/browser/ui/views/frame/browser_native_widget_mac.mm
 +++ b/chrome/browser/ui/views/frame/browser_native_widget_mac.mm
 @@ -50,6 +50,7 @@
@@ -8,8 +8,8 @@ index fd4cc9a121ef9a7bf20e1269bcb381eabf6fa055..394114aef0d51f3cab5fe61d7bcd8a11
  #include "chrome/grit/generated_resources.h"
 +#include "clu/browser/ui/views/frame/clu_shell_hooks.h"
  #include "components/bookmarks/common/bookmark_pref_names.h"
- #include "components/dom_distiller/content/browser/distillable_page_utils.h"
- #include "components/dom_distiller/core/url_utils.h"
+ #include "components/input/native_web_keyboard_event.h"
+ #include "components/lens/lens_features.h"
 @@ -276,6 +277,12 @@ - (NSTouchBar*)makeTouchBar {
  void BrowserNativeWidgetMac::GetWindowFrameTitlebarHeight(
      bool* override_titlebar_height,
@@ -23,12 +23,27 @@ index fd4cc9a121ef9a7bf20e1269bcb381eabf6fa055..394114aef0d51f3cab5fe61d7bcd8a11
    if (browser_view_ && browser_view_->browser_widget() &&
        browser_view_->browser_widget()->GetFrameView()) {
      *override_titlebar_height = true;
-@@ -748,6 +755,12 @@ - (NSTouchBar*)makeTouchBar {
+@@ -429,9 +436,12 @@ - (NSTouchBar*)makeTouchBar {
+       result->disable_if_has_no_key_equivalent = true;
+       break;
+     case IDC_FULLSCREEN: {
++      // Clu: a window showing in another window's full screen exits it.
+       result->new_title.emplace(l10n_util::GetStringUTF16(
+-          browser->GetWindow()->IsFullscreen() ? IDS_EXIT_FULLSCREEN_MAC
+-                                               : IDS_ENTER_FULLSCREEN_MAC));
++          browser->GetWindow()->IsFullscreen() ||
++                  clu::IsInJoinedFullScreen(browser)
++              ? IDS_EXIT_FULLSCREEN_MAC
++              : IDS_ENTER_FULLSCREEN_MAC));
+       break;
+     }
+     case IDC_SHOW_AS_TAB: {
+@@ -758,6 +768,12 @@ - (NSTouchBar*)makeTouchBar {
      if (browser_view_->GetIsWebAppType()) {
        params->window_title_hidden = true;
      }
 +  } else if (clu::IsCreatingMiniWindow()) {
-+    // Clu: the Mini window's toolbar sits in the title bar row (docs/chromium/m6.md).
++    // Clu: the Mini window's toolbar sits in the title bar row.
 +    params->window_class = remote_cocoa::mojom::WindowClass::kBrowser;
 +    params->style_mask |= NSWindowStyleMaskFullSizeContentView;
 +    params->titlebar_appears_transparent = true;

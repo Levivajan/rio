@@ -2,11 +2,14 @@
 
 #include "clu/browser/multitask/clu_peek_rules.h"
 
+#include "base/time/time.h"
 #include "testing/gtest/include/gtest/gtest.h"
+#include "ui/gfx/geometry/point.h"
+#include "ui/gfx/geometry/rect.h"
+#include "ui/gfx/geometry/vector2d.h"
 #include "url/gurl.h"
 
-// The shouldPeek table of docs/plan/05-multitask.md T4 on Chromium's inputs,
-// decision 50's host rule and the card bounds of 05 "Bounds".
+// The shouldPeek table on Chromium's inputs, the host rule and the card bounds.
 namespace clu {
 namespace {
 
@@ -114,7 +117,7 @@ TEST(CluPeekRulesTest, ThePeekTable) {
   EXPECT_EQ(ShouldPeek(file), PeekDecision::kChromium);
 }
 
-// Settings, Links (docs/chromium/parity-settings.md): each switch off hands its links back to Chromium, and leaves
+// Settings, Links: each switch off hands its links back to Chromium, and leaves
 // the other kind alone.
 TEST(CluPeekRulesTest, TheLinksSwitchesTurnEachKindOff) {
   constexpr char kPinned[] = "http://127.0.0.1/links.html";
@@ -163,6 +166,196 @@ TEST(CluPeekRulesTest, TheCardIsCenteredInThePageRect) {
   const gfx::Rect tiny = PeekCardRect(gfx::Rect(0, 0, 200, 100));
   EXPECT_EQ(tiny.width(), 360);
   EXPECT_EQ(tiny.height(), 240);
+}
+
+TEST(CluPeekRulesTest, TheScrimKeepsThePeekWhileACaptureSelectsOnIt) {
+  EXPECT_EQ(OverlayPeekCloseAction(PeekCloseFrom::kScrim, /*peek_open=*/false,
+                                   /*capturing_peek_page=*/false),
+            OverlayPeekClose::kNothing);
+  EXPECT_EQ(OverlayPeekCloseAction(PeekCloseFrom::kScrim, /*peek_open=*/true,
+                                   /*capturing_peek_page=*/false),
+            OverlayPeekClose::kClose);
+  // A drag begun beside the card reaches the scrim; the capture keeps its page.
+  EXPECT_EQ(OverlayPeekCloseAction(PeekCloseFrom::kScrim, /*peek_open=*/true,
+                                   /*capturing_peek_page=*/true),
+            OverlayPeekClose::kKeepForCapture);
+}
+
+// Review of f-peek-capture: the rail's Close Peek is an explicit close, so it closes during a capture too (the
+// capture ends with the page).
+TEST(CluPeekRulesTest, TheRailCloseAlwaysClosesThePeek) {
+  EXPECT_EQ(OverlayPeekCloseAction(PeekCloseFrom::kRail, /*peek_open=*/false,
+                                   /*capturing_peek_page=*/false),
+            OverlayPeekClose::kNothing);
+  EXPECT_EQ(OverlayPeekCloseAction(PeekCloseFrom::kRail, /*peek_open=*/true,
+                                   /*capturing_peek_page=*/false),
+            OverlayPeekClose::kClose);
+  EXPECT_EQ(OverlayPeekCloseAction(PeekCloseFrom::kRail, /*peek_open=*/true,
+                                   /*capturing_peek_page=*/true),
+            OverlayPeekClose::kClose);
+}
+
+// Review of f-peek-capture: a hover preview closes once the cursor leaves the link, unless a Capture selects on
+// its page (the drag moves the cursor onto the card).
+TEST(CluPeekRulesTest, AHoverPreviewStaysWhileACaptureSelectsOnIt) {
+  EXPECT_FALSE(HoverPreviewClosesAt(gfx::Vector2d(0, 0), false));
+  EXPECT_FALSE(HoverPreviewClosesAt(
+      gfx::Vector2d(kHoverLinkReach, -kHoverLinkReach), false));
+  EXPECT_TRUE(HoverPreviewClosesAt(gfx::Vector2d(kHoverLinkReach + 1, 0), false));
+  EXPECT_TRUE(HoverPreviewClosesAt(gfx::Vector2d(0, -kHoverLinkReach - 1), false));
+  EXPECT_TRUE(HoverPreviewClosesAt(gfx::Vector2d(-300, 0), false));
+  EXPECT_FALSE(HoverPreviewClosesAt(gfx::Vector2d(-300, 0), true));
+  EXPECT_FALSE(HoverPreviewClosesAt(gfx::Vector2d(100, 200), true));
+}
+
+// Once a Capture has selected on a hover preview, the watch measures from the
+// card, so the preview stays while the pointer is on the card after the capture ends and closes once it leaves it.
+TEST(CluPeekRulesTest, AfterACaptureAHoverPreviewMeasuresFromTheCard) {
+  const gfx::Rect card(100, 50, 800, 600);
+  EXPECT_FALSE(HoverPreviewLeftCard(card, card.CenterPoint()));
+  EXPECT_FALSE(HoverPreviewLeftCard(card, gfx::Point(100, 50)));
+  EXPECT_FALSE(HoverPreviewLeftCard(card, gfx::Point(899, 649)));
+  EXPECT_FALSE(HoverPreviewLeftCard(
+      card, gfx::Point(100 - kHoverLinkReach, 50 - kHoverLinkReach)));
+  EXPECT_FALSE(HoverPreviewLeftCard(
+      card, gfx::Point(899 + kHoverLinkReach - 1, 649 + kHoverLinkReach - 1)));
+  EXPECT_TRUE(HoverPreviewLeftCard(card, gfx::Point(100 - kHoverLinkReach - 1, 300)));
+  EXPECT_TRUE(HoverPreviewLeftCard(card, gfx::Point(500, 50 - kHoverLinkReach - 1)));
+  EXPECT_TRUE(HoverPreviewLeftCard(card, gfx::Point(900 + kHoverLinkReach, 300)));
+  EXPECT_TRUE(HoverPreviewLeftCard(card, gfx::Point(500, 650 + kHoverLinkReach)));
+  EXPECT_TRUE(HoverPreviewLeftCard(card, gfx::Point(0, 0)));
+  // No card (junk layout): any cursor away from the origin closes.
+  EXPECT_TRUE(HoverPreviewLeftCard(gfx::Rect(), gfx::Point(500, 300)));
+}
+
+// Shift held over a link opens its hover preview over the link; the click that follows lands on the preview's scrim
+// or card. That Shift press keeps the preview as the clicked Peek; a press without Shift, off the link, or on a Peek
+// the user already clicked open does not.
+TEST(CluPeekRulesTest, AShiftPressOnTheLinkKeepsItsHoverPreview) {
+  const gfx::Point link(400, 300);
+  EXPECT_TRUE(OnHoverLink(link, link));
+  EXPECT_TRUE(OnHoverLink(link, gfx::Point(412, 288)));
+  EXPECT_FALSE(OnHoverLink(link, gfx::Point(413, 300)));
+  EXPECT_FALSE(OnHoverLink(link, gfx::Point(400, 287)));
+
+  const auto keeps = [&](bool from_hover, bool left_button, bool shift, bool other_keys, const gfx::Point& cursor,
+                          bool on_close) {
+    return KeepsHoverPreview(from_hover, left_button, shift, other_keys, link, cursor, on_close);
+  };
+  EXPECT_TRUE(keeps(/*from_hover=*/true, /*left_button=*/true, /*shift=*/true, /*other_keys=*/false,
+                    gfx::Point(405, 302), /*on_close=*/false));
+  EXPECT_FALSE(keeps(true, true, /*shift=*/false, false, link, false));
+  EXPECT_FALSE(keeps(true, true, true, false, gfx::Point(100, 300), false));
+  EXPECT_FALSE(keeps(/*from_hover=*/false, true, true, false, link, false));
+  // A link near the page's right edge can sit under the rail: Close Peek there still closes. Under Open as tab or
+  // Open in split (still at opacity 0 for 108 ms) the caller passes on_close false, so the preview is kept.
+  EXPECT_FALSE(keeps(true, true, true, false, link, /*on_close=*/true));
+}
+
+// Only the plain Shift+click is the click on the link: a right or middle button press with Shift (the context menu,
+// Copy Link) and Control+Shift (the Mac context-menu click), Command+Shift or Option+Shift go to the page as before.
+TEST(CluPeekRulesTest, AnotherButtonOrKeyWithShiftKeepsNoHoverPreview) {
+  const gfx::Point link(400, 300);
+  EXPECT_FALSE(KeepsHoverPreview(/*from_hover=*/true, /*left_button=*/false, /*shift=*/true, /*other_keys=*/false,
+                                 link, link, /*on_close=*/false));
+  EXPECT_FALSE(KeepsHoverPreview(/*from_hover=*/true, /*left_button=*/true, /*shift=*/true, /*other_keys=*/true,
+                                 link, link, /*on_close=*/false));
+  EXPECT_FALSE(KeepsHoverPreview(/*from_hover=*/true, /*left_button=*/false, /*shift=*/true, /*other_keys=*/true,
+                                 link, link, /*on_close=*/false));
+}
+
+// The rail (Rail in PeekChrome.tsx): 13 right of the card, the first 34 button centered 24.25 below its top, three on
+// a 43 pitch, pulled in to stay 4 inside a narrow window. Close Peek is the first button only.
+TEST(CluPeekRulesTest, TheRailSitsRightOfTheCardInsideTheWindow) {
+  const gfx::Rect card(100, 50, 800, 600);
+  const gfx::Rect rail = PeekRailRect(card, 1280);
+  EXPECT_EQ(rail.x(), 913);
+  EXPECT_EQ(rail.width(), 34);
+  EXPECT_EQ(rail.y(), 57);
+  EXPECT_EQ(rail.bottom(), 178);
+  EXPECT_TRUE(rail.Contains(gfx::Point(930, 74)));
+  EXPECT_FALSE(card.Contains(rail.origin()));
+  EXPECT_EQ(PeekRailRect(card, 920).x(), 920 - 34 - 4);
+
+  const gfx::Rect close = PeekCloseButtonRect(card, 1280);
+  EXPECT_EQ(close.x(), 913);
+  EXPECT_EQ(close.width(), 34);
+  EXPECT_EQ(close.y(), 57);
+  EXPECT_EQ(close.bottom(), 92);
+  EXPECT_TRUE(close.Contains(gfx::Point(930, 74)));
+  // Open as tab (centered 43 lower) and Open in split are outside it.
+  EXPECT_FALSE(close.Contains(gfx::Point(930, 117)));
+  EXPECT_FALSE(close.Contains(gfx::Point(930, 160)));
+  EXPECT_TRUE(rail.Contains(gfx::Point(930, 160)));
+  EXPECT_EQ(PeekCloseButtonRect(card, 920).x(), 920 - 34 - 4);
+}
+
+TEST(CluPeekRulesTest, ASizedPopupKeepsThePeekItAnswersTo) {
+  EXPECT_TRUE(PeekKeepsForPopup(PeekDisposition::kNewPopup, true));
+  EXPECT_FALSE(PeekKeepsForPopup(PeekDisposition::kNewPopup, false));
+  EXPECT_FALSE(PeekKeepsForPopup(PeekDisposition::kForegroundTab, true));
+  EXPECT_FALSE(PeekKeepsForPopup(PeekDisposition::kNewWindow, false));
+}
+
+TEST(CluPeekRulesTest, EscGoesToThePageFirst) {
+  const base::TimeTicks start = base::TimeTicks() + base::Seconds(100);
+  PeekEscape esc;
+  // The page sees the first Esc; left alone, it closes the Peek.
+  EXPECT_FALSE(esc.Pressed(start, false, false));
+  EXPECT_TRUE(esc.LeftByPage(false));
+
+  // The page kept it (its own lightbox): a slow second Esc goes to the page again, a quick one closes the Peek.
+  esc.Reset();
+  EXPECT_FALSE(esc.Pressed(start, false, false));
+  EXPECT_FALSE(esc.Pressed(start + base::Seconds(2), false, false));
+  EXPECT_TRUE(esc.Pressed(start + base::Seconds(2) + base::Milliseconds(300), false, false));
+  // Closing starts over.
+  EXPECT_FALSE(esc.Pressed(start + base::Seconds(3), false, false));
+}
+
+TEST(CluPeekRulesTest, EscThatClosesADialogInThePageKeepsThePeek) {
+  const base::TimeTicks start = base::TimeTicks() + base::Seconds(100);
+  PeekEscape esc;
+  EXPECT_FALSE(esc.Pressed(start, false, /*page_will_close=*/true));
+  EXPECT_FALSE(esc.LeftByPage(false));
+  // The dialog is gone: the next one closes the Peek.
+  EXPECT_FALSE(esc.Pressed(start + base::Seconds(2), false, false));
+  EXPECT_TRUE(esc.LeftByPage(false));
+}
+
+TEST(CluPeekRulesTest, AHeldEscIsOnePress) {
+  const base::TimeTicks start = base::TimeTicks() + base::Seconds(100);
+  PeekEscape esc;
+  // A repeat of an Esc pressed before the Peek had the keys.
+  EXPECT_FALSE(esc.Pressed(start, true, false));
+  EXPECT_FALSE(esc.LeftByPage(true));
+  // The page kept the press; its repeats, left alone, close nothing.
+  EXPECT_FALSE(esc.Pressed(start, false, false));
+  EXPECT_FALSE(esc.Pressed(start + base::Milliseconds(500), true, false));
+  EXPECT_FALSE(esc.LeftByPage(true));
+}
+
+// A clicked Peek asks like a tab; a hover preview waits for the click that keeps it.
+TEST(CluPeekRulesTest, OnlyAHoverPreviewHoldsACameraOrMicRequest) {
+  EXPECT_EQ(MediaRequestInPeek(/*hover_preview=*/false), PeekMediaRequest::kAsk);
+  EXPECT_EQ(MediaRequestInPeek(/*hover_preview=*/true),
+            PeekMediaRequest::kHoldUntilKept);
+}
+
+// A window a hover preview's page opens would escape that hold, with an activation or
+// without one. Only the browser's own UI opens one from a preview.
+TEST(CluPeekRulesTest, AHoverPreviewOpensNoWindowThePageAskedFor) {
+  EXPECT_FALSE(PeekMayOpenWindow(/*hover_preview=*/true, /*renderer_initiated=*/true));
+  EXPECT_TRUE(PeekMayOpenWindow(/*hover_preview=*/true, /*renderer_initiated=*/false));
+  EXPECT_TRUE(PeekMayOpenWindow(/*hover_preview=*/false, /*renderer_initiated=*/true));
+  EXPECT_TRUE(PeekMayOpenWindow(/*hover_preview=*/false, /*renderer_initiated=*/false));
+}
+
+TEST(CluPeekRulesTest, APopupWithoutAGestureIsBlockedUnlessTheSiteMayOpenThem) {
+  EXPECT_TRUE(PeekBlocksPopup(/*renderer_initiated=*/true, /*user_gesture=*/false, /*site_allowed=*/false));
+  EXPECT_FALSE(PeekBlocksPopup(/*renderer_initiated=*/true, /*user_gesture=*/true, /*site_allowed=*/false));
+  EXPECT_FALSE(PeekBlocksPopup(/*renderer_initiated=*/true, /*user_gesture=*/false, /*site_allowed=*/true));
+  EXPECT_FALSE(PeekBlocksPopup(/*renderer_initiated=*/false, /*user_gesture=*/false, /*site_allowed=*/false));
 }
 
 }  // namespace

@@ -1,16 +1,30 @@
-// FakeBridge handlers of M6 (docs/chromium/m6.md): split view, the drop preview, the media card and the Peek, answered
+// FakeBridge handlers for split view: the drop preview, the media card and the Peek, answered
 // the way CluWindowMultitask does on Chromium. Two panes are Chromium's split, which draws their chrome, so splitView
 // carries their rects with empty bars and no dividers; pane rects follow MultiContentsView's layout: flush with the
 // page card, a 10 DIP resize area between them. Three or four panes sit at even shares with the same gap,
 // each page under a PANE_BAR bar the frame draws (CluShell::ExtraPaneRects).
 import { MAX_PANES, PANE_BAR, SPLIT_DROP_SURFACE, SPLIT_FULL_TOAST, sumsToOne, type SplitEdge } from '../../../shared/split'
 import type { CluState, OverlaySurfaceState, TabState } from '../../../shared/state'
+import type { CommandMode } from '../../../shared/ipc/command'
+import type { PeekReader } from '../../../shared/state/multitask'
 import type { Rect, SplitNode } from '../../../shared/types'
 
 export const FAKE_MAX_PANES = MAX_PANES
 export const FAKE_SPLIT_FULL_TOAST = SPLIT_FULL_TOAST
 /** MultiContentsResizeArea between the two panes, and the gap between three or four. */
 export const RESIZE_AREA = 10
+
+const FAKE_ARTICLE: PeekReader = {
+  title: 'The case for slow software',
+  byline: '',
+  minutes: 8,
+  blocks: [
+    { kind: 'p', text: 'Most tools get faster every year and somehow feel more frantic. The ones people keep for a decade tend to share a trait: they wait for you.' },
+    { kind: 'p', text: "A good sidebar is one of those quiet things. It holds your place, keeps the day's tabs apart from the ones you live in, and gets out of the way." },
+    { kind: 'h', text: 'Waiting well' },
+    { kind: 'p', text: 'Slow software is not slow to respond. It is slow to interrupt, slow to change under your hands, and slow to ask for attention it has not earned.' }
+  ]
+}
 
 export interface MultitaskDeps {
   state(): CluState
@@ -22,7 +36,7 @@ export interface MultitaskDeps {
   toast(windowId: string, text: string): void
   openSurface(windowId: string, spec: Omit<OverlaySurfaceState, 'instanceId' | 'slot' | 'openedFrom' | 'layer'> & { layer?: OverlaySurfaceState['layer'] }): string
   closeSurface(windowId: string, instanceId: string): void
-  openBar(windowId: string, mode: 'new-tab' | 'edit-url' | 'split-add' | 'mini'): void
+  openBar(windowId: string, mode: CommandMode): void
   fail(code: string, reason?: string): unknown
 }
 
@@ -94,9 +108,10 @@ export function createFakeMultitask(d: MultitaskDeps) {
   function refreshMedia(windowId: string, shown: readonly string[]): void {
     if (held && shown.includes(held)) held = null
     const tabs = Object.values(d.state().tabs)
-    const playing = tabs.find((t) => !shown.includes(t.id) && t.mediaPlaying && (t.audible || t.muted))
-    const card = held && tabOf(held) ? held : (playing?.id ?? null)
+    const playing = tabs.filter((t) => !shown.includes(t.id) && t.mediaPlaying && (t.audible || t.muted)).map((t) => t.id)
+    const [card = null, ...behind] = held && tabOf(held) ? [held, ...playing.filter((id) => id !== held)] : playing
     if (win(windowId)?.mediaTabId !== card) d.set(['windows', windowId, 'mediaTabId'], card)
+    if (win(windowId)?.mediaBehind.join() !== behind.slice(0, 3).join()) d.set(['windows', windowId, 'mediaBehind'], behind.slice(0, 3))
   }
 
   /** windows[id].splitView and activeSplitId follow the active tab. */
@@ -305,12 +320,36 @@ export function createFakeMultitask(d: MultitaskDeps) {
     // The fake has no media session; the browser hands these to the page's (content::MediaSession).
     'media.previous': (p: { tabId: string }) => (tabOf(p.tabId) ? null : d.fail('not-found')),
     'media.next': (p: { tabId: string }) => (tabOf(p.tabId) ? null : d.fail('not-found')),
+    'media.seek': (p: { tabId: string; positionMs: number }) => {
+      const tab = tabOf(p.tabId)
+      if (!tab?.mediaPosition) return d.fail('not-found')
+      d.set(['tabs', p.tabId, 'mediaPosition'], { ...tab.mediaPosition, positionMs: Math.min(p.positionMs, tab.mediaPosition.durationMs), at: Date.now() })
+      return null
+    },
+    'media.pictureInPicture': (p: { tabId: string }) => {
+      const tab = tabOf(p.tabId)
+      if (!tab) return d.fail('not-found')
+      d.set(['tabs', p.tabId, 'pip'], 'manual')
+      return null
+    },
+    'media.dismiss': (p: { tabId: string }) => {
+      const tab = tabOf(p.tabId)
+      if (!tab || (!tab.mediaPlaying && held !== p.tabId)) return d.fail('not-found')
+      if (held === p.tabId) held = null
+      d.set(['tabs', p.tabId, 'mediaPlaying'], false)
+      return null
+    },
     'media.focus': (p: { tabId: string }, { windowId }: { windowId: string }) => {
       if (!tabOf(p.tabId)) return d.fail('not-found')
       d.activate(windowId, p.tabId)
       return null
     },
     'peek.close': (_p: unknown, { windowId }: { windowId: string }) => {
+      d.set(['windows', windowId, 'peek'], null)
+      return null
+    },
+    // The fake has no Capture, so a press on the scrim always closes.
+    'peek.scrimClose': (_p: unknown, { windowId }: { windowId: string }) => {
       d.set(['windows', windowId, 'peek'], null)
       return null
     },
@@ -323,12 +362,26 @@ export function createFakeMultitask(d: MultitaskDeps) {
       return null
     },
     'peek.nav': (_p: unknown, { windowId }: { windowId: string }) => (win(windowId)?.peek ? null : d.fail('not-found')),
+    // The page is a view of its own in the browser; the harness draws none.
+    'peek.swipe': () => null,
+    'peek.copyUrl': (_p: unknown, { windowId }: { windowId: string }) => {
+      if (!win(windowId)?.peek) return d.fail('not-found')
+      d.toast(windowId, 'Copied Current URL')
+      return null
+    },
+    // Reader in Peek: the fake has no page to read, so it shows a fixed article (the browser reads the Peek page's).
+    'peek.reader': (p: { on: boolean }, { windowId }: { windowId: string }) => {
+      if (d.state().settings.global['beta.peekReader'] !== true) return d.fail('rejected', 'reader-off')
+      if (!win(windowId)?.peek) return d.fail('not-found')
+      d.set(['windows', windowId, 'peek', 'reader'], p.on ? FAKE_ARTICLE : null)
+      return null
+    },
     'peek.animationDone': () => null
   }
 
-  /** Table commands of M6, as CluWindowMultitask::Dispatch runs them; false when not one of them. */
+  /** Table commands of split and media, as CluWindowMultitask::Dispatch runs them; false when not one of them. */
   function runCommand(windowId: string, id: string): boolean {
-    if (id === 'split.add' || id === 'split.addToSplit' || id === 'split.openInSplit') {
+    if (id === 'split.add' || id === 'split.addRight' || id === 'split.addBottom' || id === 'split.addToSplit' || id === 'split.openInSplit') {
       const split = shownSplit(windowId)
       if (split && parts(split.root).ids.length >= FAKE_MAX_PANES) d.toast(windowId, FAKE_SPLIT_FULL_TOAST)
       else d.openBar(windowId, 'split-add')
@@ -338,9 +391,14 @@ export function createFakeMultitask(d: MultitaskDeps) {
     if (!split) return id.startsWith('split.')
     const ids = parts(split.root).ids
     const current = win(windowId)?.activeTabId ?? ''
-    if (id === 'split.separate') removePane(windowId, current, false)
+    if (id === 'split.separate' || id === 'split.closePane') removePane(windowId, current, id === 'split.closePane')
+    else if (id === 'split.rotate') arrange(windowId, split.id, ids, parts(split.root).dir === 'row' ? 'col' : 'row')
     else if (id === 'split.next' || id === 'split.prev') focusTab(windowId, ids[(ids.indexOf(current) + (id === 'split.next' ? 1 : -1) + ids.length) % ids.length])
-    else if (/^split\.focus[1-4]$/.test(id)) focusTab(windowId, ids[Number(id.slice(-1)) - 1])
+    else if (/^split\.focus(Left|Right|Up|Down)$/.test(id)) {
+      const along = parts(split.root).dir === 'row' ? ['split.focusLeft', 'split.focusRight'] : ['split.focusUp', 'split.focusDown']
+      const pane = along.includes(id) ? ids[ids.indexOf(current) + (id === along[1] ? 1 : -1)] : undefined
+      if (pane) focusTab(windowId, pane)
+    } else if (/^split\.focus[1-4]$/.test(id)) focusTab(windowId, ids[Number(id.slice(-1)) - 1])
     else return false
     return true
   }

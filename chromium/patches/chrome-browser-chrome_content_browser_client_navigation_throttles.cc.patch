@@ -27,7 +27,7 @@ index 1dc3fdf54fb9acdbba0450b349e3de3eb0ed3225..6c953d195db0f09f15783aa0b8ef5169
  
    pwc::PwcNavigationThrottle::MaybeCreateAndAdd(registry);
 +
-+  // Clu: cross-host link clicks in pinned tabs open in Peek (docs/chromium/m6.md).
++  // Clu: cross-host link clicks in pinned tabs open in Peek.
 +  clu::MaybeAddPeekThrottle(registry);
  }
  

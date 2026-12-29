@@ -6,9 +6,15 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <tuple>
+#include <utility>
 #include <vector>
 
+#include "base/apple/bundle_locations.h"
+#include "base/files/file_util.h"
+#include "base/files/scoped_temp_dir.h"
 #include "base/functional/bind.h"
+#include "base/functional/callback_helpers.h"
 #include "base/json/json_reader.h"
 #include "base/json/json_writer.h"
 #include "base/run_loop.h"
@@ -18,18 +24,25 @@
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/string_split.h"
 #include "base/strings/utf_string_conversions.h"
+#include "base/test/bind.h"
 #include "base/test/run_until.h"
 #include "base/test/test_future.h"
+#include "base/threading/thread_restrictions.h"
 #include "base/time/time.h"
 #include "base/values.h"
+#include "base/version_info/version_info.h"
 #include "build/build_config.h"
 #include "chrome/app/chrome_command_ids.h"
+#include "chrome/browser/autocomplete/shortcuts_backend_factory.h"
 #include "chrome/browser/history/history_service_factory.h"
+#include "chrome/browser/notifications/notification_display_service_tester.h"
+#include "chrome/browser/notifications/notification_handler.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/search_engines/template_url_service_factory.h"
 #include "chrome/browser/ui/browser_commands.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
+#include "chrome/common/pref_names.h"
 #include "chrome/test/base/in_process_browser_test.h"
 #include "chrome/test/base/search_test_utils.h"
 #include "chrome/test/base/ui_test_utils.h"
@@ -39,11 +52,21 @@
 #include "clu/browser/model/clu_model_service.h"
 #include "clu/browser/model/clu_tab_node.h"
 #include "clu/browser/model/clu_tab_tree.h"
+#include "clu/browser/multitask/clu_multitask_hooks.h"
+#include "clu/browser/multitask/clu_split_rules.h"
+#include "clu/browser/site/clu_page_watch_rules.h"
 #include "clu/browser/settings/clu_app_settings.h"
+#include "clu/browser/site/clu_site_key.h"
 #include "clu/browser/spaces/clu_spaces_service.h"
 #include "clu/browser/ui/views/frame/clu_shell.h"
 #include "clu/browser/ui/webui/clu_command_bar.h"
+#include "clu/browser/ui/webui/clu_framed_capture.h"
+#include "clu/browser/ui/webui/clu_full_page_capture.h"
+#include "clu/browser/ui/webui/clu_page_watch.h"
+#include "clu/browser/ui/webui/clu_crash_notice.h"
 #include "clu/browser/ui/webui/clu_space_actions.h"
+#include "clu/browser/ui/webui/clu_window_site.h"
+#include "clu/browser/ui/webui/clu_window_multitask.h"
 #include "clu/browser/ui/webui/clu_window_state.h"
 #include "clu/common/clu_urls.h"
 #include "components/history/core/browser/history_service.h"
@@ -53,11 +76,16 @@
 #include "components/input/native_web_keyboard_event.h"
 #include "components/keyed_service/core/service_access_type.h"
 #include "components/omnibox/browser/autocomplete_match.h"
+#include "components/omnibox/browser/shortcuts_backend.h"
+#include "components/policy/core/common/policy_pref_names.h"
 #include "components/prefs/pref_service.h"
 #include "components/search_engines/template_url.h"
 #include "components/search_engines/template_url_data.h"
 #include "components/search_engines/template_url_service.h"
 #include "components/tabs/public/tab_interface.h"
+#include "content/public/browser/context_menu_params.h"
+#include "content/public/browser/navigation_handle.h"
+#include "content/public/browser/reload_type.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/render_widget_host.h"
 #include "content/public/browser/render_widget_host_view.h"
@@ -70,7 +98,10 @@
 #include "net/test/embedded_test_server/http_response.h"
 #include "third_party/blink/public/common/input/web_input_event.h"
 #include "third_party/blink/public/common/input/web_mouse_event.h"
+#include "third_party/blink/public/mojom/context_menu/context_menu.mojom.h"
 #include "third_party/skia/include/core/SkColor.h"
+#include "ui/accessibility/platform/assistive_tech.h"
+#include "ui/accessibility/platform/ax_platform.h"
 #include "ui/base/base_window.h"
 #include "ui/base/clipboard/clipboard.h"
 #include "ui/base/clipboard/test/clipboard_test_util.h"
@@ -80,14 +111,19 @@
 #include "ui/events/keycodes/dom/dom_key.h"
 #include "ui/events/keycodes/keyboard_codes.h"
 #include "ui/gfx/canvas.h"
+#include "ui/gfx/codec/png_codec.h"
 #include "ui/gfx/font_list.h"
 #include "ui/gfx/image/image.h"
+#include "ui/menus/simple_menu_model.h"
+#include "ui/message_center/public/cpp/notification.h"
+#include "ui/message_center/public/cpp/notification_delegate.h"
 #include "ui/views/controls/webview/webview.h"
+#include "ui/views/widget/any_widget_observer.h"
+#include "ui/views/widget/widget.h"
 #include "url/gurl.h"
 
-// The CluCommand* checks of the M5 "Done when" row (docs/chromium/PLAN.md section 6): docs/PLAN.md 12.8 on Chromium,
-// against the real overlay WebUI, Chromium's HistoryService, TemplateURLService and AutocompleteController. The
-// boxes each test covers are in docs/chromium/acceptance-map.md.
+// The command bar against the real overlay WebUI, Chromium's HistoryService, TemplateURLService and
+// AutocompleteController.
 namespace clu {
 namespace {
 
@@ -577,13 +613,14 @@ IN_PROC_BROWSER_TEST_F(CluCommandBrowserTest,
 
 // 12.8 box 4 ---------------------------------------------------------------------------------------------------------
 
-// Palette commands the harbor page's state hides: Separate needs a split, Turn on the blocker needs it off for the
-// site, Toggle Site tweaks needs a tweak (M6 and M7), Check for Updates needs an updater, which a test build lacks
-// (M12; CluUpdateBrowserTest covers the row with one), Previous Space needs a space before the first
+// Palette commands the harbor page's state hides: the pane commands need a split, Picture in Picture a video, Turn on
+// the blocker needs it off for the site, Toggle Site tweaks needs a tweak, Check for Updates needs an updater, which a test build lacks
+// (CluUpdateBrowserTest covers the row with one), Previous Space needs a space before the first
 // (CluCommandSpaceStepsNeedASpaceThatWay).
 constexpr std::string_view kHiddenHere[] = {
-    "split.separate", "blocking.turnOn", "tweaks.toggle", "platform.checkForUpdates",
-    "spaces.prev",
+    "split.closePane", "split.separate", "split.rotate",
+    "media.pictureInPicture", "blocking.turnOn", "tweaks.toggle", "platform.checkForUpdates",
+    "spaces.prev", "translate.original",
 };
 
 // Commands the run below skips because they put up a native dialog or window that a browser test cannot dismiss (Reveal
@@ -592,11 +629,12 @@ constexpr std::string_view kHiddenHere[] = {
 // chords.
 constexpr std::string_view kListedOnly[] = {
     "page.print", "page.savePage", "platform.openFile", "browsingData.open",
-    "page.devtools", "window.new", "window.newPrivate", "platform.showLogs",
+    "page.devtools", "window.new", "window.newPrivate", "window.newBlank", "platform.showLogs",
     "page.clearCookiesAndRefresh", "page.clearCacheAndRefresh",
+    "page.clearSiteDataAndRefresh", "page.inspect", "page.viewSource",
 };
 
-// Fix pass (docs/chromium/fixes.md, leftovers 3): Next and Previous Space are listed only when a space lies that way
+// Fix pass (leftovers 3): Next and Previous Space are listed only when a space lies that way
 // (they never wrap), so a window with one space lists neither. The chord stays reserved for the window either way.
 IN_PROC_BROWSER_TEST_F(CluCommandBrowserTest,
                        CluCommandSpaceStepsNeedASpaceThatWay) {
@@ -709,6 +747,7 @@ IN_PROC_BROWSER_TEST_F(CluCommandBrowserTest,
   }
   EXPECT_TRUE(providers.contains(CluCommandHandler::kSpacesProvider));
   EXPECT_TRUE(providers.contains(CluCommandHandler::kMoveTabProvider));
+  EXPECT_TRUE(providers.contains(CluCommandHandler::kOpenInSpaceProvider));
   EXPECT_TRUE(providers.contains(CluCommandHandler::kEngineProvider));
   window().CloseCommandBar();
 
@@ -734,10 +773,18 @@ IN_PROC_BROWSER_TEST_F(CluCommandBrowserTest,
                      mojom::CommandResultCommand::New("command", id)));
     EXPECT_TRUE(IsOk(result)) << id;
     EXPECT_EQ(ExecuteError(result), "") << id;
-    if (id == "split.add") {
-      // Add Split View reopens the bar in split-add mode (docs/chromium/m6.md).
+    if (id == "split.add" || id == "split.addRight" ||
+        id == "split.addBottom") {
+      // Add Split View reopens the bar in split-add mode.
       ASSERT_TRUE(window().command_session()) << id;
       EXPECT_EQ(window().command_session()->mode, "split-add");
+      window().CloseCommandBar();
+      continue;
+    }
+    if (id == "commandbar.ask") {
+      // The same bar, now for a question.
+      ASSERT_TRUE(window().command_session()) << id;
+      EXPECT_EQ(window().command_session()->mode, "ask");
       window().CloseCommandBar();
       continue;
     }
@@ -791,6 +838,31 @@ IN_PROC_BROWSER_TEST_F(CluCommandBrowserTest,
                        two.value())))));
   EXPECT_TRUE(
       base::test::RunUntil([&] { return window().space_id() == two.value(); }));
+}
+
+// "Open in Two" opens the page as a new tab of Two and lands on it; the page stays where it was.
+IN_PROC_BROWSER_TEST_F(CluCommandBrowserTest,
+                       CluCommandBarOpensThePageInAnotherSpace) {
+  const std::string row = Open("/command/harbor.html");
+  const GURL url = window().ActiveTab()->GetContents()->GetLastCommittedURL();
+  base::expected<std::string, SpacesError> two = space_actions::CreateSpace(
+      &window(), std::string("Two"), std::nullopt, std::nullopt, std::nullopt);
+  ASSERT_TRUE(two.has_value());
+  ASSERT_TRUE(window().ShowSpace(CluSpacesService::Get()->list().spaces()[0].id));
+  ASSERT_TRUE(window().ActivateRow(row));
+
+  const std::string session = OpenBar();
+  ASSERT_TRUE(IsOk(Execute(
+      session, mojom::CommandResult::NewProvided(
+                   mojom::CommandResultProvided::New(
+                       "provided", CluCommandHandler::kOpenInSpaceProvider,
+                       two.value())))));
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return window().space_id() == two.value() && window().ActiveTab() &&
+           window().ActiveTab()->GetContents()->GetVisibleURL() == url;
+  }));
+  EXPECT_NE(window().ActiveRowId(), row);
+  EXPECT_TRUE(window().model()->tree().Get(row));
 }
 
 // While a Clear can still be undone, its tabs are off the Today list,
@@ -917,6 +989,44 @@ IN_PROC_BROWSER_TEST_F(CluCommandBrowserTest,
   results.Wait();
 }
 
+// rows176: chrome://, about: and rio:// pages typed in the Cmd+T bar open the page, as Chromium's classifier treats
+// them, instead of a search for the text.
+IN_PROC_BROWSER_TEST_F(CluCommandBrowserTest,
+                       CluCommandTypedInternalPagesOpenInsteadOfSearching) {
+  UseFixtureEngine();
+  const struct {
+    const char* typed;
+    const char* lands;
+  } kCases[] = {
+      {"chrome://version", "chrome://version/"},
+      // about:flags loads chrome://flags, as the omnibox's fixup makes it.
+      {"about:flags", "chrome://flags/"},
+      // rio://settings is the alias for Chromium's settings.
+      {"rio://settings", "chrome://settings/"},
+  };
+  for (const auto& c : kCases) {
+    SCOPED_TRACE(c.typed);
+    OpenBar();
+    content::TestNavigationObserver opened{GURL(c.lands)};
+    opened.StartWatchingNewWebContents();
+    Type(c.typed);
+    const std::vector<std::string> rows =
+        RowsWhen(base::BindRepeating([](const std::vector<std::string>& rows) {
+          return !rows.empty() && rows[0].starts_with("navigate|top|");
+        }));
+    // No row searches the fixture engine for the URL's text.
+    for (const std::string& row : rows) {
+      EXPECT_FALSE(row.starts_with("search|")) << row;
+    }
+    content::SimulateKeyPress(overlay(), ui::DomKey::ENTER, ui::DomCode::ENTER,
+                              ui::VKEY_RETURN, false, false, false, false);
+    opened.Wait();
+    EXPECT_TRUE(opened.last_navigation_succeeded());
+    EXPECT_EQ(strip().GetActiveWebContents()->GetLastCommittedURL(),
+              GURL(c.lands));
+  }
+}
+
 // 12.8 box 6 and the history rows ------------------------------------------------------------------------------------
 
 IN_PROC_BROWSER_TEST_F(CluCommandBrowserTest,
@@ -978,6 +1088,69 @@ IN_PROC_BROWSER_TEST_F(CluCommandBrowserTest,
   for (const base::Value& key : *kept.FindList("deletes")) {
     EXPECT_NE(key.GetString(), Url("/command/harbor.html").spec());
   }
+}
+
+// A row picked for a typed text comes back with the next sync, and goes when its page leaves
+// history. An address typed in full, or a text that looks like a password in a URL, is not kept.
+IN_PROC_BROWSER_TEST_F(CluCommandBrowserTest,
+                       CluCommandPicksAreLearnedAndGoWithTheirHistory) {
+  history::HistoryService* service = history();
+  ui_test_utils::WaitForHistoryToLoad(service);
+  scoped_refptr<ShortcutsBackend> shortcuts =
+      ShortcutsBackendFactory::GetForProfile(browser()->GetProfile());
+  ASSERT_TRUE(shortcuts);
+  ASSERT_TRUE(base::test::RunUntil([&] { return shortcuts->initialized(); }));
+  Open("/command/inbox.html");
+  history::BlockUntilHistoryProcessesPendingRequests(service);
+  const std::string inbox = Url("/command/inbox.html").spec();
+  const auto pick = [&](const std::string& typed) {
+    const std::string session = OpenBar();
+    CallFuture done;
+    handler().Execute(
+        mojom::CommandExecuteInput::New(
+            session,
+            mojom::CommandResult::NewHistory(
+                mojom::CommandResultHistory::New("history", inbox, "Inbox")),
+            mojom::CommandExecuteInputDisposition::kDefault, typed),
+        done.GetCallback());
+    EXPECT_TRUE(IsOk(done.Take()));
+  };
+  const auto hits = [&] {
+    const base::DictValue synced = Sync(0);
+    int total = 0;
+    for (const base::Value& value : *synced.FindList("learned")) {
+      if (*value.GetDict().FindString("url") == inbox) {
+        total += value.GetDict().FindInt("hits").value_or(0);
+      }
+    }
+    return total;
+  };
+  EXPECT_EQ(hits(), 0);
+  pick("https://me:secret@host.test");
+  EXPECT_EQ(hits(), 0);
+  pick("inb");
+  EXPECT_EQ(hits(), 1);
+  pick("inb");
+  EXPECT_EQ(hits(), 2);
+  // What is typed in a space that keeps no history is not kept, though the page itself is known.
+  SpacePrivacyPatch privacy;
+  privacy.keep_no_history = true;
+  ASSERT_TRUE(CluSpacesService::Get()
+                  ->SetSpacePrivacy(window().space_id(), privacy)
+                  .has_value());
+  pick("inbo");
+  EXPECT_EQ(hits(), 2);
+  privacy.keep_no_history = false;
+  ASSERT_TRUE(CluSpacesService::Get()
+                  ->SetSpacePrivacy(window().space_id(), privacy)
+                  .has_value());
+
+  CallFuture deleted;
+  handler().DeleteEntry(mojom::CommandDeleteEntryInput::New(inbox),
+                        deleted.GetCallback());
+  ASSERT_TRUE(IsOk(deleted.Take()));
+  history::BlockUntilHistoryProcessesPendingRequests(service);
+  EXPECT_TRUE(base::test::RunUntil([&] { return hits() == 0; }));
 }
 
 // A sync that arrives while a read is running (the bar reopened at once, a second window's bar) waits for that read:
@@ -1097,7 +1270,7 @@ IN_PROC_BROWSER_TEST_F(CluCommandBrowserTest,
   EXPECT_EQ(SuggestionText(typed, u"fixture.test"), std::nullopt);
 }
 
-// Copy URL (04-command F9) -------------------------------------------------------------------------------------------
+// Copy URL -------------------------------------------------------------------------------------------
 
 IN_PROC_BROWSER_TEST_F(CluCommandBrowserTest,
                        CluCommandCopyUrlStripsTrackingAndSaysWhenThereIsNone) {
@@ -1115,6 +1288,17 @@ IN_PROC_BROWSER_TEST_F(CluCommandBrowserTest,
   EXPECT_EQ(read(), base::StrCat({"[Inbox (3) - Gmail](",
                                   Url("/command/inbox.html?id=1#top").spec(),
                                   ")"}));
+
+  // The link menu's Copy Link as Markdown: the link's own text, and nothing for a link no one can open elsewhere.
+  content::WebContents* page = window().ActiveTab()->GetContents();
+  content::ContextMenuParams on_link;
+  on_link.link_url = GURL("https://a.test/(x)?utm_source=y");
+  on_link.link_text = u"Read [this]";
+  ASSERT_TRUE(RunPageMenuCommand(kCopyLinkAsMarkdownCommandId, page, on_link));
+  EXPECT_EQ(read(), "[Read \\[this\\]](https://a.test/%28x%29)");
+  on_link.link_url = GURL("file:///etc/hosts");
+  ASSERT_TRUE(RunPageMenuCommand(kCopyLinkAsMarkdownCommandId, page, on_link));
+  EXPECT_EQ(read(), "[Read \\[this\\]](https://a.test/%28x%29)");
 
   // The handler's own answer, for a row given by id.
   CallFuture copied;
@@ -1169,15 +1353,354 @@ IN_PROC_BROWSER_TEST_F(CluCommandBrowserTest,
   EXPECT_TRUE(chrome::IsCommandEnabled(window().browser(),
                                        IDC_SHARING_HUB_SCREENSHOT));
   EXPECT_TRUE(window().TakeScreenshot());
+  EXPECT_TRUE(window().IsCapturingScreenshot());
 }
 
-// File ▸ Capture… ⇧⌘2 runs the same region capture as the Screenshot tile: Chromium's own command.
+// File ▸ Capture… ⇧⌘2 runs the same region capture as the Screenshot tile, through TakeScreenshot(): a window with
+// no page says "Nothing to capture here" rather than starting a capture on its hidden placeholder.
 IN_PROC_BROWSER_TEST_F(CluCommandBrowserTest,
                        CluCommandFileCaptureRunsChromiumsRegionCapture) {
+  auto last_toast = [&] {
+    const base::DictValue state = window().CurrentState();
+    const base::ListValue* toasts = state.FindDict("windows")
+                                        ->FindDict(window().window_id())
+                                        ->FindList("toasts");
+    const std::string* text =
+        toasts && !toasts->empty()
+            ? toasts->back().GetDict().FindString("text")
+            : nullptr;
+    return text ? *text : std::string();
+  };
   Open("/command/inbox.html");
-  EXPECT_EQ(ChromeCommandFor("page.capture"), IDC_SHARING_HUB_SCREENSHOT);
+  EXPECT_EQ(ChromeCommandFor("page.capture"), 0);
   EXPECT_TRUE(window().CanRunCommand("page.capture"));
   EXPECT_TRUE(window().RunCommand("page.capture"));
+  EXPECT_NE(last_toast(), "Nothing to capture here");
+  EXPECT_TRUE(window().IsCapturingScreenshot());
+
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    if (window().ActiveTab()) {
+      std::ignore = window().RunCommand("tabs.close");
+    }
+    return !window().ActiveTab();
+  }));
+  EXPECT_TRUE(window().CanRunCommand("page.capture"));
+  EXPECT_TRUE(window().RunCommand("page.capture"));
+  EXPECT_EQ(last_toast(), "Nothing to capture here");
+  EXPECT_FALSE(window().IsCapturingScreenshot());
+}
+
+// File ▸ Capture with Background: the visible page goes to the clipboard with a margin all round.
+IN_PROC_BROWSER_TEST_F(CluCommandBrowserTest,
+                       CluCommandCaptureWithBackgroundFramesThePage) {
+  Open("/theme/tall.html");
+  content::RenderWidgetHostView* view =
+      window().ActiveTab()->GetContents()->GetRenderWidgetHostView();
+  const float scale = view->GetDeviceScaleFactor();
+  const gfx::Size size = view->GetViewBounds().size();
+  views::NamedWidgetShownWaiter shown(views::test::AnyWidgetTestPasskey{},
+                                      "ScreenshotCapturedBubble");
+  EXPECT_TRUE(window().RunCommand("page.captureFramed"));
+  // The dialog opens on the picture and draws it as asked; its Copy closes it.
+  ASSERT_TRUE(
+      base::test::RunUntil([&] { return !!window().framed_capture(); }));
+  base::test::TestFuture<std::string, bool> preview;
+  window().framed_capture()->Preview(
+      {.background = PictureLook::Background::kColor, .hue = 120}, true,
+      preview.GetCallback());
+  EXPECT_TRUE(preview.Get<0>().starts_with("data:image/png;base64,"));
+  EXPECT_TRUE(window().CopyFramed({}, /*mark=*/true));
+  views::Widget* bubble = shown.WaitIfNeededAndGet();
+  ASSERT_TRUE(bubble);
+  const SkBitmap picture = gfx::PNGCodec::Decode(ui::clipboard_test_util::ReadPng(
+      ui::Clipboard::GetForCurrentThread(), ui::ClipboardBuffer::kCopyPaste,
+      nullptr));
+  EXPECT_GT(picture.width(), size.width() * scale * 1.1);
+  EXPECT_GT(picture.height(), size.height() * scale);
+  EXPECT_FALSE(window().framed_capture());
+  EXPECT_FALSE(window().CopyFramed({}, /*mark=*/false));
+  bubble->CloseNow();
+}
+
+// The page menu's Capture Image: the image under the pointer as the page shows it, cut to the box that clips it. And
+// the menu's order: Search before Copy for selected text, Capture Image under Save Image As.
+IN_PROC_BROWSER_TEST_F(CluCommandBrowserTest,
+                       CluCommandCaptureImageTakesTheImageUnderThePointer) {
+  Open("/theme/tall.html");
+  content::WebContents* page = window().ActiveTab()->GetContents();
+  ASSERT_TRUE(content::ExecJs(page, R"js(
+      document.body.innerHTML = '<div style="position:absolute;left:20px;' +
+          'top:30px;width:60px;height:80px;overflow:hidden">' +
+          '<canvas width="200" height="80"></canvas></div>';
+      const c = document.querySelector('canvas').getContext('2d');
+      c.fillStyle = 'rgb(255, 0, 0)';
+      c.fillRect(0, 0, 200, 80);
+      new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+  )js"));
+  content::ContextMenuParams params;
+  params.x = 40;
+  params.y = 60;
+  params.media_type = blink::mojom::ContextMenuDataMediaType::kImage;
+  views::NamedWidgetShownWaiter shown(views::test::AnyWidgetTestPasskey{},
+                                      "ScreenshotCapturedBubble");
+  ASSERT_TRUE(RunPageMenuCommand(kCaptureImageCommandId, page, params));
+  views::Widget* bubble = shown.WaitIfNeededAndGet();
+  ASSERT_TRUE(bubble);
+  const SkBitmap picture = gfx::PNGCodec::Decode(ui::clipboard_test_util::ReadPng(
+      ui::Clipboard::GetForCurrentThread(), ui::ClipboardBuffer::kCopyPaste,
+      nullptr));
+  const float scale = page->GetRenderWidgetHostView()->GetDeviceScaleFactor();
+  EXPECT_NEAR(picture.width(), 60 * scale, 2);
+  EXPECT_NEAR(picture.height(), 80 * scale, 2);
+  EXPECT_GT(SkColorGetR(picture.getColor(picture.width() / 2, picture.height() / 2)), 200u);
+  bubble->CloseNow();
+
+  ui::SimpleMenuModel menu(nullptr);
+  menu.AddItem(IDC_CONTENT_CONTEXT_SAVEIMAGEAS, u"Save Image As");
+  menu.AddItem(IDC_CONTENT_CONTEXT_COPYIMAGE, u"Copy Image");
+  menu.AddItem(IDC_CONTENT_CONTEXT_COPY, u"Copy");
+  menu.AddItem(IDC_CONTENT_CONTEXT_SEARCHWEBFOR, u"Search for x");
+  ArrangePageMenu(page, params, &menu);
+  EXPECT_EQ(menu.GetCommandIdAt(1), kCaptureImageCommandId);
+  EXPECT_EQ(menu.GetCommandIdAt(3), IDC_CONTENT_CONTEXT_SEARCHWEBFOR);
+  EXPECT_EQ(menu.GetLabelAt(3), u"Search for x");
+  EXPECT_EQ(menu.GetCommandIdAt(4), IDC_CONTENT_CONTEXT_COPY);
+}
+
+// File ▸ Capture Full Page: a page of 4000 points in a shorter window goes to the clipboard down to its end, at the
+// display's scale, and the page is as it was after.
+IN_PROC_BROWSER_TEST_F(CluCommandBrowserTest,
+                       CluCommandCaptureFullPageTakesThePageToItsEnd) {
+  // 127.0.0.1 starts in Developer Mode, whose strip takes a band of the page a moment after it opens.
+  const std::optional<std::string> site =
+      SiteKey(embedded_test_server()->GetURL("/"));
+  ASSERT_TRUE(site);
+  CluWindowSite::SetDevMode(*site, false);
+  Open("/theme/tall.html");
+  content::WebContents* page = window().ActiveTab()->GetContents();
+  const gfx::Size view = page->GetRenderWidgetHostView()->GetViewBounds().size();
+  ASSERT_LT(view.height(), 4000);
+  const float scale = page->GetRenderWidgetHostView()->GetDeviceScaleFactor();
+  // The page itself: a scroll bar that always shows (a Mac with a mouse) is no part of it.
+  const int width =
+      content::EvalJs(page, "document.documentElement.clientWidth").ExtractInt();
+  ui::Clipboard::GetForCurrentThread()->Clear(ui::ClipboardBuffer::kCopyPaste);
+  views::NamedWidgetShownWaiter shown(views::test::AnyWidgetTestPasskey{},
+                                      "ScreenshotCapturedBubble");
+  EXPECT_TRUE(window().RunCommand("page.captureFullPage"));
+  EXPECT_TRUE(window().IsCapturingFullPage());
+  // A second run while it draws leaves the first one alone.
+  EXPECT_TRUE(window().RunCommand("page.captureFullPage"));
+  views::Widget* bubble = shown.WaitIfNeededAndGet();
+  ASSERT_TRUE(bubble);
+  EXPECT_FALSE(window().IsCapturingFullPage());
+  const SkBitmap picture = gfx::PNGCodec::Decode(ui::clipboard_test_util::ReadPng(
+      ui::Clipboard::GetForCurrentThread(), ui::ClipboardBuffer::kCopyPaste,
+      nullptr));
+  EXPECT_GE(picture.height(), static_cast<int>(4000 * scale));
+  EXPECT_NEAR(picture.width(), width * scale, 2);
+  bubble->CloseNow();
+  // The page lays out once more, a point shorter and back, so its scroll bar shows again.
+  EXPECT_TRUE(base::test::RunUntil([&] {
+    return page->GetRenderWidgetHostView()->GetViewBounds().size() == view;
+  }));
+}
+
+// ⇧⌘2 and File ▸ Capture… start a capture session on a fixture page in every space and with the sidebar hidden, a
+// second run restarts it, Capture text ends it, and the captured area goes to the clipboard with Chromium's
+// Screenshot bubble (Download saves it). An area whose snapshot fails says so, Esc says nothing, and the
+// DisableScreenshots policy turns it off with a toast.
+IN_PROC_BROWSER_TEST_F(CluCommandBrowserTest,
+                       CluCommandCaptureStartsASessionOnAFixturePage) {
+  auto last_toast = [&] {
+    const base::DictValue state = window().CurrentState();
+    const base::ListValue* toasts = state.FindDict("windows")
+                                        ->FindDict(window().window_id())
+                                        ->FindList("toasts");
+    const std::string* text =
+        toasts && !toasts->empty()
+            ? toasts->back().GetDict().FindString("text")
+            : nullptr;
+    return text ? *text : std::string();
+  };
+  Open("/command/inbox.html");
+  // The key reaches the command: the table's chord is ⇧⌘2 on the File menu.
+  const CommandSpec* spec = FindCommand("page.capture");
+  ASSERT_TRUE(spec);
+  EXPECT_EQ(spec->accelerator.key, ui::VKEY_2);
+  EXPECT_EQ(spec->accelerator.modifiers,
+            ui::EF_COMMAND_DOWN | ui::EF_SHIFT_DOWN);
+  EXPECT_TRUE(chrome::IsCommandEnabled(window().browser(), spec->idc));
+
+  // The main menu's item (its tag) runs the same command.
+  EXPECT_TRUE(chrome::ExecuteCommand(window().browser(), spec->idc));
+  EXPECT_TRUE(window().IsCapturingScreenshot());
+  // Again restarts it on the page shown now.
+  EXPECT_TRUE(window().RunCommand("page.capture"));
+  EXPECT_TRUE(window().IsCapturingScreenshot());
+  // Capture text takes over; Capture takes it back.
+  EXPECT_TRUE(window().CaptureText());
+  EXPECT_FALSE(window().IsCapturingScreenshot());
+  EXPECT_TRUE(window().IsCapturingText());
+  EXPECT_TRUE(window().RunCommand("page.capture"));
+  EXPECT_TRUE(window().IsCapturingScreenshot());
+  EXPECT_FALSE(window().IsCapturingText());
+
+  // With the sidebar hidden too.
+  ASSERT_TRUE(window().RunCommand("sidebar.toggle"));
+  EXPECT_TRUE(window().RunCommand("page.capture"));
+  EXPECT_TRUE(window().IsCapturingScreenshot());
+  ASSERT_TRUE(window().RunCommand("sidebar.toggle"));
+
+  // Leaving the page ends it without a toast.
+  const std::string before = last_toast();
+  ASSERT_TRUE(content::NavigateToURL(
+      window().ActiveTab()->GetContents(),
+      Url("/command/harbor.html")));
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return !window().IsCapturingScreenshot(); }));
+  EXPECT_EQ(last_toast(), before);
+
+  // A dragged area whose snapshot came back empty (ScreenshotFlow's SUCCESS with no image) says so.
+  window().OnScreenshotCaptured(
+      window().ActiveTab()->GetContents()->GetWeakPtr(),
+      image_editor::ScreenshotCaptureResult{
+          gfx::Image(), gfx::Rect(0, 0, 200, 200),
+          image_editor::ScreenshotCaptureResultCode::SUCCESS});
+  EXPECT_EQ(last_toast(), "Couldn't capture that area");
+
+  // An area: the clipboard holds it, and Chromium's bubble shows it at Rio's anchor.
+  ui::Clipboard::GetForCurrentThread()->Clear(ui::ClipboardBuffer::kCopyPaste);
+  gfx::Canvas canvas(gfx::Size(120, 80), 1.0f, /*is_opaque=*/true);
+  canvas.DrawColor(SK_ColorBLUE);
+  views::NamedWidgetShownWaiter shown(views::test::AnyWidgetTestPasskey{},
+                                      "ScreenshotCapturedBubble");
+  window().OnScreenshotCaptured(
+      window().ActiveTab()->GetContents()->GetWeakPtr(),
+      image_editor::ScreenshotCaptureResult{
+          gfx::Image::CreateFrom1xBitmap(canvas.GetBitmap()),
+          gfx::Rect(0, 0, 120, 80),
+          image_editor::ScreenshotCaptureResultCode::SUCCESS});
+  views::Widget* bubble = shown.WaitIfNeededAndGet();
+  ASSERT_TRUE(bubble);
+  EXPECT_FALSE(ui::clipboard_test_util::ReadPng(
+                   ui::Clipboard::GetForCurrentThread(),
+                   ui::ClipboardBuffer::kCopyPaste, nullptr)
+                   .empty());
+  bubble->CloseNow();
+
+  // Esc ends it without a toast.
+  const std::string shown_toast = last_toast();
+  window().OnScreenshotCaptured(
+      window().ActiveTab()->GetContents()->GetWeakPtr(),
+      image_editor::ScreenshotCaptureResult{
+          gfx::Image(), gfx::Rect(),
+          image_editor::ScreenshotCaptureResultCode::USER_ESCAPE_EXIT});
+  EXPECT_EQ(last_toast(), shown_toast);
+
+  // The same in a second space.
+  ASSERT_TRUE(space_actions::CreateSpace(&window(), std::string("Two"),
+                                         std::nullopt, std::nullopt,
+                                         std::nullopt)
+                  .has_value());
+  const std::vector<std::string> order =
+      CluSpacesService::Get()->list().Order();
+  ASSERT_EQ(order.size(), 2u);
+  ASSERT_TRUE(window().ShowSpace(order[1]));
+  Open("/command/inbox.html");
+  EXPECT_TRUE(window().RunCommand("page.capture"));
+  EXPECT_TRUE(window().IsCapturingScreenshot());
+
+  // The DisableScreenshots policy.
+  window().browser()->GetProfile()->GetPrefs()->SetBoolean(
+      policy::policy_prefs::kDisableScreenshots, true);
+  EXPECT_FALSE(window().TakeScreenshot());
+  EXPECT_EQ(last_toast(), "Capture is turned off by your administrator");
+}
+
+// View ▸ Notify Me of Changes: the first look remembers the page, a later one shows a notification for what is new, and
+// the item turns to Stop.
+IN_PROC_BROWSER_TEST_F(CluCommandBrowserTest,
+                       CluCommandNotifyMeTellsOfANewLine) {
+  Open("/command/inbox.html");
+  const GURL url = window().ActiveTab()->GetContents()->GetLastCommittedURL();
+  CluPageWatch* watch = CluPageWatch::Get(browser()->GetProfile());
+  ASSERT_TRUE(watch);
+  NotificationDisplayServiceTester notifications(browser()->GetProfile());
+  const auto shown = [&] {
+    return notifications.GetDisplayedNotificationsForType(
+        NotificationHandler::Type::TRANSIENT);
+  };
+  base::RunLoop first;
+  watch->SetOnLookedForTesting(first.QuitClosure());
+  EXPECT_EQ(window().CommandTitle("page.watch"), u"Notify Me of Changes");
+  ASSERT_TRUE(window().RunCommand("page.watch"));
+  EXPECT_EQ(window().CommandTitle("page.watch"), u"Stop Notifying Me of Changes");
+  first.Run();
+  EXPECT_TRUE(shown().empty());
+
+  // As if the page said something else an hour ago.
+  PrefService* prefs = browser()->GetProfile()->GetPrefs();
+  std::vector<PageWatch> watches =
+      PageWatchesFrom(prefs->GetList(kPageWatchesPref));
+  ASSERT_EQ(watches.size(), 1u);
+  ASSERT_FALSE(watches[0].lines.empty());
+  watches[0].lines = {1};
+  watches[0].checked = base::Time::Now() - base::Hours(2);
+  prefs->SetList(kPageWatchesPref, PageWatchesValue(watches));
+  base::RunLoop second;
+  watch->SetOnLookedForTesting(second.QuitClosure());
+  watch->Tick();
+  second.Run();
+  ASSERT_EQ(shown().size(), 1u);
+  EXPECT_EQ(shown()[0].origin_url(), url);
+  // Its button stops the watch.
+  shown()[0].delegate()->Click(0, std::nullopt);
+  EXPECT_FALSE(watch->Watches(url, std::string()));
+  EXPECT_TRUE(shown().empty());
+  watch->SetOnLookedForTesting(base::RepeatingClosure());
+}
+
+// With a screen reader on, Capture takes the visible page at once, as Chromium's Screenshot command does: no
+// selection waits for a drag, and the image reaches the clipboard. On macOS 26 ui::GrabViewSnapshot goes through
+// ScreenCaptureKit, which returns nothing to a test runner without Screen Recording access; the capture then ends
+// with its "Couldn't capture that area" toast, still without a selection.
+IN_PROC_BROWSER_TEST_F(CluCommandBrowserTest,
+                       CluCommandCaptureWithAScreenReaderTakesTheVisiblePage) {
+  auto last_toast = [&] {
+    const base::DictValue state = window().CurrentState();
+    const base::ListValue* toasts = state.FindDict("windows")
+                                        ->FindDict(window().window_id())
+                                        ->FindList("toasts");
+    const std::string* text =
+        toasts && !toasts->empty()
+            ? toasts->back().GetDict().FindString("text")
+            : nullptr;
+    return text ? *text : std::string();
+  };
+  auto clipboard_png = [] {
+    return ui::clipboard_test_util::ReadPng(
+        ui::Clipboard::GetForCurrentThread(), ui::ClipboardBuffer::kCopyPaste,
+        nullptr);
+  };
+  Open("/command/inbox.html");
+  ui::AXPlatform::GetInstance().NotifyAssistiveTechChanged(
+      ui::AssistiveTech::kVoiceOver);
+  ASSERT_TRUE(ui::AXPlatform::GetInstance().IsScreenReaderActive());
+  ui::Clipboard::GetForCurrentThread()->Clear(ui::ClipboardBuffer::kCopyPaste);
+  EXPECT_TRUE(window().RunCommand("page.capture"));
+  // No region selection is up for a drag.
+  EXPECT_FALSE(window().IsCapturingScreenshot());
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return !clipboard_png().empty() ||
+           last_toast() == "Couldn't capture that area";
+  }));
+  if (last_toast() != "Couldn't capture that area") {
+    EXPECT_FALSE(clipboard_png().empty());
+  }
+  EXPECT_FALSE(window().IsCapturingScreenshot());
+  ui::AXPlatform::GetInstance().NotifyAssistiveTechChanged(
+      ui::AssistiveTech::kNone);
 }
 
 // The Capture text tile starts Chromium's region selection on the window's page; a Rio page has no text
@@ -1243,16 +1766,38 @@ IN_PROC_BROWSER_TEST_F(CluCommandBrowserTest,
                               "platform.shortcuts"}) {
     EXPECT_TRUE(window().CanRunCommand(id)) << id;
   }
+  // Every build shares Chromium's version, so the text names the build's CFBundleVersion
+  // as the bug form does (FullVersion()). A stand-in app bundle carries one; the test app may not.
+  base::ScopedAllowBlockingForTesting allow_blocking;
+  base::ScopedTempDir dir;
+  ASSERT_TRUE(dir.CreateUniqueTempDir());
+  const base::FilePath app = dir.GetPath().Append("Rio.app");
+  ASSERT_TRUE(base::CreateDirectory(app.Append("Contents")));
+  ASSERT_TRUE(base::WriteFile(
+      app.Append("Contents").Append("Info.plist"),
+      "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+      "<plist version=\"1.0\"><dict>"
+      "<key>CFBundleIdentifier</key><string>org.example.rio.test</string>"
+      "<key>CFBundleVersion</key><string>8127.18.1322</string>"
+      "</dict></plist>\n"));
+  base::apple::SetOverrideOuterBundlePath(app);
+  base::ScopedClosureRunner restore(base::BindOnce(
+      [] { base::apple::SetOverrideOuterBundlePath(base::FilePath()); }));
+  ASSERT_EQ(FullVersion(),
+            base::StrCat({version_info::GetVersionNumber(), " (8127.18.1322)"}));
+
   ASSERT_TRUE(window().RunCommand("platform.copyDiagnostics"));
   const std::string info =
       base::UTF16ToUTF8(ui::clipboard_test_util::ReadText(
           ui::Clipboard::GetForCurrentThread(), ui::ClipboardBuffer::kCopyPaste,
           nullptr));
-  EXPECT_TRUE(base::StartsWith(info, "Rio ")) << info;
-  EXPECT_NE(info.find("\nmacOS "), std::string::npos) << info;
+  EXPECT_TRUE(base::StartsWith(info, base::StrCat({"Rio ", FullVersion(),
+                                                   "\nmacOS "})))
+      << info;
+  EXPECT_NE(info.find("(8127.18.1322)"), std::string::npos) << info;
 }
 
-// Help ▸ Contact the Team opens the issue form as the space's top Today tab, shown, like the command bar's help row.
+// Help ▸ Contact the Team opens the bug form as the space's top Today tab, shown, like the command bar's help row.
 IN_PROC_BROWSER_TEST_F(CluCommandBrowserTest,
                        CluCommandContactTheTeamOpensTheIssueForm) {
   Open("/command/harbor.html");
@@ -1264,9 +1809,10 @@ IN_PROC_BROWSER_TEST_F(CluCommandBrowserTest,
   const CluTabTree& tree = window().model()->tree();
   ASSERT_TRUE(tree.Get(row));
   EXPECT_EQ(GURL(tree.Get(row)->url), GURL(kCluContactUrl));
-  // The public issue form, the same one CONTACT_URL in rank.ts opens.
+  // The bug form on Rio's public repo, the same one CONTACT_URL in rank.ts opens.
   EXPECT_EQ(GURL(tree.Get(row)->url),
-            GURL("https://github.com/Levivajan/rio-releases/issues/new"));
+            GURL("https://github.com/Levivajan/rio/issues/new"
+                 "?template=bug_report.yml"));
   EXPECT_EQ(tree.Today(window().space_id()).front(), row);
 }
 
@@ -1433,9 +1979,153 @@ IN_PROC_BROWSER_TEST_F(CluCommandBrowserTest,
     return content::EvalJs(
                frame_contents,
                content::JsReplace(
-                   "document.querySelector(`[data-folder-id=\"${CSS.escape($1)}\"]`)"
+                   "document.querySelector('[data-folder-id=\"' + CSS.escape($1) + '\"]')"
                    "?.dataset.renaming === 'true'",
                    folder))
+        .ExtractBool();
+  }));
+}
+
+// Tabs ▸ Rename Current Item puts the active tab's row in rename with the keyboard in the frame, and Toggle
+// Developer Mode (⌃D) flips Site controls' Developer Mode for the shown page's site and back.
+IN_PROC_BROWSER_TEST_F(CluCommandBrowserTest,
+                       CluCommandRenameCurrentItemAndToggleDeveloperMode) {
+  const std::string row = Open("/command/harbor.html");
+  ASSERT_EQ(window().ActiveRowId(), row);
+  window().FocusActivePage();
+  EXPECT_TRUE(window().CanRunCommand("tabs.renameCurrent"));
+  ASSERT_TRUE(window().RunCommand("tabs.renameCurrent"));
+  ASSERT_TRUE(window().sidebar_request_for_testing());
+  EXPECT_EQ(window().sidebar_request_for_testing()->kind, "rename");
+  EXPECT_EQ(window().sidebar_request_for_testing()->node_id, row);
+  content::WebContents* frame_contents = shell().frame_contents();
+  EXPECT_TRUE(base::test::RunUntil([&] {
+    return content::EvalJs(
+               frame_contents,
+               content::JsReplace(
+                   "document.querySelector('[data-tab-id=\"' + CSS.escape($1) + '\"]')"
+                   "?.dataset.renaming === 'true'",
+                   row))
+        .ExtractBool();
+  }));
+
+  const std::optional<std::string> site = window().site().SiteOf(row);
+  ASSERT_TRUE(site);
+  const bool was = CluWindowSite::IsDevMode(*site);
+  EXPECT_TRUE(window().CanRunCommand("devMode.toggle"));
+  ASSERT_TRUE(window().RunCommand("devMode.toggle"));
+  EXPECT_EQ(CluWindowSite::IsDevMode(*site), !was);
+  ASSERT_TRUE(window().RunKeyCommand("devMode.toggle"));
+  EXPECT_EQ(CluWindowSite::IsDevMode(*site), was);
+}
+
+// Refresh Without Cache is a choice of a site, and
+// both Rio's reload and Chromium's Reload item then ask the network again.
+IN_PROC_BROWSER_TEST_F(CluCommandBrowserTest,
+                       CluCommandDeveloperModeReloadsWithoutCache) {
+  const std::string row = Open("/command/harbor.html");
+  content::WebContents* page = Contents(row);
+  const std::optional<std::string> site = window().site().SiteOf(row);
+  ASSERT_TRUE(site);
+  CluWindowSite::SetDevMode(*site, true);
+  auto reload_type = [&](base::OnceClosure reload) {
+    content::TestNavigationManager navigation(page, page->GetLastCommittedURL());
+    std::move(reload).Run();
+    EXPECT_TRUE(navigation.WaitForRequestStart());
+    const content::ReloadType type =
+        navigation.GetNavigationHandle()->GetReloadType();
+    EXPECT_TRUE(navigation.WaitForNavigationFinished());
+    return type;
+  };
+  auto item = [&] {
+    return base::BindOnce(
+        [](BrowserWindowInterface* window) {
+          chrome::ExecuteCommand(window, IDC_RELOAD);
+        },
+        browser());
+  };
+  auto ours = [&] {
+    return base::BindLambdaForTesting(
+        [&] { window().RunCommand("nav.reload"); });
+  };
+  EXPECT_EQ(reload_type(item()), content::ReloadType::NORMAL);
+  ASSERT_TRUE(window().RunCommand("devMode.toggleIgnoreCache"));
+  EXPECT_EQ(reload_type(item()), content::ReloadType::BYPASSING_CACHE);
+  EXPECT_EQ(reload_type(ours()), content::ReloadType::BYPASSING_CACHE);
+  // The choice is the site's own: leaving Developer Mode keeps it.
+  CluWindowSite::SetDevMode(*site, false);
+  EXPECT_EQ(reload_type(item()), content::ReloadType::BYPASSING_CACHE);
+  ASSERT_TRUE(window().RunCommand("devMode.toggleIgnoreCache"));
+  EXPECT_EQ(reload_type(item()), content::ReloadType::NORMAL);
+}
+
+// Rename Current Item is unavailable on a tab in a split and on a favorite, whose rows have no rename
+// field, so the sidebar gets no ask and the keyboard stays on the page. A pinned row in a closed folder and a closed
+// Pinned section shows first, then enters rename.
+IN_PROC_BROWSER_TEST_F(CluCommandBrowserTest,
+                       CluCommandRenameCurrentItemSkipsSplitsAndFavorites) {
+  CluModelService* m = window().model();
+  ASSERT_TRUE(m);
+  const std::string space = window().space_id();
+  const auto asked_seq = [&] {
+    const std::optional<SidebarRequestSnapshot>& asked =
+        window().sidebar_request_for_testing();
+    return asked ? asked->seq : 0;
+  };
+
+  const std::string a = Open("/command/harbor.html");
+  const std::string b = Open("/command/harbor.html");
+  ASSERT_TRUE(window()
+                  .multitask()
+                  .CreateSplit({a, b}, SplitDir::kRow, a)
+                  .has_value());
+  ASSERT_TRUE(m->SplitOf(window().ActiveRowId()));
+  window().FocusActivePage();
+  const int before = asked_seq();
+  EXPECT_FALSE(window().CanRunCommand("tabs.renameCurrent"));
+  EXPECT_FALSE(window().RunCommand("tabs.renameCurrent"));
+  EXPECT_EQ(asked_seq(), before);
+
+  const std::string favorite = Open("/command/harbor.html");
+  ASSERT_TRUE(window()
+                  .MoveRows({favorite}, DropTarget::Favorite(0), /*toast=*/false)
+                  .has_value());
+  ASSERT_EQ(m->tree().Get(favorite)->section, Section::kFavorite);
+  ASSERT_EQ(window().ActiveRowId(), favorite);
+  window().FocusActivePage();
+  EXPECT_FALSE(window().CanRunCommand("tabs.renameCurrent"));
+  EXPECT_FALSE(window().RunCommand("tabs.renameCurrent"));
+  EXPECT_EQ(asked_seq(), before);
+
+  const std::string row = Open("/command/harbor.html");
+  ASSERT_TRUE(window().TogglePin(row).has_value());
+  const std::string folder =
+      m->mutable_tree()
+          .CreateFolder(space, std::string(), "Quay folder", std::nullopt,
+                        m->NowMs())
+          .value();
+  ASSERT_TRUE(m->mutable_tree()
+                  .Move(row, DropTarget::Pinned(space, folder, 0), m->NowMs())
+                  .has_value());
+  m->mutable_tree().Mutable(folder)->collapsed = true;
+  m->mutable_tree().MutableSpaceState(space).pinned_collapsed = true;
+  m->Commit();
+  ASSERT_EQ(window().ActiveRowId(), row);
+  EXPECT_TRUE(window().CanRunCommand("tabs.renameCurrent"));
+  ASSERT_TRUE(window().RunCommand("tabs.renameCurrent"));
+  EXPECT_FALSE(m->tree().Get(folder)->collapsed);
+  EXPECT_FALSE(m->tree().SpaceState(space).pinned_collapsed);
+  ASSERT_TRUE(window().sidebar_request_for_testing());
+  EXPECT_EQ(window().sidebar_request_for_testing()->kind, "rename");
+  EXPECT_EQ(window().sidebar_request_for_testing()->node_id, row);
+  content::WebContents* frame_contents = shell().frame_contents();
+  EXPECT_TRUE(base::test::RunUntil([&] {
+    return content::EvalJs(
+               frame_contents,
+               content::JsReplace(
+                   "document.querySelector('[data-tab-id=\"' + CSS.escape($1) + '\"]')"
+                   "?.dataset.renaming === 'true'",
+                   row))
         .ExtractBool();
   }));
 }
@@ -1481,8 +2171,8 @@ IN_PROC_BROWSER_TEST_F(CluCommandBrowserTest,
                frame_contents,
                content::JsReplace(
                    "(() => { const row = [...document.querySelectorAll("
-                   "`[data-shell=\"sidebar-frame\"] "
-                   "[data-folder-id=\"${CSS.escape($1)}\"]`)]"
+                   "'[data-shell=\"sidebar-frame\"] "
+                   "[data-folder-id=\"' + CSS.escape($1) + '\"]')]"
                    ".find((el) => !el.closest('.clu-sidebar-warm'));"
                    " return row?.dataset.renaming === 'true' &&"
                    " row.contains(document.activeElement) &&"
@@ -1548,6 +2238,50 @@ IN_PROC_BROWSER_TEST_F(CluCommandBrowserTest,
             shell().layout().sidebar_rect.right());
 }
 
+// Spaces ▸ Rename Space shows a hidden sidebar and asks its header to rename the window's space; Change
+// Profile run as a command opens the space's form (its Profile list), and Manage Spaces… opens the profile manager
+// for the space, as the space menu's Manage Spaces… does. Change Profile ▸'s rows are the space menu's Set Profile ▸
+// (CluSpacesBrowserTest.CluSpacesSpaceMenuRunsEveryItem covers its pick).
+IN_PROC_BROWSER_TEST_F(CluCommandBrowserTest,
+                       CluCommandSpacesMenuRenamesManagesAndChangesProfile) {
+  Open("/command/harbor.html");
+  if (!shell().chrome_state().sidebar_hidden) {
+    ASSERT_TRUE(window().RunCommand("sidebar.toggle"));
+  }
+  ASSERT_TRUE(window().CanRunCommand("spaces.renameSpace"));
+  ASSERT_TRUE(window().RunCommand("spaces.renameSpace"));
+  EXPECT_FALSE(shell().chrome_state().sidebar_hidden);
+  ASSERT_TRUE(window().sidebar_request_for_testing());
+  EXPECT_EQ(window().sidebar_request_for_testing()->kind, "renameSpace");
+  EXPECT_EQ(window().sidebar_request_for_testing()->node_id,
+            window().space_id());
+  EXPECT_FALSE(window().sidebar_request_for_testing()->floating);
+
+  auto editor = [&]() -> base::DictValue {
+    const base::DictValue state = window().CurrentState();
+    const base::ListValue* surfaces =
+        state.FindDict("windows")
+            ->FindDict(window().window_id())
+            ->FindListByDottedPath("overlay.surfaces");
+    return surfaces && !surfaces->empty()
+               ? surfaces->back().GetDict().Clone()
+               : base::DictValue();
+  };
+  for (const auto& [id, view] :
+       {std::pair{"spaces.changeProfile", "space"},
+        std::pair{"spaces.manageSpaces", "profiles"}}) {
+    ASSERT_TRUE(window().RunCommand(id)) << id;
+    const base::DictValue open = editor();
+    ASSERT_TRUE(open.FindString("surface")) << id;
+    EXPECT_EQ(*open.FindString("surface"), "space-editor") << id;
+    EXPECT_EQ(*open.FindStringByDottedPath("props.spaceId"),
+              window().space_id())
+        << id;
+    EXPECT_EQ(*open.FindStringByDottedPath("props.view"), view) << id;
+    ASSERT_TRUE(window().CloseOverlayInstance(*open.FindString("instanceId")));
+  }
+}
+
 // A private window has no spaces, so the Spaces menu lists none of its rows (an empty title hides a row), and none
 // of them runs; the main window still names its first space.
 IN_PROC_BROWSER_TEST_F(CluCommandBrowserTest,
@@ -1564,8 +2298,10 @@ IN_PROC_BROWSER_TEST_F(CluCommandBrowserTest,
   EXPECT_NE(window().CommandTitle("spaces.goto1"), std::u16string());
   // New Space…, Edit Theme…, Edit Space…, Next and Previous Space make no sense in the private window's one
   // unsaved space, so they hide there (an empty title) instead of showing greyed; the main window keeps them.
-  for (const char* id : {"spaces.newSpace", "theme.editTheme",
-                         "spaces.editSpace", "spaces.next", "spaces.prev"}) {
+  for (const char* id :
+       {"spaces.newSpace", "theme.editTheme", "spaces.editSpace",
+        "spaces.renameSpace", "spaces.changeProfile", "spaces.manageSpaces",
+        "spaces.next", "spaces.prev"}) {
     EXPECT_EQ(private_window->CommandTitle(id), std::u16string()) << id;
     EXPECT_FALSE(private_window->CanRunCommand(id)) << id;
     EXPECT_FALSE(window().CommandTitle(id).has_value()) << id;
@@ -1597,7 +2333,18 @@ IN_PROC_BROWSER_TEST_F(CluCommandBrowserTest,
     ASSERT_TRUE(window().RunCommand("page.clearCacheAndRefresh"));
     reloaded.Wait();
   }
+  // Site data is the storage too, not only the cookies.
+  ASSERT_TRUE(content::ExecJs(
+      page, "document.cookie = 'kept=1; max-age=600'; localStorage.kept = 1"));
+  {
+    content::TestNavigationObserver reloaded(page);
+    ASSERT_TRUE(window().RunCommand("page.clearSiteDataAndRefresh"));
+    reloaded.Wait();
+  }
+  EXPECT_EQ(content::EvalJs(page, "document.cookie"), "");
+  EXPECT_EQ(content::EvalJs(page, "String(localStorage.kept)"), "undefined");
   ASSERT_TRUE(content::NavigateToURL(page, GURL("about:blank")));
+  EXPECT_FALSE(window().CanRunCommand("page.clearSiteDataAndRefresh"));
   EXPECT_FALSE(window().CanRunCommand("page.clearCookiesAndRefresh"));
   EXPECT_FALSE(window().CanRunCommand("page.clearCacheAndRefresh"));
 }
@@ -1613,7 +2360,7 @@ IN_PROC_BROWSER_TEST_F(CluCommandBrowserTest, CluCommandStayOnTopToggles) {
   EXPECT_EQ(shown->GetZOrderLevel(), ui::ZOrderLevel::kNormal);
 }
 
-// Cmd+L then Enter with no edit reloads once (04-command F2); an edit navigates the same tab.
+// Cmd+L then Enter with no edit reloads once; an edit navigates the same tab.
 IN_PROC_BROWSER_TEST_F(CluCommandBrowserTest,
                        CluCommandEditUrlReloadsOrNavigatesTheSameTab) {
   const std::string row = Open("/command/loads.html");

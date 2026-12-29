@@ -1,17 +1,18 @@
-// General (docs/chromium/parity-settings.md section 3), two short cards: Automatically update Rio and Warn
-// before quitting, then Previews and the way to the profile settings. Appearance, the default browser and the full
+// General, short cards: Automatically update Rio and Warn
+// before quitting, what happens when Rio opens (open at login, restore windows, start on a new tab), then Previews and the way to the profile settings. Appearance, the default browser and the full
 // import sit in Advanced; General adds only the one Import from Arc row, which opens in place, and at #import-chrome
 // the Chrome import, first (Import from Google Chrome). Rio's
 // previews are the Hover Previews of the AI features tab.
 import { useEffect, useId, useState } from 'react'
 import { clu } from '../../../common/clu'
-import { Button, Card, Row } from '../../../common/controls'
+import { Button, Card, Row, Toggle } from '../../../common/controls'
 import { invoke } from '../../../common/invoke'
+import { useOpenAtLogin } from '../../../common/useOpenAtLogin'
 import { useCluState } from '../../../common/useCluState'
 import { ArcImport, ChromeImportSection } from '../../../settings-sections/data/import'
 import { defaultBrowserRow, type DefaultBrowserAsk } from '../../../settings-sections/data/parts/defaultBrowser'
 import type { SettingsTab } from '../tabs'
-import { SwitchRow } from './parts'
+import { Heading, SwitchRow } from './parts'
 
 export const APPEARANCE = [
   { value: 'auto', label: 'Match system' },
@@ -43,6 +44,17 @@ export function DefaultBrowser() {
   )
 }
 
+/** Rio's login item (useOpenAtLogin). */
+function OpenAtLoginRow() {
+  const { status, note, failed, busy, set } = useOpenAtLogin()
+  const id = useId()
+  return (
+    <Row label="Open Rio at login" labelId={`${id}-label`} hint={note} hintId={`${id}-hint`} hintRole={failed ? 'alert' : undefined}>
+      <Toggle label="Open Rio at login" checked={status === 'on'} disabled={busy || status === 'unavailable'} onChange={(on) => void set(on)} aria-describedby={note ? `${id}-hint` : undefined} />
+    </Row>
+  )
+}
+
 /** The hash settings.importArc loads: General with the Import from Arc card open (clu_settings_window.cc IsTab). */
 export const IMPORT_ARC_HASH = '#import-arc'
 /** The hash settings.importChrome and settings.import load: General with the Chrome import first. */
@@ -70,6 +82,12 @@ export function GeneralPane({ go }: { go: (tab: SettingsTab) => void }) {
       <Card>
         <SwitchRow settingKey="general.autoUpdate" label="Automatically update Rio" info="Rio checks for updates every hour, downloads them and installs them when you quit. Check for Updates… in the Rio menu works either way." />
         <SwitchRow settingKey="general.warnBeforeQuit" label="Warn before quitting" />
+      </Card>
+      <Heading>When Rio opens</Heading>
+      <Card>
+        <OpenAtLoginRow />
+        <SwitchRow settingKey="general.restoreWindows" label="Restore windows from the last session" info="Every window you had open when you quit comes back. Off, Rio opens one new window; your tabs stay in the sidebar either way." />
+        <SwitchRow settingKey="general.startOnNewTab" label="Start on a new tab" info="Rio opens with the command bar ready for a new tab instead of on the tab you used last." />
       </Card>
       <Card>
         <Row label="Previews">

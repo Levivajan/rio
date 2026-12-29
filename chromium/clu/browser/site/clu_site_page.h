@@ -6,8 +6,10 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "base/callback_list.h"
@@ -24,7 +26,7 @@ class BrowserContext;
 class NavigationHandle;
 }  // namespace content
 
-// What Clu puts into one page (docs/plan/08-extensions.md F6, F9 to F11, docs/chromium/m7.md): the blocker's hiding
+// What Clu puts into one page: the blocker's hiding
 // CSS as a user-origin sheet and the site's tweak CSS as an injected author sheet (neither is subject to page CSP),
 // the tweak's JS once per document in the component extension's isolated world, live CSS previews, and zap mode. It
 // injects through Chromium's extension ScriptExecutor on behalf of Clu's component extension, into the main frame of
@@ -51,6 +53,8 @@ class CluSitePage : public content::WebContentsObserver,
   static void OnTweaksSwitched(content::BrowserContext* context);
   // The switch's value; on without Local State.
   static bool TweaksEnabled();
+  // The sites that keep their own colors while Dark websites is on (pages.lightSites); none while it is off.
+  static std::set<std::string> LightSites();
   // Reloads the pages of `site` (blocking turned on or off; a tweak's JS changed).
   static void ReloadSite(content::BrowserContext* context,
                          std::string_view site);
@@ -72,12 +76,22 @@ class CluSitePage : public content::WebContentsObserver,
   // Shows the saved tweak (after a save, a toggle or a zap) without the drafts.
   void ClearDrafts();
 
-  // Zap mode (F11): one pick at a time, each answer checked and stored, until Done, Esc, a navigation or the page
+  // Zap mode: one pick at a time, each answer checked and stored, until Done, Esc, a navigation or the page
   // hiding. False when the page shows no site.
   bool StartZap();
   void StopZap();
   // Cmd+Z or the banner's Undo: the last zap of the site comes back.
   void UndoZap();
+  // Runs `code` in Rio's isolated world of `frame` (the main frame without one) once the document is ready. With `want_result` the callback
+  // gets what it evaluates to, awaited; nothing when the frame or the component extension is gone. Reader and
+  // translation (//clu/browser/reading) go through it.
+  void RunScript(std::string code,
+                 bool want_result,
+                 extensions::ScriptExecutor::ScriptFinishedCallback callback,
+                 content::RenderFrameHost* frame = nullptr) {
+    RunJs(std::move(code), want_result, std::move(callback), frame);
+  }
+
   bool zap_active() const { return zap_active_; }
   const std::optional<std::string>& zap_last_result() const {
     return zap_last_result_;
@@ -105,10 +119,14 @@ class CluSitePage : public content::WebContentsObserver,
   // Re-inserts the tweak CSS when it changed: the old sheet goes, then the new one.
   void ApplyTweakCss();
   void InsertSheet(std::string css, std::optional<Sheet>& slot, bool author);
+  // Tells Chromium not to darken the document in `frame`. It stays until the document goes: a site that leaves the list
+  // reloads.
+  void KeepLight(content::RenderFrameHost* frame);
   void RemoveSheet(std::optional<Sheet>& slot);
   void RunJs(std::string code,
              bool want_result,
-             extensions::ScriptExecutor::ScriptFinishedCallback callback);
+             extensions::ScriptExecutor::ScriptFinishedCallback callback,
+             content::RenderFrameHost* frame = nullptr);
   void RunTweakJs();
 
   void PickNext();

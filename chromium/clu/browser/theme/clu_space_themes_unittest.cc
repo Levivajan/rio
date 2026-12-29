@@ -55,6 +55,20 @@ TEST(CluSpaceThemesTest, SetPersistsAndResetDrops) {
   EXPECT_TRUE(themes.Value().empty());
 }
 
+// Each space keeps its own noise texture through Local State.
+TEST(CluSpaceThemesTest, KeepsEachSpacesNoiseTexture) {
+  CluSpaceThemes themes;
+  SpaceTheme a = Theme(100);
+  a.noise = 2;
+  EXPECT_TRUE(themes.Set(kA, a));
+  EXPECT_TRUE(themes.Set(kB, Theme(100)));
+  EXPECT_EQ(ParseSpaceTheme(*themes.Value().Find(kA))->noise, 2);
+  EXPECT_EQ(ParseSpaceTheme(*themes.Value().Find(kB))->noise, 0);
+  a.noise = 3;
+  EXPECT_TRUE(themes.Set(kA, a));
+  EXPECT_EQ(themes.Committed(kA)->noise, 3);
+}
+
 TEST(CluSpaceThemesTest, PreviewsShowWithoutPersistingAndRevert) {
   CluSpaceThemes themes;
   themes.Set(kA, Theme(100));
@@ -90,6 +104,30 @@ TEST(CluSpaceThemesTest, DeletedSpacesTakeTheirThemesAlong) {
   EXPECT_EQ(themes.Shown(kB), std::nullopt);
   EXPECT_EQ(themes.Shown(kGone), std::nullopt);
   EXPECT_EQ(themes.Shown(kA), Theme(1));
+}
+
+// A row that kept the old color's default colors follows a color change, keeping its intensity and grain; a row
+// whose handles moved, or a space with no row, is left alone.
+TEST(CluSpaceThemesTest, ADefaultColorsRowFollowsAColorChange) {
+  CluSpaceThemes themes;
+  SpaceTheme grain_only = DefaultThemeFor("indigo");
+  grain_only.intensity = 0.7;
+  grain_only.grain = 0.3;
+  themes.Set(kA, grain_only);
+  themes.Set(kB, Theme(120));
+  EXPECT_TRUE(themes.Recolor(kA, "indigo", "red"));
+  const SpaceTheme recolored = themes.Committed(kA).value();
+  EXPECT_EQ(recolored.colors, DefaultThemeFor("red").colors);
+  EXPECT_EQ(recolored.intensity, 0.7);
+  EXPECT_EQ(recolored.grain, 0.3);
+  EXPECT_EQ(ParseSpaceTheme(*themes.Value().Find(kA)), recolored);
+  // Already the new color's: nothing to do. The old color no longer matches either.
+  EXPECT_FALSE(themes.Recolor(kA, "red", "red"));
+  EXPECT_FALSE(themes.Recolor(kA, "indigo", "green"));
+  EXPECT_FALSE(themes.Recolor(kB, "indigo", "red"));
+  EXPECT_EQ(themes.Committed(kB), Theme(120));
+  EXPECT_FALSE(themes.Recolor(kGone, "indigo", "red"));
+  EXPECT_EQ(themes.Committed(kGone), std::nullopt);
 }
 
 }  // namespace

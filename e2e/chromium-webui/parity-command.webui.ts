@@ -218,6 +218,7 @@ for (const mode of ['light', 'dark'] as const) {
     await broom.hover()
     await shot(ui, 'tidy-today-before', mode)
     await broom.click()
+    // The preview card is held: the broom tidies at once.
     // Every site's tabs now sit together (a site: the host's last two labels).
     await expect
       .poll(async () => {
@@ -225,6 +226,7 @@ for (const mode of ['light', 'dark'] as const) {
         return hosts.every((h, i) => hosts.indexOf(h) === i || hosts[i - 1] === h)
       })
       .toBe(true)
+    await expect(ui.frame.locator('[data-tidy-preview]')).toHaveCount(0)
     await ui.page.mouse.move(900, 400)
     await shot(ui, 'tidy-today-after', mode)
 

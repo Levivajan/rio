@@ -1,0 +1,38 @@
+/* The pinned extensions sit before the copy button on the same 28.25 pitch, and fade with it (.clu-reveal). */
+.clu-url-pill[data-shell='url-pill'] > .clu-url-pins {
+  position: absolute;
+  top: 50%;
+  /* Reader and Translate, when the page has them, take the right end (readingButtons.css). */
+  right: calc(6px + 2 * (26px + 2.25px) + var(--reading-width, 0px));
+  margin-top: -13px;
+  display: inline-flex;
+  gap: 2.25px;
+}
+.clu-pinned-action {
+  position: relative;
+}
+.clu-pinned-action img {
+  display: block;
+  width: 16px;
+  height: 16px;
+}
+.clu-pinned-action[data-idle='true'] img {
+  opacity: 0.45;
+}
+.clu-url-pins[data-icon-style='gray'] img {
+  filter: grayscale(1);
+}
+.clu-url-pins[data-icon-style='letter'] .clu-pinned-action[data-badge]::after {
+  content: '';
+  position: absolute;
+  top: 5px;
+  right: 4px;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.clu-action-letter {
+  font-size: 11px;
+  font-weight: 600;
+}

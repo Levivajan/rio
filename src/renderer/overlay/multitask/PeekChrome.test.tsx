@@ -4,6 +4,7 @@ import { defaultState, defaultWindowState, type OverlaySurfaceState } from '../.
 import type { Json } from '../../../shared/types'
 import { stubClu } from '../../../test-utils/stubClu'
 import { backdropCard, PEEK_SUMMARY_STRIP, PeekChrome } from './PeekChrome'
+import { PEEK_BAR, peekSite } from './PeekBar'
 import { CLOSE_MS, closeMotion, OPEN_EASE, OPEN_MS, openMotion, originWithin, RAIL_DELAY_MS, readMs } from './peek-motion'
 
 const WIN = '00000000-0000-4000-8000-000000000001'
@@ -24,12 +25,12 @@ afterEach(() => {
   delete (Element.prototype as { animate?: unknown }).animate
 })
 
-function mount(opts: { props?: Json; peek?: boolean; reduceMotion?: boolean; canGoBack?: boolean; summary?: string } = {}) {
-  const stub = stubClu({ 'peek.animationDone': () => null, 'peek.close': () => null, 'peek.toSplit': () => null, })
+function mount(opts: { props?: Json; peek?: boolean; reduceMotion?: boolean; canGoBack?: boolean; canGoForward?: boolean; loading?: boolean; url?: string; summary?: string } = {}) {
+  const stub = stubClu({ 'peek.animationDone': () => null, 'peek.close': () => null, 'peek.scrimClose': () => null, 'peek.swipe': () => null, 'peek.expand': () => null, 'peek.toSplit': () => null, 'peek.nav': () => null, 'peek.copyUrl': () => null, 'siteControls.openPopups': () => null })
   window.clu = { ...stub.clu, layer: 'under-peek', slot: null }
   const instance: OverlaySurfaceState = { instanceId: '77777777-7777-4777-8777-777777777777', surface: 'peek', layer: 'under-peek', modality: 'passive', rect: null, openedFrom: null, focus: false, slot: null, props: opts.props ?? {} }
   const win = defaultWindowState({ id: WIN, kind: 'main', private: false, activeSpaceId: WIN })
-  if (opts.peek !== false) win.peek = { seq: 7, url: 'http://localhost/t.html', host: 'localhost', title: '', favicon: null, canGoBack: !!opts.canGoBack, originRect: ORIGIN, cardRect: CARD, summary: opts.summary ?? null }
+  if (opts.peek !== false) win.peek = { seq: 7, url: opts.url ?? 'http://localhost/t.html', host: 'localhost', title: '', favicon: null, canGoBack: !!opts.canGoBack, canGoForward: !!opts.canGoForward, loading: !!opts.loading, originRect: ORIGIN, cardRect: CARD, summary: opts.summary ?? null }
   const base = defaultState()
   const state = { ...base, rev: 1, app: { ...base.app, appearance: { ...base.app.appearance, reduceMotion: !!opts.reduceMotion } }, windows: { [WIN]: win } }
   render(<PeekChrome instance={instance} windowId={WIN} />)
@@ -69,14 +70,26 @@ describe('peek motion', () => {
 })
 
 describe('PeekChrome', () => {
-  it('draws the card at cardRect (the host is in the URL pill), unfolds it and reports animationDone', async () => {
+  it('shows a sign in the bar for the pop-ups the page did not get, and asks for their list by the tab under it', () => {
+    const TAB = '00000000-0000-4000-8000-000000000002'
+    const stub = mount()
+    expect(screen.queryByRole('button', { name: 'Pop-up blocked' })).toBeNull()
+    act(() => stub.push({ kind: 'patch', rev: 2, ops: [
+      { op: 'set', path: ['windows', WIN, 'activeTabId'], value: TAB },
+      { op: 'set', path: ['windows', WIN, 'peek', 'blockedPopups'], value: [{ id: 3, url: 'https://ads.test/' }] }
+    ] }))
+    fireEvent.click(screen.getByRole('button', { name: 'Pop-up blocked' }))
+    expect(stub.calls.find((c) => c.name === 'siteControls.openPopups')?.payload).toMatchObject({ tabId: TAB })
+  })
+
+  it('draws the card at cardRect with its bar, unfolds it and reports animationDone', async () => {
     const stub = mount()
     const el = card()
     expect(el).not.toBeNull()
     expect(el?.style.left).toBe('339px')
     expect(el?.style.width).toBe('863px')
     expect(el?.style.transformOrigin).toBe('0px 0px')
-    expect(screen.queryByText('localhost')).toBeNull()
+    expect(screen.getByText('localhost')).toBeInTheDocument()
     const anim = played.find((p) => p.el === el)
     expect(anim?.options).toMatchObject({ duration: OPEN_MS, easing: OPEN_EASE, fill: 'both' })
     expect(OPEN_MS).toBe(185)
@@ -85,6 +98,32 @@ describe('PeekChrome', () => {
     expect(stub.calls).toContainEqual({ name: 'peek.animationDone', payload: { seq: 7 } })
     expect(screen.getByRole('toolbar', { name: 'Peek' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Open in split' })).toBeInTheDocument()
+  })
+
+  it('the bar goes Back, Forward and reloads the Peek page, and copies its link', () => {
+    const stub = mount({ canGoBack: true, canGoForward: true })
+    for (const name of ['Back', 'Forward', 'Reload', 'Copy link']) fireEvent.click(screen.getByRole('button', { name }))
+    expect(stub.calls.filter((c) => c.name === 'peek.nav').map((c) => c.payload)).toEqual([{ action: 'back' }, { action: 'forward' }, { action: 'reload' }])
+    expect(stub.calls).toContainEqual({ name: 'peek.copyUrl', payload: {} })
+    expect(document.querySelector('[data-peek-bar]')).toHaveStyle({ height: `${PEEK_BAR}px` })
+  })
+
+  it('the bar turns Back and Forward off with no history, and Reload into Stop on a slow load', async () => {
+    const stub = mount({ loading: true })
+    expect(screen.getByRole('button', { name: 'Back' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Forward' })).toBeDisabled()
+    expect(screen.queryByRole('button', { name: 'Stop' })).toBeNull()
+    fireEvent.click(await screen.findByRole('button', { name: 'Stop' }))
+    expect(screen.queryByRole('button', { name: 'Reload' })).toBeNull()
+    expect(stub.calls).toContainEqual({ name: 'peek.nav', payload: { action: 'stop' } })
+  })
+
+  it('names the real site: no user info posing as the host, a junk URL whole', () => {
+    expect(peekSite('https://bank.example:x@evil.example:8080/login?a=1')).toEqual({ host: 'evil.example', rest: ':8080/login?a=1' })
+    expect(peekSite('https://example.org/')).toEqual({ host: 'example.org', rest: '' })
+    expect(peekSite('http://[::1]:3000/a')).toEqual({ host: '[::1]', rest: ':3000/a' })
+    expect(peekSite('about:blank')).toEqual({ host: '', rest: '' })
+    expect(peekSite('not a url')).toEqual({ host: 'not a url', rest: '' })
   })
 
   it('shows a hover preview\'s summary in a strip at the card\'s top, and nothing without one', () => {
@@ -114,14 +153,55 @@ describe('PeekChrome', () => {
     expect(played.find((p) => p.el === screen.getByRole('toolbar', { name: 'Peek' }))?.options.delay).toBe(0)
   })
 
-  it('closes the Peek on a scrim press and sends toSplit from the rail', () => {
+  it('tells a scrim press from the rail Close (a Capture on the Peek page keeps it only for the scrim) and sends toSplit from the rail', () => {
     const stub = mount()
     const scrim = document.querySelector('[data-peek-scrim]')
     if (!scrim) throw new Error('no scrim')
     fireEvent.pointerDown(scrim)
+    expect(stub.calls.map((c) => c.name)).toContain('peek.scrimClose')
+    expect(stub.calls.map((c) => c.name)).not.toContain('peek.close')
+    const close = screen.getByRole('button', { name: 'Close Peek' })
+    fireEvent.pointerDown(close)
+    fireEvent.click(close)
+    expect(stub.calls.filter((c) => c.name === 'peek.scrimClose')).toHaveLength(1)
     expect(stub.calls).toContainEqual({ name: 'peek.close', payload: {} })
     fireEvent.click(screen.getByRole('button', { name: 'Open in split' }))
     expect(stub.calls).toContainEqual({ name: 'peek.toSplit', payload: {} })
+  })
+
+  it('the card, the rail and the page follow a swipe over the scrim, and go back when it stops short', () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const stub = mount({ reduceMotion: true })
+      const scrim = document.querySelector('[data-peek-scrim]') as Element
+      for (let i = 0; i < 5; i++) fireEvent.wheel(scrim, { deltaX: -10, deltaY: 0 })
+      const card = document.querySelector('[data-peek-card]') as HTMLElement
+      const rail = document.querySelector('[data-peek-rail]') as HTMLElement
+      expect([card.style.translate, rail.style.translate]).toEqual(['50px', '50px'])
+      const swiped = (): unknown => stub.calls.filter((c) => c.name === 'peek.swipe').at(-1)?.payload
+      expect(swiped()).toEqual({ x: 50 })
+      act(() => void vi.advanceTimersByTime(200))
+      expect([card.style.translate, rail.style.translate]).toEqual(['', ''])
+      expect(swiped()).toEqual({ x: 0 })
+      expect(stub.calls.map((c) => c.name)).not.toContain('peek.scrimClose')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('a two-finger swipe to the right over the scrim closes the Peek once', () => {
+    const stub = mount()
+    const scrim = document.querySelector('[data-peek-scrim]') as HTMLElement
+    for (let i = 0; i < 40; i++) fireEvent.wheel(scrim, { deltaX: -12, deltaY: 0 })
+    expect(stub.calls.filter((c) => c.name === 'peek.scrimClose')).toHaveLength(1)
+  })
+
+  it('Open as tab makes a tab, and with Cmd held loads the page in the tab under the Peek', () => {
+    const stub = mount()
+    const open = screen.getByRole('button', { name: 'Open as tab' })
+    fireEvent.click(open)
+    fireEvent.click(open, { metaKey: true })
+    expect(stub.calls.filter((c) => c.name === 'peek.expand').map((c) => c.payload)).toEqual([{}, { inSource: true }])
   })
 
   it('holds only Close, Open as tab and Open in split, in the strong accent, the first centered 24.25 below the card', () => {

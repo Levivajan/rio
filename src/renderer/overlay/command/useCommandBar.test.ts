@@ -80,7 +80,7 @@ describe('useCommandBar', () => {
     expect(bar().completionRange).toBeNull()
   })
 
-  it('late suggestions append and keep the selected result key', async () => {
+  it('late suggestions wait once the arrows moved: the rows and the selection hold still until the text changes', async () => {
     const { bar } = setup({ history: FOO }, noAsk())
     // Suggestions answer only when the test releases them, after the user has moved the selection.
     let release = () => {}
@@ -101,12 +101,79 @@ describe('useCommandBar', () => {
     const selected = bar().rows[bar().active]?.key
     const before = bar().active
     expect(selected).toMatch(/^history:/)
+    const keys = bar().rows.map((r) => r.key)
     await act(async () => release())
-    // The search row and three history rows leave one of the five rows for a suggestion.
-    await waitFor(() => expect(bar().rows.filter((r) => r.group === 'suggestions')).toHaveLength(1))
-    expect(bar().rows).toHaveLength(5)
+    expect(bar().rows.map((r) => r.key)).toEqual(keys)
     expect(bar().rows[bar().active]?.key).toBe(selected)
     expect(bar().active).toBe(before)
+    // Typing on lets them in: the search row and three history rows leave one of the five rows for a suggestion.
+    act(() => bar().input('foo ', typed))
+    await waitFor(() => expect(bar().rows.filter((r) => r.group === 'suggestions')).toHaveLength(1))
+    expect(bar().rows).toHaveLength(5)
+  })
+
+  it('a suggestion reached by the arrows still runs after the next answer comes without it', async () => {
+    // "herbat" is answered; "herbaty" keeps those rows listed until its own answer lands.
+    let release = () => {}
+    const gate = new Promise<void>((r) => (release = r))
+    const { bar, calls } = setup({}, noAsk())
+    Object.assign(window.clu.command, {
+      suggest: async (p: { requestId: number; query: string }) => {
+        if (p.query === 'herbaty') await gate
+        return { ok: true, value: { requestId: p.requestId, items: p.query === 'herbaty' ? ['herbaty owocowe'] : ['herbata zielona', 'herbata czarna'] } }
+      }
+    })
+    act(() => bar().input('herbat', typed))
+    await waitFor(() => expect(bar().rows).toHaveLength(3))
+    act(() => bar().input('herbaty', typed))
+    act(() => bar().keyDown(key('ArrowDown')))
+    act(() => bar().keyDown(key('ArrowDown')))
+    expect(bar().text).toBe('herbata czarna')
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 90))
+      release()
+    })
+    expect(bar().text).toBe('herbata czarna')
+    act(() => bar().keyDown(key('Enter')))
+    expect(callsOf(calls, 'command.execute')).toMatchObject([{ result: { kind: 'search', query: 'herbata czarna' }, input: 'herbaty' }])
+  })
+
+  it('a held row whose tab closed leaves, and the next one takes the selection and the field', async () => {
+    const tabs = [1, 2, 3].map((n) => ({ n, url: `https://foo.example/${n}`, title: `Foo ${n}` }))
+    const { bar, push } = setup({}, noAsk(barState({ tabs })))
+    act(() => bar().input('foo', typed))
+    await waitFor(() => expect(bar().rows.filter((r) => r.result.kind === 'tab')).toHaveLength(3))
+    const order = bar().rows.map((r) => r.key)
+    const first = bar().rows.findIndex((r, i) => i > 0 && r.result.kind === 'tab')
+    for (let i = 0; i < first; i++) act(() => bar().keyDown(key('ArrowDown')))
+    const selected = bar().rows[first]
+    const id = selected?.result.kind === 'tab' ? selected.result.tabId : ''
+    push({ ...noAsk(barState({ tabs: tabs.filter((t) => tabId(t.n) !== id) })), rev: 2 })
+    expect(bar().rows.map((r) => r.key)).toEqual(order.filter((k) => k !== selected?.key))
+    expect(bar().rows[bar().active]?.key).toBe(order[first + 1])
+    expect(bar().text).toBe(bar().rows[bar().active]?.url)
+  })
+
+  it('hovering a row after the arrows brings the typed text back, since Enter runs the hovered row', async () => {
+    const { bar } = setup({ history: FOO }, noAsk())
+    act(() => bar().input('foo', typed))
+    await waitFor(() => expect(bar().rows.filter((r) => r.group === 'history')).toHaveLength(3))
+    act(() => bar().keyDown(key('ArrowDown')))
+    expect(bar().text).not.toBe('foo')
+    act(() => bar().hover(2))
+    expect(bar().active).toBe(2)
+    expect(bar().text).toBe('foo')
+  })
+
+  it('a new session never lists the last one\'s suggestions', async () => {
+    const { bar, push } = setup({ suggest: (q) => (q === 'foo' ? ['foo fighters'] : []) }, noAsk())
+    act(() => bar().input('foo', typed))
+    await waitFor(() => expect(bar().rows.some((r) => r.group === 'suggestions')).toBe(true))
+    const next = noAsk(barState({ mode: 'edit-url', initialText: 'https://foo.example/' }))
+    const win = next.windows[WIN]
+    if (win?.command) win.command.sessionId = '00000000-0000-4000-8000-0000000000c2'
+    push({ ...next, rev: 2 })
+    expect(bar().rows.some((r) => r.group === 'suggestions')).toBe(false)
   })
 
   it('a deleted history row stops completing inline and leaves a top row for Enter', async () => {
@@ -209,6 +276,20 @@ describe('useCommandBar', () => {
     await waitFor(() => expect(bar().rows.map((r) => r.group)).toEqual(['recent', 'help']))
   })
 
+  it('Enter on chrome://version, about:flags or rio://settings opens the page instead of searching it (rows176)', async () => {
+    const { bar, calls } = setup()
+    for (const [text, url] of [
+      ['chrome://version', 'chrome://version'],
+      ['about:flags', 'about:flags'],
+      ['rio://settings', 'rio://settings']
+    ] as const) {
+      act(() => bar().input(text, typed))
+      await waitFor(() => expect(bar().rows[0]?.result).toEqual({ kind: 'navigate', url }))
+      act(() => bar().keyDown(key('Enter')))
+      expect(callsOf(calls, 'command.execute').at(-1)).toMatchObject({ input: text, result: { kind: 'navigate', url }, disposition: 'default' })
+    }
+  })
+
   it('an action whose title is the query goes first and Enter runs it; other actions sit after the tabs', async () => {
     const { bar, calls } = setup(
       {
@@ -249,7 +330,7 @@ describe('useCommandBar', () => {
     expect(callsOf(calls, 'command.actions')).toEqual([{ sessionId: SESSION, query: '' }])
   })
 
-  it('Switch to and Move tab to rows carry the named space, so they draw its symbol or emoji', async () => {
+  it('Switch to, Move tab to and Open in rows carry the named space, so they draw its symbol or emoji', async () => {
     const state = noAsk(barState())
     const WORK = '00000000-0000-4000-8000-0000000000a2'
     const READ = '00000000-0000-4000-8000-0000000000a3'
@@ -259,7 +340,7 @@ describe('useCommandBar', () => {
       {
         actions: () => [
           { id: 'spaces', providerId: 'spaces', token: WORK, title: 'Switch to Work' },
-          { id: 'spaces', providerId: 'spaces', token: READ, title: 'Switch to Read' },
+          { id: 'tabs.openInSpace', providerId: 'tabs.openInSpace', token: READ, title: 'Open in Read' },
           { id: 'tabs.moveTab', providerId: 'tabs.moveTab', token: WORK, title: 'Move tab to Work' },
           // A space that left the state before the bar listed it, and an engine row: no space icon.
           { id: 'spaces', providerId: 'spaces', token: 'gone', title: 'Switch to Gone' },
@@ -272,7 +353,7 @@ describe('useCommandBar', () => {
     await waitFor(() => expect(bar().rows).toHaveLength(5))
     const byTitle = (t: string) => bar().rows.find((r) => r.title === t)
     expect(byTitle('Switch to Work')?.space).toEqual({ name: 'Work', icon: { kind: 'symbol', value: 'rocket' } })
-    expect(byTitle('Switch to Read')?.space).toEqual({ name: 'Read', icon: { kind: 'emoji', value: '📚' } })
+    expect(byTitle('Open in Read')?.space).toEqual({ name: 'Read', icon: { kind: 'emoji', value: '📚' } })
     expect(byTitle('Move tab to Work')?.space?.icon).toEqual({ kind: 'symbol', value: 'rocket' })
     expect(byTitle('Switch to Gone')?.space).toBeUndefined()
     expect(byTitle('Set search engine: Work')?.space).toBeUndefined()

@@ -2,8 +2,10 @@
 
 #include <Security/Security.h>
 
+#include <new>
 #include <optional>
 #include <string>
+#include <tuple>
 #include <vector>
 
 #include "base/files/file_enumerator.h"
@@ -52,7 +54,7 @@ class CluChromeSecretsTest : public testing::Test {
 TEST_F(CluChromeSecretsTest, FindsChromeProfilesUnderGoogleChrome) {
   EXPECT_EQ(ChromeDataDir(home_.GetPath()),
             home_.GetPath().Append("Library").Append("Application Support").Append("Google").Append("Chrome"));
-  const std::vector<ChromeProfileInfo> found = DetectChrome(home_.GetPath());
+  const std::vector<ChromeProfileInfo> found = DetectChrome(home_.GetPath()).profiles;
   ASSERT_EQ(found.size(), 2u);
   EXPECT_EQ(found[1].dir, "Profile 1");
   EXPECT_EQ(found[1].name, "Work");
@@ -93,6 +95,29 @@ TEST_F(CluChromeSecretsTest, CopiesAndDecryptsCookiesAndPasswordsAndLeavesChrome
   ASSERT_TRUE(base::ReadFileToString(Work().Append("Login Data"), &logins_after));
   EXPECT_EQ(cookies_after, cookies_before);
   EXPECT_EQ(logins_after, logins_before);
+}
+
+TEST_F(CluChromeSecretsTest, ReadsCookiesFromTheNetworkFolderFirst) {
+  const base::FilePath network = Work().Append("Network");
+  ASSERT_TRUE(base::CreateDirectory(network));
+  auto read = [&] {
+    return ReadProfileSecrets(Work(), key_, false, true, ToChromeTime(kNowMs), temp_.GetPath());
+  };
+  // An empty or junk file there leaves it to the one in the profile.
+  ASSERT_TRUE(base::WriteFile(network.Append("Cookies"), "not a database"));
+  EXPECT_EQ(read().cookies.size(), 2u);
+
+  // Only there: the file moved.
+  ASSERT_TRUE(base::Move(Work().Append("Cookies"), network.Append("Cookies")));
+  ProfileSecrets moved = read();
+  ASSERT_EQ(moved.cookies.size(), 2u);
+  EXPECT_EQ(moved.cookies[0].value, "fixture-cookie-1");
+  EXPECT_EQ(moved.skips.undecryptable, 1);
+
+  // Both: the network folder's, and an old copy in the profile is not read.
+  ASSERT_TRUE(base::WriteFile(Work().Append("Cookies"), "an old file"));
+  EXPECT_EQ(read().cookies.size(), 2u);
+  EXPECT_TRUE(TempIsEmpty());
 }
 
 TEST_F(CluChromeSecretsTest, ReadsOnlyWhatWasTickedAndNothingWithAnotherKeyOrNoFiles) {
@@ -188,6 +213,56 @@ TEST_F(CluChromeSecretsTest, KeepsPartitionedCookiesPartitioned) {
   EXPECT_TRUE(read.cookies[2].has_cross_site_ancestor);
   EXPECT_EQ(read.cookies[3].top_frame_site_key, "https://shop.example");
   EXPECT_FALSE(read.cookies[3].has_cross_site_ancestor);
+}
+
+// A Cookies file from before version 23 has partitions but no ancestor bit: as Chrome's version 23 migration does, a
+// cookie whose host is same-site with its partition gets the bit off, any other on.
+TEST_F(CluChromeSecretsTest, WorksOutTheAncestorBitOfAnOldCookiesFile) {
+  const int64_t now = ToChromeTime(kNowMs);
+  const int64_t day = int64_t{86'400'000'000};
+  {
+    sql::Database cookies(sql::test::kTestTag);
+    ASSERT_TRUE(cookies.Open(Work().Append("Cookies")));
+    ASSERT_FALSE(cookies.DoesColumnExist("cookies", "has_cross_site_ancestor"));
+    for (const auto& [host, site, created] :
+         {std::tuple(".embed.example", "https://embed.example", now - day + 1),
+          std::tuple("widget.example", "https://news.example", now - day + 2),
+          std::tuple("embed.example", "https://sub.embed.example", now - day + 3)}) {
+      sql::Statement s(cookies.GetUniqueStatement(
+          "INSERT INTO cookies (creation_utc, host_key, top_frame_site_key, name, value, encrypted_value, path, "
+          "expires_utc, is_secure, is_httponly, last_access_utc, is_persistent, priority, samesite) "
+          "VALUES (?, ?, ?, 'w', 'partitioned', x'', '/', ?, 1, 0, ?, 1, 1, -1)"));
+      s.BindInt64(0, created);
+      s.BindString(1, host);
+      s.BindString(2, site);
+      s.BindInt64(3, now + day);
+      s.BindInt64(4, created);
+      ASSERT_TRUE(s.Run());
+    }
+  }
+  ProfileSecrets read = ReadProfileSecrets(Work(), key_, false, true, ToChromeTime(kNowMs), temp_.GetPath());
+  ASSERT_EQ(read.cookies.size(), 5u);
+  EXPECT_EQ(read.cookies[0].top_frame_site_key, "");
+  EXPECT_EQ(read.cookies[2].host_key, ".embed.example");
+  EXPECT_FALSE(read.cookies[2].has_cross_site_ancestor);
+  EXPECT_EQ(read.cookies[3].host_key, "widget.example");
+  EXPECT_TRUE(read.cookies[3].has_cross_site_ancestor);
+  // A partition that isn't a serialized site never matches: the cookie stays cross-site.
+  EXPECT_EQ(read.cookies[4].top_frame_site_key, "https://sub.embed.example");
+  EXPECT_TRUE(read.cookies[4].has_cross_site_ancestor);
+}
+
+// Every copy of the Safe Storage key wipes its bytes when it goes.
+TEST(CluSafeStorageKeyTest, WipesItsBytesWhenDestroyed) {
+  alignas(SafeStorageKey) uint8_t storage[sizeof(SafeStorageKey)] = {};
+  const SafeStorageKey key = *DeriveSafeStorageKey(kFakeSafeStorageSecret);
+  SafeStorageKey* copy = new (storage) SafeStorageKey(key);
+  ASSERT_EQ(*copy, key);
+  EXPECT_NE(key.bytes()[0] | key.bytes()[1] | key.bytes()[2], 0);
+  copy->~SafeStorageKey();
+  for (uint8_t byte : storage) {
+    EXPECT_EQ(byte, 0);
+  }
 }
 
 // A login in both password stores comes once, the copy created last, and the cap applies after the merge.

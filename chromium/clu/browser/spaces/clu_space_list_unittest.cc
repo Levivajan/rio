@@ -11,7 +11,7 @@
 #include "clu/browser/spaces/clu_space_rules.h"
 #include "testing/gtest/include/gtest/gtest.h"
 
-// The list of profiles and spaces at its own layer (docs/plan/03-spaces.md T1 and its load-time repair): caps, default
+// The list of profiles and spaces at its own layer and its load-time repair: caps, default
 // names, the reorder clamp, the last space and the default profile, and every corrupt-row case of repair.test.ts in
 // the Local State shape.
 namespace clu {
@@ -81,6 +81,58 @@ TEST_F(CluSpaceListTest, AHealthyListLoadsWithoutFixesAndRoundTrips) {
   EXPECT_EQ(again.Order(), std::vector<std::string>{kS1});
   EXPECT_EQ(again.last_space(), kS1);
   EXPECT_EQ(again.DefaultProfile()->dir, "Default");
+}
+
+TEST_F(CluSpaceListTest, PrivacyIsSetStoredAndReadBackWithJunkAsDefaults) {
+  LoadHealthy();
+  EXPECT_TRUE(list_.FindSpace(kS1)->privacy.is_default());
+  // A default space stores no privacy dict.
+  EXPECT_FALSE(list_.SpacesValue()[0].GetDict().FindDict("privacy"));
+
+  SpacePrivacyPatch patch;
+  patch.keep_no_history = true;
+  patch.archive_after_hours = 24;
+  patch.allow_agents = false;
+  EXPECT_TRUE(list_.SetSpacePrivacy(kS1, patch).value());
+  // The same request again changes nothing.
+  EXPECT_FALSE(list_.SetSpacePrivacy(kS1, patch).value());
+  const SpacePrivacy& privacy = list_.FindSpace(kS1)->privacy;
+  EXPECT_FALSE(privacy.block_third_party_cookies);
+  EXPECT_TRUE(privacy.keep_no_history);
+  EXPECT_EQ(privacy.archive_after_hours, 24);
+  EXPECT_FALSE(privacy.allow_agents);
+
+  // Bad archive times and unknown spaces are refused and change nothing.
+  SpacePrivacyPatch bad;
+  bad.archive_after_hours = 13;
+  EXPECT_EQ(list_.SetSpacePrivacy(kS1, bad).error(), SpacesError::kBadPayload);
+  EXPECT_EQ(list_.SetSpacePrivacy(kS2, patch).error(), SpacesError::kNotFound);
+  EXPECT_EQ(list_.FindSpace(kS1)->privacy.archive_after_hours, 24);
+
+  // Never (-1) is a choice of its own, not the profile's time.
+  SpacePrivacyPatch never;
+  never.archive_after_hours = -1;
+  EXPECT_TRUE(list_.SetSpacePrivacy(kS1, never).value());
+  EXPECT_EQ(list_.FindSpace(kS1)->privacy.archive_after_hours, -1);
+
+  // It round-trips through Local State.
+  const base::ListValue profiles = list_.ProfilesValue();
+  base::ListValue spaces = list_.SpacesValue();
+  CluSpaceList again(base::BindRepeating([] { return std::string(); }));
+  EXPECT_TRUE(again.Load(&profiles, &spaces, kS1).empty());
+  EXPECT_EQ(again.FindSpace(kS1)->privacy, privacy);
+
+  // Junk fields read as their defaults.
+  spaces[0].GetDict().Set("privacy", base::DictValue()
+                                         .Set("keep_no_history", "yes")
+                                         .Set("archive_after_hours", 5)
+                                         .Set("block_third_party_cookies", true));
+  CluSpaceList junk(base::BindRepeating([] { return std::string(); }));
+  junk.Load(&profiles, &spaces, kS1);
+  EXPECT_FALSE(junk.FindSpace(kS1)->privacy.keep_no_history);
+  EXPECT_EQ(junk.FindSpace(kS1)->privacy.archive_after_hours, 0);
+  EXPECT_TRUE(junk.FindSpace(kS1)->privacy.block_third_party_cookies);
+  EXPECT_TRUE(junk.FindSpace(kS1)->privacy.allow_agents);
 }
 
 TEST_F(CluSpaceListTest, NullAndJunkListsReadAsEmpty) {
@@ -388,6 +440,53 @@ TEST_F(CluSpaceListTest, AForgottenProfileGivesItsSpacesToTheDefault) {
   EXPECT_EQ(list_.FindProfile(work), nullptr);
 }
 
+TEST(CluLinkSpaceTest, DestinationsKeepSwitcherOrderAndLeaveOutTheCurrentSpace) {
+  std::vector<SpaceEntry> spaces(3);
+  spaces[0].id = kS1;
+  spaces[1].id = kS2;
+  spaces[1].profile_id = kP2;
+  spaces[2].id = kS3;
+
+  std::vector<SpaceEntry> to = LinkSpaceDestinations(spaces, kS2);
+  ASSERT_EQ(to.size(), 2u);
+  EXPECT_EQ(to[0].id, kS1);
+  EXPECT_EQ(to[1].id, kS3);
+
+  // Another profile's space is listed like any other.
+  to = LinkSpaceDestinations(spaces, kS1);
+  ASSERT_EQ(to.size(), 2u);
+  EXPECT_EQ(to[0].id, kS2);
+  EXPECT_EQ(to[0].profile_id, kP2);
+
+  // A Mini window shows no space, and an unknown id leaves nothing out.
+  EXPECT_EQ(LinkSpaceDestinations(spaces, "").size(), 3u);
+  EXPECT_EQ(LinkSpaceDestinations(spaces, "gone").size(), 3u);
+  // One space, the current one: nowhere to send the link.
+  EXPECT_TRUE(LinkSpaceDestinations({spaces[0]}, kS1).empty());
+  EXPECT_TRUE(LinkSpaceDestinations({}, kS1).empty());
+}
+
+TEST(CluLinkSpaceTest, MenuLabelsAndLetters) {
+  SpaceEntry space;
+  space.name = "Work";
+  EXPECT_EQ(SpaceMenuLabel(space), u"Work");
+  space.name = "R&D & more";
+  EXPECT_EQ(SpaceMenuLabel(space), u"R&&D && more");
+  space.name = "";
+  EXPECT_EQ(SpaceMenuLabel(space), u"Untitled");
+
+  EXPECT_EQ(SpaceMenuLetter("work"), u"W");
+  EXPECT_EQ(SpaceMenuLetter("Ünder"), u"Ü");
+  EXPECT_EQ(SpaceMenuLetter("\U0001F680 Launch"), u"\U0001F680");
+  EXPECT_EQ(SpaceMenuLetter(""), u"?");
+  // The switcher's letter (spaceLetter): the first grapheme, upper-cased past ASCII, of the trimmed name.
+  EXPECT_EQ(SpaceMenuLetter("école"), u"É");
+  EXPECT_EQ(SpaceMenuLetter("e\u0301cole"), u"E\u0301");
+  EXPECT_EQ(SpaceMenuLetter("\U0001F1EB\U0001F1F7 Paris"), u"\U0001F1EB\U0001F1F7");
+  EXPECT_EQ(SpaceMenuLetter("  work"), u"W");
+  EXPECT_EQ(SpaceMenuLetter("   "), u"?");
+}
+
 TEST_F(CluSpaceListTest, SafeDirectoryNames) {
   EXPECT_TRUE(CluSpaceList::IsSafeDir("Default"));
   EXPECT_TRUE(CluSpaceList::IsSafeDir("Profile 12"));
@@ -396,6 +495,138 @@ TEST_F(CluSpaceListTest, SafeDirectoryNames) {
     EXPECT_FALSE(CluSpaceList::IsSafeDir(bad)) << bad;
   }
   EXPECT_FALSE(CluSpaceList::IsSafeDir(std::string(300, 'a')));
+}
+
+// A crash before Local State reached the disk: clu.db still names the space, so it joins again, once.
+TEST_F(CluSpaceListTest, ASpaceOnlyTheProfilesFileKnowsJoinsAgain) {
+  base::ListValue profiles;
+  profiles.Append(Profile(kP1, "Default", true, "Default"));
+  profiles.Append(Profile(kP2, "Profile 1", false, "Work"));
+  base::ListValue spaces;
+  spaces.Append(Space(kS1, kP1, "Home"));
+  spaces.Append(Space(kS2, kP2, "Moved"));
+  list_.Load(&profiles, &spaces, kS1);
+
+  SpaceEntry home;
+  home.id = kS1;
+  home.name = "Old home";
+  SpaceEntry moved;
+  moved.id = kS2;
+  SpaceEntry lost;
+  lost.id = kS3;
+  lost.name = "Lost";
+  lost.color = "chartreuse";
+  lost.icon_kind = "emoji";
+  lost.icon_value = "<script>";
+  SpaceEntry junk;
+  junk.id = "junk";
+  EXPECT_FALSE(list_.AdoptSpaces("gone", {lost}));
+  EXPECT_TRUE(list_.AdoptSpaces(kP1, {home, moved, lost, junk}));
+  EXPECT_EQ(list_.Order(), (std::vector<std::string>{kS1, kS2, kS3}));
+  EXPECT_EQ(list_.FindSpace(kS1)->name, "Home");
+  // A space that moved to another profile stays there.
+  EXPECT_EQ(list_.FindSpace(kS2)->profile_id, kP2);
+  EXPECT_EQ(list_.FindSpace(kS3)->name, "Lost");
+  EXPECT_EQ(list_.FindSpace(kS3)->profile_id, kP1);
+  EXPECT_EQ(list_.FindSpace(kS3)->color, "slate");
+  EXPECT_EQ(list_.FindSpace(kS3)->icon_kind, "letter");
+  EXPECT_FALSE(list_.AdoptSpaces(kP1, {lost}));
+}
+
+// A deleted space never comes back from a clu.db that still names it, after a relaunch too.
+TEST_F(CluSpaceListTest, ADeletedSpaceIsNotAdopted) {
+  base::ListValue profiles;
+  profiles.Append(Profile(kP1, "Default", true, "Default"));
+  base::ListValue spaces;
+  spaces.Append(Space(kS1, kP1, "Home"));
+  spaces.Append(Space(kS2, kP1, "Gone"));
+  list_.Load(&profiles, &spaces, kS1);
+  ASSERT_TRUE(list_.DeleteSpace(kS2).has_value());
+  EXPECT_TRUE(list_.WasDeleted(kS2));
+
+  CluSpaceList again(base::BindRepeating([] { return std::string(kS3); }));
+  base::ListValue stored = list_.DeletedValue();
+  stored.Append(42);
+  stored.Append("junk");
+  stored.Append(kS2);
+  again.LoadDeleted(stored);
+  const base::ListValue left = list_.SpacesValue();
+  again.Load(&profiles, &left, kS1);
+  SpaceEntry gone;
+  gone.id = kS2;
+  EXPECT_FALSE(again.AdoptSpaces(kP1, {gone}));
+  EXPECT_EQ(again.DeletedValue().size(), 1u);
+}
+
+TEST_F(CluSpaceListTest, ADeletedSpaceComesBackAsItWasWhereItWas) {
+  base::ListValue profiles;
+  profiles.Append(Profile(kP1, "Default", true, "Default"));
+  base::ListValue spaces;
+  spaces.Append(Space(kS1, kP1, "Home"));
+  spaces.Append(Space(kS2, kP1, "Work"));
+  spaces.Append(Space(kS3, kP1, "Side"));
+  list_.Load(&profiles, &spaces, kS1);
+  const std::string color = list_.FindSpace(kS2)->color;
+  ASSERT_TRUE(list_.DeleteSpace(kS2).has_value());
+  ASSERT_EQ(list_.RestorableSpaces().size(), 1u);
+  EXPECT_TRUE(list_.RestoreSpace(kS2).has_value());
+  EXPECT_EQ(list_.Order(), (std::vector<std::string>{kS1, kS2, kS3}));
+  EXPECT_EQ(list_.FindSpace(kS2)->name, "Work");
+  EXPECT_EQ(list_.FindSpace(kS2)->color, color);
+  // It is no deleted space any more, and comes back once.
+  EXPECT_FALSE(list_.WasDeleted(kS2));
+  EXPECT_EQ(list_.RestoreSpace(kS2).error(), SpacesError::kNotFound);
+  EXPECT_TRUE(list_.RestorableSpaces().empty());
+}
+
+// After a restart: read back from Local State with its icon, privacy and place, junk and spaces that cannot return left
+// out.
+TEST_F(CluSpaceListTest, ADeletedSpaceComesBackAfterARestart) {
+  base::ListValue profiles;
+  profiles.Append(Profile(kP1, "Default", true, "Default"));
+  base::ListValue spaces;
+  spaces.Append(Space(kS1, kP1, "Home"));
+  spaces.Append(Space(kS2, kP1, "Work"));
+  spaces.Append(Space(kS3, kP1, "Side"));
+  list_.Load(&profiles, &spaces, kS1);
+  SpacePrivacyPatch patch;
+  patch.keep_no_history = true;
+  ASSERT_TRUE(list_.SetSpacePrivacy(kS2, patch).has_value());
+  const std::string color = list_.FindSpace(kS2)->color;
+  ASSERT_TRUE(list_.DeleteSpace(kS2).has_value());
+  base::ListValue stored = list_.RestorableValue();
+  ASSERT_EQ(stored.size(), 1u);
+  stored.Append(42);
+  stored.Append("junk");
+  // Twice, not deleted, and of a profile that is gone.
+  stored.Append(stored[0].Clone());
+  stored.Append(Space(kS1, kP1, "Home"));
+  stored.Append(Space(kS3, "junk", "Side"));
+
+  CluSpaceList again(base::BindRepeating([] { return std::string(kS3); }));
+  const base::ListValue left = list_.SpacesValue();
+  again.LoadDeleted(list_.DeletedValue());
+  again.Load(&profiles, &left, kS1);
+  again.LoadRestorable(stored);
+  ASSERT_EQ(again.RestorableSpaces().size(), 1u);
+  ASSERT_TRUE(again.RestoreSpace(kS2).has_value());
+  EXPECT_EQ(again.Order(), (std::vector<std::string>{kS1, kS2, kS3}));
+  EXPECT_EQ(again.FindSpace(kS2)->name, "Work");
+  EXPECT_EQ(again.FindSpace(kS2)->color, color);
+  EXPECT_TRUE(again.FindSpace(kS2)->privacy.keep_no_history);
+  EXPECT_TRUE(again.RestorableValue().empty());
+}
+
+TEST_F(CluSpaceListTest, OnlyTheLastDeletedSpacesAreKept) {
+  base::ListValue stored;
+  for (size_t i = 0; i < CluSpaceList::kMaxDeletedSpaces + 5; ++i) {
+    stored.Append(base::StringPrintf("dddddddd-dddd-4ddd-8ddd-%012d",
+                                     static_cast<int>(i)));
+  }
+  list_.LoadDeleted(stored);
+  EXPECT_EQ(list_.DeletedValue().size(), CluSpaceList::kMaxDeletedSpaces);
+  EXPECT_FALSE(list_.WasDeleted("dddddddd-dddd-4ddd-8ddd-000000000004"));
+  EXPECT_TRUE(list_.WasDeleted("dddddddd-dddd-4ddd-8ddd-000000000005"));
 }
 
 // Launch removes a leftover import profile with its spaces, never the default, one an import owns, an

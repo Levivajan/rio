@@ -2,9 +2,11 @@
 import type { Json, ProfileId } from '../types'
 
 export interface DataAppFields {
-  dataHealth: { recovered: 'backup' | 'fresh' | null; persistent: boolean }
-  import: { source: 'chrome' | 'arc'; phase: string; done: number; total: number; skipped: number } | null
+  dataHealth: { recovered: 'backup' | 'fresh' | 'newer' | 'unsaved' | null; persistent: boolean }
+  import: { source: 'chrome' | 'arc' | 'browser'; phase: string; done: number; total: number; skipped: number; steps?: ImportStep[] } | null
 }
+/** One thing the running import brings, and how far it is; `count` is what came over so far. */
+export interface ImportStep { id: string; state: 'waiting' | 'working' | 'done' | 'failed'; count: number }
 export const defaultDataApp = (): DataAppFields => ({ dataHealth: { recovered: null, persistent: true }, import: null })
 
 export interface DataTopFields {

@@ -2,10 +2,15 @@
 
 #include "clu/browser/updater/clu_update_service.h"
 
+#include <algorithm>
 #include <utility>
 
+#include "base/functional/bind.h"
+#include "base/location.h"
 #include "base/logging.h"
 #include "base/no_destructor.h"
+#include "base/system/sys_info.h"
+#include "base/task/sequenced_task_runner.h"
 #include "base/time/default_clock.h"
 #include "build/build_config.h"
 
@@ -18,6 +23,18 @@ std::unique_ptr<CluUpdateDriver> CreatePlatformUpdateDriver() {
 }
 #endif
 
+void CluUpdateDriver::FetchFeed(FeedCallback callback) {
+  std::move(callback).Run(std::nullopt);
+}
+
+base::TimeDelta CluUpdateDriver::CheckInterval() const {
+  return base::Hours(1);
+}
+
+bool CluUpdateDriver::ReplaceReadyUpdate() {
+  return false;
+}
+
 // static
 CluUpdateService& CluUpdateService::Get() {
   static base::NoDestructor<CluUpdateService> service;
@@ -27,6 +44,8 @@ CluUpdateService& CluUpdateService::Get() {
 CluUpdateService::CluUpdateService()
     : clock_(base::DefaultClock::GetInstance()) {
   model_.emplace(clock_);
+  recheck_timer_.emplace(clock_, nullptr);
+  dismissal_timer_.emplace(clock_, nullptr);
 }
 
 CluUpdateService::~CluUpdateService() = default;
@@ -49,6 +68,81 @@ void CluUpdateService::Start(std::unique_ptr<CluUpdateDriver> driver) {
   }
   driver_->SetAutomatic(automatic_);
   model_->SetAvailable();
+  Changed(std::nullopt);
+}
+
+void CluUpdateService::ArmRecheck() {
+  ++recheck_generation_;
+  recheck_timer_->Stop();
+  if (!driver_ || !automatic_ || !model_->ready()) {
+    return;
+  }
+  // The singleton is never destroyed, so Unretained is safe.
+  recheck_timer_->Start(
+      FROM_HERE, clock_->Now() + driver_->CheckInterval(),
+      base::BindOnce(&CluUpdateService::OnRecheckDue, base::Unretained(this),
+                     recheck_generation_));
+}
+
+void CluUpdateService::OnRecheckDue(int generation) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  if (generation != recheck_generation_ || !driver_ || !model_->ready()) {
+    return;
+  }
+  if (installing_) {
+    // Rio is quitting into the waiting update: nothing to replace now.
+    ArmRecheck();
+    return;
+  }
+  driver_->FetchFeed(base::BindOnce(&CluUpdateService::OnFeedRead,
+                                    base::Unretained(this), generation));
+}
+
+void CluUpdateService::OnFeedRead(int generation,
+                                  std::optional<std::vector<FeedItem>> items) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  if (generation != recheck_generation_ || !driver_ || !model_->ready()) {
+    return;
+  }
+  std::optional<FeedItem> newer;
+  if (items && !installing_) {
+    newer = NewerFeedItem(*items, model_->build().value_or(std::string()),
+                          base::SysInfo::OperatingSystemVersion());
+  }
+  // A feed that cannot be read, or has nothing newer, is read again at the next interval.
+  if (!newer || !driver_->ReplaceReadyUpdate()) {
+    ArmRecheck();
+    return;
+  }
+  ++recheck_generation_;
+  model_->BeginReplace(*newer);
+  Changed(std::nullopt);
+}
+
+void CluUpdateService::ArmDismissalEnd() {
+  const std::optional<base::Time> ends = model_->DismissalEnds();
+  if (ends == dismissal_end_) {
+    return;
+  }
+  ++dismissal_generation_;
+  dismissal_end_ = ends;
+  dismissal_timer_->Stop();
+  if (!ends) {
+    return;
+  }
+  // At least a minute: a clock that disagrees with the timer's time does not spin.
+  dismissal_timer_->Start(
+      FROM_HERE, std::max(*ends, clock_->Now() + base::Minutes(1)),
+      base::BindOnce(&CluUpdateService::OnDismissalEnded,
+                     base::Unretained(this), dismissal_generation_));
+}
+
+void CluUpdateService::OnDismissalEnded(int generation) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  if (generation != dismissal_generation_) {
+    return;
+  }
+  dismissal_end_.reset();
   Changed(std::nullopt);
 }
 
@@ -81,15 +175,65 @@ void CluUpdateService::RunCheck() {
 
 void CluUpdateService::SetAutomatic(bool automatic) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  const bool changed = automatic != automatic_;
   automatic_ = automatic;
   if (driver_) {
     driver_->SetAutomatic(automatic_);
+  }
+  // Settings apply the same value again often; only a change starts or stops the reads while an update waits.
+  if (changed) {
+    ArmRecheck();
   }
 }
 
 bool CluUpdateService::Install() {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  return driver_ && model_->ready() && driver_->InstallNow();
+  if (!driver_ || !model_->ready()) {
+    return false;
+  }
+  if (before_install_) {
+    before_install_.Run();
+  }
+  if (!driver_->InstallNow()) {
+    return false;
+  }
+  installing_ = true;
+  quit_started_ = false;
+  // The singleton is never destroyed, so Unretained is safe.
+  base::SequencedTaskRunner::GetCurrentDefault()->PostDelayedTask(
+      FROM_HERE,
+      base::BindOnce(&CluUpdateService::OnInstallQuitGraceOver,
+                     base::Unretained(this), ++install_attempt_),
+      install_quit_grace_);
+  Changed(std::nullopt);
+  return true;
+}
+
+void CluUpdateService::OnQuitStarted() {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  quit_started_ = true;
+}
+
+void CluUpdateService::OnInstallQuitGraceOver(int attempt) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  if (attempt == install_attempt_ && !quit_started_) {
+    OnQuitCancelled();
+  }
+}
+
+void CluUpdateService::OnQuitCancelled() {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  quit_started_ = false;
+  if (!installing_) {
+    return;
+  }
+  installing_ = false;
+  Changed(std::nullopt);
+}
+
+void CluUpdateService::SetBeforeInstall(base::RepeatingClosure before_install) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  before_install_ = std::move(before_install);
 }
 
 bool CluUpdateService::Dismiss() {
@@ -101,10 +245,11 @@ bool CluUpdateService::Dismiss() {
   return true;
 }
 
-void CluUpdateService::LoadDismissedVersion(std::string_view stored) {
+void CluUpdateService::LoadDismissedVersion(std::string_view stored,
+                                            base::Time stored_at) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   const bool before = model_->Snapshot().dismissed;
-  model_->LoadDismissedVersion(stored);
+  model_->LoadDismissedVersion(stored, stored_at);
   if (model_->Snapshot().dismissed != before) {
     Changed(std::nullopt);
   }
@@ -171,7 +316,9 @@ void CluUpdateService::ReportToAbout() {
 }
 
 UpdateSnapshot CluUpdateService::Snapshot() const {
-  return model_->Snapshot();
+  UpdateSnapshot snapshot = model_->Snapshot();
+  snapshot.installing = installing_;
+  return snapshot;
 }
 
 base::CallbackListSubscription CluUpdateService::AddObserver(
@@ -188,6 +335,8 @@ void CluUpdateService::SetDriverForTesting(
 void CluUpdateService::SetClockForTesting(const base::Clock* clock) {
   clock_ = clock ? clock : base::DefaultClock::GetInstance();
   model_->set_clock(clock_);
+  recheck_timer_.emplace(clock_, nullptr);
+  dismissal_timer_.emplace(clock_, nullptr);
 }
 
 void CluUpdateService::ResetForTesting() {
@@ -198,6 +347,15 @@ void CluUpdateService::ResetForTesting() {
   about_.clear();
   started_ = false;
   downloads_for_check_ = false;
+  installing_ = false;
+  quit_started_ = false;
+  ++install_attempt_;
+  ++recheck_generation_;
+  ++dismissal_generation_;
+  recheck_timer_->Stop();
+  dismissal_timer_->Stop();
+  dismissal_end_.reset();
+  install_quit_grace_ = kInstallQuitGrace;
   model_.emplace(clock_);
   observers_.Notify();
 }
@@ -207,16 +365,19 @@ void CluUpdateService::OnCheckStarted() {
   Changed(std::nullopt);
 }
 
-void CluUpdateService::OnUpdateFound(std::string_view version) {
-  Changed(model_->OnFound(version));
+void CluUpdateService::OnUpdateFound(std::string_view build,
+                                     std::string_view short_version) {
+  Changed(model_->OnFound(build, short_version));
 }
 
 void CluUpdateService::OnUpdateNotFound() {
   Changed(model_->OnNotFound());
 }
 
-void CluUpdateService::OnUpdateReady(std::string_view version) {
-  Changed(model_->OnReady(version));
+void CluUpdateService::OnUpdateReady(std::string_view build,
+                                     std::string_view short_version) {
+  Changed(model_->OnReady(build, short_version));
+  ArmRecheck();
 }
 
 void CluUpdateService::OnUpdateError(std::string_view message) {
@@ -239,6 +400,7 @@ void CluUpdateService::Changed(std::optional<std::string> toast) {
   if (toast && toast_) {
     toast_.Run(*toast);
   }
+  ArmDismissalEnd();
   observers_.Notify();
   ReportToAbout();
 }
@@ -246,6 +408,10 @@ void CluUpdateService::Changed(std::optional<std::string> toast) {
 bool CheckForUpdatesFromAbout(
     base::RepeatingCallback<void(const std::string&, const std::string&)> report) {
   return CluUpdateService::Get().CheckFromAbout(std::move(report));
+}
+
+bool RelaunchForUpdate() {
+  return CluUpdateService::Get().Install();
 }
 
 }  // namespace clu

@@ -1,4 +1,4 @@
-// siteKey (seeded by the scaffold; docs/plan/08-extensions.md).
+// siteKey (seeded by the scaffold).
 
 /** Lowercase hostname with one leading `www.` removed, for http and https only; null otherwise. */
 export function siteKey(input: unknown): string | null {

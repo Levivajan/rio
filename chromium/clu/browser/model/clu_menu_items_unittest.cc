@@ -8,7 +8,7 @@
 
 #include "testing/gtest/include/gtest/gtest.h"
 
-// The PLAN 8.2 menus tabs owns (src/main/tabs/rowMenu.test.ts): which items each row kind gets, their enabled state,
+// The menus tabs owns (src/main/tabs/rowMenu.test.ts): which items each row kind gets, their enabled state,
 // and Move To in two submenu levels.
 namespace clu {
 namespace {
@@ -92,7 +92,8 @@ TEST(CluMenuItemsTest, PinnedRowMenuListsItsItemsInOrder) {
             (std::vector<std::string>{
                 "Copy Link", "Share", "-", "Change Icon…", "Rename…", "Mute",
                 "Customize Page…", "Edit Pinned Page", "-", "Add Split View",
-                "Duplicate", "Move to", "-", "Remove Pin"}));
+                "Duplicate", "Move to", "Tab Group", "Container", "-",
+                "Remove Pin"}));
   // Copy Link shows the copy key.
   EXPECT_EQ(Find(RowMenuItems(Input(Section::kPinned)), kMenuCopyLink)->keys,
             "edit.copyUrl");
@@ -132,7 +133,8 @@ TEST(CluMenuItemsTest, TodayRowMenuListsItsItemsInOrder) {
             (std::vector<std::string>{
                 "Copy Link", "Share", "-", "Change Icon…", "Rename…", "Mute",
                 "Customize Page…", "-", "Open in Split View", "Duplicate",
-                "Move to", "-", "Archive Tab", "Archive Other Tabs",
+                "Move to", "Tab Group", "Container", "-", "Archive Tab",
+                "Archive Other Tabs",
                 "Archive Tabs Below", "Archive Tabs Above"}));
   const std::vector<MenuItem> items = RowMenuItems(Input(Section::kToday));
   EXPECT_FALSE(Find(items, kMenuArchive)->alternate);
@@ -154,7 +156,7 @@ TEST(CluMenuItemsTest, FavoriteMenuListsItsItemsInOrder) {
             (std::vector<std::string>{
                 "Copy Link", "Share", "-", "Change Icon…", "Rename…", "Mute",
                 "Edit Pinned Page", "-", "Open in Split View", "Duplicate",
-                "Move to", "-", "Remove Favorite"}));
+                "Move to", "Container", "-", "Remove Favorite"}));
   // Every space takes a favorite (into its Pinned), and none is checked.
   EXPECT_TRUE(Find(items, kMenuMoveTo)->submenu[0].enabled);
   EXPECT_FALSE(Find(items, kMenuMoveTo)->submenu[0].checked);
@@ -166,7 +168,8 @@ TEST(CluMenuItemsTest, FavoriteMenuListsItsItemsInOrder) {
             (std::vector<std::string>{
                 "Copy Link", "Share", "-", "Show Unread Badge", "-",
                 "Change Icon…", "Rename…", "Mute", "Edit Pinned Page", "-",
-                "Open in Split View", "Duplicate", "Move to", "-",
+                "Open in Split View", "Duplicate", "Move to", "Container",
+                "-",
                 "Remove Favorite"}));
   EXPECT_TRUE(Find(mail_items, kMenuUnreadBadge)->checked);
   RowMenuInput off = mail;
@@ -192,7 +195,7 @@ TEST(CluMenuItemsTest, MuteFollowsTheSound) {
   EXPECT_TRUE(Find(RowMenuItems(input), kMenuMute)->enabled);
 }
 
-// Fix pass (docs/chromium/fixes.md, leftovers 5): a private window's row menu renames, copies, duplicates, mutes and
+// Fix pass (leftovers 5): a private window's row menu renames, copies, duplicates, mutes and
 // closes; it has nothing that pins, moves to a space or archives.
 TEST(CluMenuItemsTest, PrivateRowMenuStaysFlat) {
   const std::vector<MenuItem> items =
@@ -211,6 +214,19 @@ TEST(CluMenuItemsTest, PrivateRowMenuStaysFlat) {
   EXPECT_FALSE(
       Find(PrivateRowMenuItems("about:blank", false), kMenuCopyLink)->enabled);
   EXPECT_EQ(Find(PrivateRowMenuItems("", false), kMenuMute)->label, "Mute");
+}
+
+// A Blank Window's tabs are in no space, and can go to one.
+TEST(CluMenuItemsTest, ABlankWindowsRowMovesToASpace) {
+  const std::vector<MenuItem> one =
+      PrivateRowMenuItems("https://a.test/", /*muted=*/false, Spaces(), 1);
+  const MenuItem* home = Find(one, "tabs.moveTo:home:today");
+  ASSERT_TRUE(home);
+  EXPECT_TRUE(home->enabled);
+  EXPECT_FALSE(Find(one, kMenuBulkMoveTo));
+  const std::vector<MenuItem> two =
+      PrivateRowMenuItems("https://a.test/", /*muted=*/false, Spaces(), 2);
+  EXPECT_TRUE(Find(two, "tabs.bulk.moveTo:home:today"));
 }
 
 TEST(CluMenuItemsTest, BulkMoveToReachesPinnedTodayAndFoldersInTwoLevels) {
@@ -280,11 +296,87 @@ TEST(CluMenuItemsTest, MultiSelectAndFolderAndEmptyMenus) {
   EXPECT_FALSE(Find(EmptyMenuItems(false), kMenuPasteAndGo)->enabled);
   EXPECT_EQ(Labels(NewMenuItems()),
             (std::vector<std::string>{"New Space", "New Folder", "-",
+                                      "New Canvas", "New Site Tweak", "-",
                                       "New Split", "New Tab"}));
   EXPECT_EQ(Find(NewMenuItems(), kMenuNewTab)->keys, "commandbar.newTab");
+  // New Canvas and New Site Tweak keep their places, both dimmed, and never run.
+  for (const char* id : {kMenuNewCanvas, kMenuNewSiteTweak}) {
+    EXPECT_FALSE(Find(NewMenuItems(), id)->enabled);
+    EXPECT_FALSE(std::ranges::contains(EnabledLeaves(NewMenuItems()),
+                                       std::string(id)));
+  }
   EXPECT_EQ(Labels(MoreMenuItems()),
             (std::vector<std::string>{"Reload", "Toggle Sidebar"}));
   EXPECT_EQ(Find(MoreMenuItems(), kMenuToggleSidebar)->keys, "sidebar.toggle");
+  // A slow load leaves a way to stop it by pointer in the narrow row too.
+  EXPECT_EQ(Labels(MoreMenuItems(/*loading=*/true)),
+            (std::vector<std::string>{"Stop", "Toggle Sidebar"}));
+  EXPECT_EQ(Labels(ReloadMenuItems(/*has_site=*/true)),
+            (std::vector<std::string>{"Reload", "Hard Reload",
+                                      "Refresh Without Cache", "-",
+                                      "Clear Cache and Refresh",
+                                      "Clear Cookies and Refresh"}));
+  EXPECT_FALSE(Find(ReloadMenuItems(true), kMenuNoCache)->checked);
+  EXPECT_TRUE(Find(ReloadMenuItems(true, /*no_cache=*/true), kMenuNoCache)->checked);
+  EXPECT_EQ(EnabledLeaves(ReloadMenuItems(/*has_site=*/false)),
+            (std::vector<std::string>{kMenuReload, kMenuHardReload}));
+  EXPECT_EQ(Labels(AddressMenuItems(/*has_site=*/true, /*toolbar_shown=*/false,
+                                    /*full_url=*/false, /*can_watch=*/true,
+                                    /*watched=*/false)),
+            (std::vector<std::string>{"Copy URL", "Copy URL as Markdown", "-",
+                                      "Capture…", "Capture Full Page",
+                                      "Notify Me of Changes",
+                                      "Manage Extensions…", "-",
+                                      "Show as Toolbar"}));
+  EXPECT_EQ(Labels(AddressMenuItems(true, /*toolbar_shown=*/true, false, true,
+                                    /*watched=*/true))[8],
+            "Show Full URL");
+  EXPECT_EQ(Labels(AddressMenuItems(true, true, /*full_url=*/true, true, true))[8],
+            "Hide Full URL");
+  EXPECT_EQ(EnabledLeaves(AddressMenuItems(/*has_site=*/false, false, false,
+                                           /*can_watch=*/false, false)),
+            (std::vector<std::string>{kMenuManageExtensions, kMenuToolbar}));
+  EXPECT_EQ(Labels(SplitMenuItems()),
+            (std::vector<std::string>{"Add Right Split", "Add Left Split", "-",
+                                      "Add Top Split", "Add Bottom Split"}));
+  EXPECT_EQ(EnabledLeaves(SplitMenuItems()),
+            (std::vector<std::string>{kMenuSplitRight, kMenuSplitLeft,
+                                      kMenuSplitTop, kMenuSplitBottom}));
+  // A shown split only takes a pane on its own axis: the cross-axis sides are
+  // dimmed, never placed on the wrong side.
+  EXPECT_EQ(Labels(SplitMenuItems(/*side_by_side_shown=*/true, false)),
+            Labels(SplitMenuItems()));
+  EXPECT_EQ(EnabledLeaves(SplitMenuItems(/*side_by_side_shown=*/true, false)),
+            (std::vector<std::string>{kMenuSplitRight, kMenuSplitLeft}));
+  EXPECT_EQ(EnabledLeaves(SplitMenuItems(false, /*stacked_shown=*/true)),
+            (std::vector<std::string>{kMenuSplitTop, kMenuSplitBottom}));
+  // Where Add Split View is refused (a private window, no row shown) every
+  // item is dimmed, so Run refuses them too.
+  EXPECT_EQ(Labels(SplitMenuItems(false, false, /*can_add=*/false)),
+            Labels(SplitMenuItems()));
+  EXPECT_TRUE(EnabledLeaves(SplitMenuItems(false, false, false)).empty());
+  EXPECT_TRUE(EnabledLeaves(SplitMenuItems(true, false, false)).empty());
+  // Each item carries the window glyph of its side; the separator none.
+  std::vector<std::string> icons;
+  for (const MenuItem& item : SplitMenuItems()) {
+    icons.push_back(item.icon);
+  }
+  EXPECT_EQ(icons, (std::vector<std::string>{
+                       kMenuIconSplitRight, kMenuIconSplitLeft, "",
+                       kMenuIconSplitTop, kMenuIconSplitBottom}));
+  EXPECT_EQ(Find(SplitMenuItems(true, false, false), kMenuSplitTop)->icon,
+            kMenuIconSplitTop);
+  // Other menus draw no glyphs.
+  for (const MenuItem& item : MoreMenuItems()) {
+    EXPECT_TRUE(item.icon.empty());
+  }
+}
+
+TEST(CluMenuItemsTest, FocusPageAfterMenu) {
+  EXPECT_TRUE(FocusPageAfterMenu(/*renaming=*/false, /*overlay_open=*/false));
+  // Add Right Split opened the split bar, or Delete Space its dialog: that keeps the keys.
+  EXPECT_FALSE(FocusPageAfterMenu(false, /*overlay_open=*/true));
+  EXPECT_FALSE(FocusPageAfterMenu(/*renaming=*/true, false));
 }
 
 TEST(CluMenuItemsTest, OnlyEnabledLeavesRun) {
@@ -295,6 +387,76 @@ TEST(CluMenuItemsTest, OnlyEnabledLeavesRun) {
   EXPECT_FALSE(std::ranges::contains(leaves, std::string(kMenuMoveTo)));
   // The row's own space is checked and enabled; the menu runs it as a no-op.
   EXPECT_TRUE(std::ranges::contains(leaves, std::string("tabs.moveTo:home:today")));
+}
+
+// Tab groups and containers.
+TEST(CluMenuItemsTest, TabGroupSubmenuListsTheSpacesGroups) {
+  RowMenuInput input = Input(Section::kToday);
+  EXPECT_EQ(Labels(Find(RowMenuItems(input), kMenuGroup)->submenu),
+            (std::vector<std::string>{"New Group"}));
+  input.groups = {{"g1", "Trip"}, {"g2", ""}};
+  input.node.group_id = "g1";
+  const std::vector<MenuItem> items = RowMenuItems(input);
+  const MenuItem* group = Find(items, kMenuGroup);
+  EXPECT_EQ(Labels(group->submenu),
+            (std::vector<std::string>{"New Group", "-", "Trip", "Untitled", "-",
+                                      "Remove from Group"}));
+  EXPECT_TRUE(Find(items, "tabs.group:g1")->checked);
+  EXPECT_FALSE(Find(items, "tabs.group:g2")->checked);
+  EXPECT_FALSE(Find(RowMenuItems(Input(Section::kFavorite)), kMenuGroup));
+}
+
+TEST(CluMenuItemsTest, ContainerSubmenuMarksTheTabsContainerAndItsSiteRule) {
+  RowMenuInput input = Input(Section::kFavorite);
+  EXPECT_EQ(Labels(Find(RowMenuItems(input), kMenuContainer)->submenu),
+            (std::vector<std::string>{"None", "-", "New Container"}));
+  input.containers = {{"c1", "Work"}, {"c2", "Bank"}};
+  input.node.container_id = "c1";
+  input.site = "a.test";
+  EXPECT_FALSE(Find(RowMenuItems(input), kMenuContainerSite));
+  input.site_container = "Work";
+  input.site_ruled = true;
+  const std::vector<MenuItem> items = RowMenuItems(input);
+  EXPECT_EQ(Labels(Find(items, kMenuContainer)->submenu),
+            (std::vector<std::string>{"None", "Work", "Bank", "-",
+                                      "Always Open a.test in Work",
+                                      "New Container"}));
+  EXPECT_FALSE(Find(items, kMenuContainerNone)->checked);
+  EXPECT_TRUE(Find(items, "tabs.container:c1")->checked);
+  EXPECT_TRUE(Find(items, kMenuContainerSite)->checked);
+}
+
+TEST(CluMenuItemsTest, GroupMenuListsItsItemsInOrder) {
+  TabGroup group;
+  group.color = "green";
+  const std::vector<MenuItem> items = GroupMenuItems(group);
+  EXPECT_EQ(Labels(items),
+            (std::vector<std::string>{"Rename…", "Color", "-",
+                                      "New Tab in Group", "-", "Ungroup",
+                                      "Close Group"}));
+  EXPECT_EQ(Find(items, kMenuGroupColor)->submenu.size(), kGroupColors.size());
+  EXPECT_EQ(Find(items, "group.color:green")->label, "Green");
+  EXPECT_TRUE(Find(items, "group.color:green")->checked);
+  EXPECT_FALSE(Find(items, "group.color:grey")->checked);
+}
+
+TEST(CluMenuItemsTest, DefaultContainerNeedsAContainer) {
+  EXPECT_TRUE(SpaceContainerItems({}, "").empty());
+  const std::vector<MenuItem> items = SpaceContainerItems({{"c1", "Work"}}, "");
+  EXPECT_EQ(Labels(Find(items, kMenuSpaceContainer)->submenu),
+            (std::vector<std::string>{"None", "Work"}));
+  EXPECT_TRUE(Find(items, kMenuSpaceContainerNone)->checked);
+}
+
+TEST(CluMenuItemsTest, MultiMenuGroupsAndMovesToAContainer) {
+  const std::vector<MenuItem> items =
+      MultiMenuItems(3, Spaces(), false, true, true, {{"c1", "Work"}});
+  EXPECT_EQ(Find(items, kMenuBulkGroup)->label, "New Group with 3 Tabs");
+  EXPECT_TRUE(Find(items, kMenuBulkGroup)->enabled);
+  EXPECT_FALSE(Find(items, kMenuContainerNone)->checked);
+  EXPECT_TRUE(Find(items, "tabs.container:c1"));
+  EXPECT_FALSE(Find(MultiMenuItems(3, Spaces(), false, true, false),
+                    kMenuBulkGroup)->enabled);
 }
 
 }  // namespace

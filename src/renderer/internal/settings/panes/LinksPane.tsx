@@ -1,8 +1,9 @@
-// Links (docs/chromium/parity-settings.md section 1): where links open. Each switch is a global setting the browser
+// Links: where links open. Each switch is a global setting the browser
 // reads where the link lands: OpenUrlsFromOtherApp() for links from other apps, InterceptNavigate() and CluPeekThrottle
 // for Peek. Above them, a 135 pt band with a drawing of a Mini window and a wavy edge.
 import { Card } from '../../../common/controls'
 import { Intro, SwitchRow } from './parts'
+import { ShortNamesCard } from './ShortNamesCard'
 
 /** Rio's Mini window over a coral band; the scalloped foot is the pane's own background, so it reads as a torn edge. */
 function Hero() {
@@ -44,6 +45,8 @@ export function LinksPane() {
         <SwitchRow settingKey="links.peekOnShiftClick" label="Open a Peek when clicking links with Shift held" />
         <SwitchRow settingKey="links.peekOtherSites" label="Open a Peek when clicking links to other sites" note={<em className="clu-sw-note">Note: This only affects Favorites and Pinned tabs</em>} />
       </Card>
+      <hr className="clu-sw-rule" />
+      <ShortNamesCard />
     </>
   )
 }

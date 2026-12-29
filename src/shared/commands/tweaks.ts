@@ -1,4 +1,4 @@
-// Commands of the tweaks module (PLAN 8; docs/plan/09-platform.md Tabs menu, docs/plan/08-extensions.md command bar).
+// Commands of the tweaks module, for the Tabs menu and the command bar.
 import { entry } from './define'
 
 export const tweaksCommands = [

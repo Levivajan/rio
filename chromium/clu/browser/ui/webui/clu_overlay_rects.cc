@@ -4,10 +4,13 @@
 
 #include <algorithm>
 #include <cmath>
+#include <iterator>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 #include "base/strings/strcat.h"
+#include "base/strings/string_split.h"
 #include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/third_party/icu/icu_utf.h"
@@ -29,9 +32,9 @@ constexpr size_t kSwitcherMaxCards = 5;
 constexpr int kHoverPill = 28;
 constexpr int kHoverMaxPill = 320;
 constexpr int kHoverMargin = 8;
-// LIVE_PREVIEW in src/shared/tabs.ts.
-constexpr int kLivePreviewWidth = 239;
-constexpr int kLivePreviewHeight = 256;
+// LIVE_PREVIEW in src/shared/tabs.ts: the card, 240 x 257 with its hairline.
+constexpr int kLivePreviewWidth = 240;
+constexpr int kLivePreviewHeight = 257;
 constexpr int kHoverOffsetX = 11;
 constexpr int kHoverOffsetY = 12;
 constexpr size_t kHoverLocationChars = 44;
@@ -185,6 +188,133 @@ int UnreadCount(std::string_view title) {
   return 0;
 }
 
+namespace {
+
+// Whether `url` is the inbox view of a Gmail account: the account's root ("/mail/", "/mail/u/1/", "/a/<domain>/") with
+// no fragment or "#inbox", and no message, search, label, settings or compose view after it. A view addressed by the
+// query on the root (the full-window compose "?view=cm", a message link "?message_id=...&view=conv", "?search=...") is
+// not the inbox; other parameters ("?ogbl", "?tab=rm") are.
+bool IsGmailInbox(std::string_view page_url) {
+  const GURL url(page_url.substr(0, 8192));
+  if (!url.is_valid() || !url.SchemeIsHTTPOrHTTPS() ||
+      url.host() != "mail.google.com" ||
+      (!url.ref().empty() && url.ref() != "inbox")) {
+    return false;
+  }
+  for (std::string_view param : base::SplitStringPiece(
+           url.query(), "&", base::KEEP_WHITESPACE,
+           base::SPLIT_WANT_NONEMPTY)) {
+    const std::string_view key = param.substr(0, param.find('='));
+    if (key == "view" || key == "search" || key == "message_id") {
+      return false;
+    }
+  }
+  const std::vector<std::string_view> parts = base::SplitStringPiece(
+      url.path(), "/", base::KEEP_WHITESPACE, base::SPLIT_WANT_NONEMPTY);
+  return (parts.size() == 1 && parts[0] == "mail") ||
+         (parts.size() == 3 && parts[0] == "mail" && parts[1] == "u") ||
+         (parts.size() == 2 && parts[0] == "a") ||
+         (parts.size() == 3 && parts[0] == "mail" && parts[1] == "a");
+}
+
+}  // namespace
+
+std::optional<int> GmailTitleUnread(std::string_view url,
+                                    std::string_view title) {
+  // Gmail's inbox title in any language: "<label> (N) - <address> - <product>", or "<label> - <address> - <product>"
+  // without unread mail. The product is "Gmail" or a Workspace brand ("Acme Mail"). Other views (a message, a search,
+  // a label, settings) title themselves the same way with their own text, so only the inbox view is read.
+  constexpr std::string_view kSep = " - ";
+  if (!IsGmailInbox(url)) {
+    return std::nullopt;
+  }
+  title = title.substr(0, 1200);
+  const size_t sep = title.find(kSep);
+  if (sep == std::string_view::npos || sep == 0) {
+    return std::nullopt;
+  }
+  const std::string_view label = title.substr(0, sep);
+  const std::string_view rest = title.substr(sep + kSep.size());
+  const size_t product = rest.find(kSep);
+  if (product == std::string_view::npos ||
+      product + kSep.size() == rest.size()) {
+    return std::nullopt;
+  }
+  const std::string_view account = rest.substr(0, product);
+  const size_t at = account.find('@');
+  if (account.size() > 254 || at == 0 || at == std::string_view::npos ||
+      at != account.rfind('@') || at + 1 == account.size() ||
+      std::ranges::any_of(account, base::IsAsciiWhitespace<char>)) {
+    return std::nullopt;
+  }
+  const size_t open = label.find('(');
+  if (open == std::string_view::npos) {
+    return 0;
+  }
+  if (!label.ends_with(')')) {
+    return std::nullopt;
+  }
+  // "(3)", "(99+)", "(1,234)", "(1.234)", "(1 234)" with a space, a no-break, narrow no-break or thin space, or
+  // "(1'234)" with an apostrophe: digits, one group separator between digits, and Gmail's "+" for a capped count.
+  constexpr std::string_view kGroupSeparators[] = {
+      ",", ".", " ", "'", "\xC2\xA0", "\xE2\x80\xAF", "\xE2\x80\x89",
+      "\xE2\x80\x99"};
+  std::string_view inside = label.substr(open + 1, label.size() - open - 2);
+  if (inside.ends_with('+')) {
+    inside.remove_suffix(1);
+  }
+  int count = 0;
+  int digits = 0;
+  bool after_digit = false;
+  while (!inside.empty()) {
+    if (base::IsAsciiDigit(inside.front())) {
+      if (++digits > 6) {
+        return std::nullopt;
+      }
+      count = count * 10 + (inside.front() - '0');
+      inside.remove_prefix(1);
+      after_digit = true;
+      continue;
+    }
+    const auto separator =
+        std::ranges::find_if(kGroupSeparators, [inside](std::string_view s) {
+          return inside.starts_with(s);
+        });
+    if (!after_digit || separator == std::end(kGroupSeparators)) {
+      return std::nullopt;
+    }
+    inside.remove_prefix(separator->size());
+    after_digit = false;
+  }
+  if (!after_digit) {
+    return std::nullopt;
+  }
+  return count;
+}
+
+GmailShown GmailUnreadShown(std::optional<int> feed,
+                            base::TimeTicks feed_at,
+                            std::optional<int> title,
+                            base::TimeTicks title_at) {
+  GmailShown shown;
+  if (feed && title && title_at > feed_at && *title != std::max(*feed, 0)) {
+    shown.unread = std::max(*title, 0);
+    shown.source = "title";
+    shown.ask_feed = true;
+    return shown;
+  }
+  if (feed) {
+    shown.unread = std::max(*feed, 0);
+    shown.source = "feed";
+    return shown;
+  }
+  if (title && *title > 0) {
+    shown.unread = *title;
+    shown.source = "title";
+  }
+  return shown;
+}
+
 std::string PreviewSite(std::string_view host) {
   if (host.starts_with("www.")) {
     host.remove_prefix(4);
@@ -192,7 +322,6 @@ std::string PreviewSite(std::string_view host) {
   static constexpr std::pair<std::string_view, std::string_view> kSites[] = {
       {"mail.google.com", "Gmail"},
       {"calendar.google.com", "Google Calendar"},
-      {"meet.google.com", "Google Meet"},
   };
   for (const auto& [site_host, name] : kSites) {
     if (host == site_host) {
@@ -208,37 +337,36 @@ std::string LivePreviewUrl(std::string_view page_url) {
     return std::string();
   }
   const std::string site = PreviewSite(url.host());
-  // The account index Google puts in the path ("/mail/u/1/", "/calendar/u/2/r"), or 0; anything else is 0.
-  std::string account = "0";
-  const std::string_view path = url.path();
-  if (const size_t at = path.find("/u/"); at != std::string_view::npos) {
-    const std::string_view rest = path.substr(at + 3);
-    const size_t digits = rest.find_first_not_of("0123456789");
-    const std::string_view index = rest.substr(0, digits);
-    if (!index.empty() && index.size() <= 2) {
-      account = std::string(index);
-    }
+  // Google Meet has no card, so a Meet row has the title pill like any other page.
+  if (site != "Google Calendar") {
+    return std::string();
   }
-  if (site == "Google Calendar") {
-    return base::StrCat(
-        {"https://calendar.google.com/calendar/u/", account, "/r/day"});
+  // The row's own account, by the Gmail feed's rule; a selector that names no readable account shows no page, never
+  // another account's calendar.
+  const std::optional<std::string> account = GoogleAccount(url);
+  if (!account) {
+    return std::string();
   }
-  if (site == "Google Meet") {
-    return base::StrCat({"https://meet.google.com/landing?authuser=", account});
-  }
-  return std::string();
+  // Today's day view, whatever view or day the tab is on; the card reads its events and draws them itself.
+  return base::StrCat(
+      {"https://calendar.google.com/calendar/u/", *account, "/r/day"});
 }
 
-std::string LivePreviewUserAgent() {
-  return "Mozilla/5.0 (iPhone; CPU iPhone OS 18_6 like Mac OS X) "
-         "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.6 Mobile/15E148 "
-         "Safari/604.1";
+base::Time NextCalendarDay(base::Time now) {
+  // From today's midnight, 36 hours always lands on the next date, so the night the clocks go back (a 25 hour day)
+  // never yields the midnight that just passed.
+  const base::Time next =
+      (now.LocalMidnight() + base::Hours(36)).LocalMidnight();
+  return std::max(next, now + base::Minutes(1));
 }
 
-gfx::Rect LivePreviewPageRect(const gfx::Rect& card_view) {
-  gfx::Rect page = card_view;
-  page.Inset(kHoverMargin);
-  return page;
+gfx::Size LivePreviewCardViewport(std::string_view live_url) {
+  // Only the day page a row's card reads (a URL LivePreviewUrl() keeps as it is), checked for its day grid before it
+  // is read.
+  if (live_url.empty() || LivePreviewUrl(live_url) != live_url) {
+    return gfx::Size();
+  }
+  return kLivePreviewDayViewport;
 }
 
 HoverCardModel BuildHoverCard(const HoverCardInput& t) {
@@ -273,13 +401,14 @@ HoverCardModel BuildHoverCard(const HoverCardInput& t) {
   }
   const std::string site =
       gurl.SchemeIsHTTPOrHTTPS() ? PreviewSite(host) : std::string();
-  // Gmail's card is drawn from the account's unread mail, never a page: the feed's count and newest
-  // messages, else the count in the tab's title. Without a feed answer a title with no count says nothing about the
-  // mail (Gmail's title carries the inbox count only on list views, never on a message, a label, a search or while
-  // loading), so the card is the plain one: it never claims zero unless the feed said zero.
+  // Gmail's card is drawn from the account's unread mail, never a page, and shows the count the row's tile dot shows
+  // (GmailUnreadShown): the newer of the feed's answer and the live page's title count. The feed's newest messages
+  // show when the feed decides. With neither the card is the plain one, so it never claims zero on a title alone.
   if (site == "Gmail") {
-    const int title_unread = t.mail ? 0 : UnreadCount(t.title);
-    if (!t.mail && title_unread == 0) {
+    const GmailShown shown = GmailUnreadShown(
+        t.mail ? std::optional<int>(t.mail->count) : std::nullopt, t.mail_at,
+        t.title_unread, t.title_at);
+    if (!shown.unread) {
       m.width = kHoverMaxPill + 2 * kHoverMargin;
       m.height = kHoverPill + 2 * kHoverMargin;
       return m;
@@ -287,26 +416,32 @@ HoverCardModel BuildHoverCard(const HoverCardInput& t) {
     m.kind = "mail";
     m.site = site;
     m.chips.clear();
-    if (t.mail) {
-      m.mail_source = "feed";
-      m.unread = t.mail->count;
-      if (m.unread > 0) {
-        m.mail_items = t.mail->items;
-      }
-    } else {
-      m.mail_source = "title";
-      m.unread = title_unread;
+    m.mail_source = shown.source;
+    m.unread = *shown.unread;
+    if (shown.source == "feed" && m.unread > 0) {
+      m.mail_items = t.mail->items;
     }
     m.width = kMailCardWidth + 2 * kHoverMargin;
     m.height = MailCardHeight(m.mail_items.size()) + 2 * kHoverMargin;
     return m;
   }
-  // A preview site gets the live preview whether its tab is loaded or asleep (Hover lays the compact page,
-  // its own page, over it): a restored favorite or pinned row is asleep until opened.
-  if (!site.empty()) {
+  // A Calendar row gets Rio's own day view whether its tab is loaded or asleep (its events come from the account's
+  // hidden day page): a restored favorite or pinned row is asleep until opened. A page whose account cannot be read has
+  // no day page, so it keeps the pill rather than an empty card.
+  if (!site.empty() && !LivePreviewUrl(t.url).empty()) {
+    // Until the account's events are known (the page getting ready, signed out, an error page, nothing
+    // readable) the card is the pill with the row's icon, never a bare frame.
+    if (!t.day_events) {
+      m.icon = true;
+      m.chips.clear();
+      m.width = kHoverMaxPill + 2 * kHoverMargin;
+      m.height = kHoverPill + 2 * kHoverMargin;
+      return m;
+    }
     m.kind = "preview";
     m.site = site;
     m.chips.clear();
+    m.day_events = *t.day_events;
     m.width = kLivePreviewWidth + 2 * kHoverMargin;
     m.height = kLivePreviewHeight + 2 * kHoverMargin;
     return m;

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { decodePunycode, displayHost, fullUrlText, isSafeLabel, MAX_DISPLAY, pillText, security } from './urlDisplay'
+import { decodePunycode, devHostText, devUrlText, displayHost, fullUrlText, isLoopbackUrl, isSafeLabel, MAX_DEV_URL, MAX_DISPLAY, pillText, security } from './urlDisplay'
 
 describe('displayHost', () => {
   it('shows the host without www.', () => {
@@ -56,6 +56,25 @@ describe('pillText', () => {
   })
 })
 
+describe('devUrlText', () => {
+  it('shows the whole URL without a bare origin\'s slash, and never credentials', () => {
+    expect(devUrlText('http://localhost:3000/')).toBe('http://localhost:3000')
+    expect(devUrlText('http://localhost:3000/?a=1')).toBe('http://localhost:3000/?a=1')
+    expect(devUrlText('http://localhost:3000/#top')).toBe('http://localhost:3000/#top')
+    expect(devUrlText('https://user:pw@a.com/x')).toBe('https://a.com/x')
+    expect(devUrlText(`https://a.com/${'x'.repeat(5000)}`)).toHaveLength(MAX_DEV_URL)
+    expect(devUrlText('junk\u0000')).toBe('junk')
+    expect(devUrlText(7 as unknown as string)).toBe('')
+  })
+})
+
+describe('isLoopbackUrl', () => {
+  it('is true only for this Mac\'s own addresses', () => {
+    for (const url of ['http://localhost/', 'http://app.localhost:3000/', 'http://127.0.0.1/', 'http://127.1.2.3/', 'http://[::1]:5173/']) expect(isLoopbackUrl(url)).toBe(true)
+    for (const url of ['http://a.com/', 'http://localhost.a.com/', 'http://127.0.0.1.a.com/', 'http://192.168.1.2/', 'rio://localhost/', 'junk']) expect(isLoopbackUrl(url)).toBe(false)
+  })
+})
+
 describe('fullUrlText', () => {
   it('shows a web page\'s whole URL with www., port, path, query and hash', () => {
     expect(fullUrlText('https://www.a.com:8443/x/y?q=1#top')).toBe('https://www.a.com:8443/x/y?q=1#top')
@@ -95,5 +114,15 @@ describe('security', () => {
     expect(security('chrome-extension://abc/page.html')).toBe('insecure')
     expect(security('about:blank')).toBe('internal')
     expect(security('not a url')).toBe('insecure')
+  })
+})
+
+describe('devHostText', () => {
+  it('is the host and port of a web page', () => {
+    expect(devHostText('http://localhost:5173/app?x=1')).toBe('localhost:5173')
+    expect(devHostText('https://www.example.com/')).toBe('example.com')
+    expect(devHostText('http://user:secret@127.0.0.1:8080/')).toBe('127.0.0.1:8080')
+    expect(devHostText('about:blank')).toBeNull()
+    expect(devHostText('not a url')).toBeNull()
   })
 })

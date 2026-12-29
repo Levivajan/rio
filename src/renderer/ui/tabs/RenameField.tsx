@@ -1,4 +1,4 @@
-// Inline rename field of a folder or tab row (02-tabs.md F3): focused with the text selected; Enter and
+// Inline rename field of a folder or tab row: focused with the text selected; Enter and
 // blur commit, Esc cancels. Keys and clicks stay inside the field, so the row neither toggles, activates nor drags.
 import { useEffect, useRef } from 'react'
 import { cleanName, MAX_FOLDER_NAME } from '../../../shared/tabs'

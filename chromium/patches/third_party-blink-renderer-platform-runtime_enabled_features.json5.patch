@@ -7,7 +7,7 @@ index e627f2be2491665c9b9c1a262a8283859ec5bb60..18e3790be5ee738c5ea952c473b92cb5
        name: "BrowserInitiatedAutomaticPictureInPicture",
        public: true,
 -      status: "experimental",
-+      // Clu: leaving a tab with a playing video enters picture-in-picture (docs/chromium/m6.md).
++      // Clu: leaving a tab with a playing video enters picture-in-picture.
 +      status: "stable",
      },
      {

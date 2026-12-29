@@ -1,5 +1,5 @@
 // Contract for the archive module.
-import { empty, id, int, str, z } from '../schema'
+import { empty, id, int, rect, str, z } from '../schema'
 import { defineCommand, out } from './define'
 
 export interface ArchiveRow { id: string; profileId: string; spaceId: string | null; title: string; url: string; favicon: string | null; reason: string; archivedAt: number }
@@ -19,5 +19,9 @@ export const archiveIpc = {
   'archive.clearToday': defineCommand({ input: z.object({ spaceId: id().optional() }).strict() }),
   'archive.undoClear': defineCommand({ input: empty() }),
   'archive.reopenClosed': defineCommand({ input: empty() }),
-  'switcher.respond': defineCommand({ input: z.object({ action: z.enum(['commit', 'cancel']), tabId: id().optional() }).strict(), allow: ['overlay'] })
+  /** The Library rail's share button: macOS's share picker for Rio's
+   *  download link at `anchor` (frame coordinates). */
+  'archive.shareRio': defineCommand({ input: z.object({ anchor: rect().optional() }).strict() }),
+  /** From a Ctrl+Tab card: `commit` switches to it, `point` selects it as the pointer moves over it, `cancel` closes. */
+  'switcher.respond': defineCommand({ input: z.object({ action: z.enum(['commit', 'cancel', 'point']), tabId: id().optional() }).strict(), allow: ['overlay'] })
 } as const

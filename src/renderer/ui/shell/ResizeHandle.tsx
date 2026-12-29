@@ -1,4 +1,4 @@
-// Sidebar resize handle (docs/plan/01-shell.md F5, docs/chromium/parity-sidebar.md): an
+// Sidebar resize handle: an
 // 8 px band centered on the sidebar's edge (4 in the sidebar, 4 over the card's gutters; the page view covers the
 // rest). Pointer capture; the first 1 px after the press is ignored, then the width follows the pointer 1:1, one
 // setSidebarWidth per animation frame; main clamps to 164..500 and places the page at once, and the pointer-up call

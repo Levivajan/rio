@@ -4,15 +4,19 @@
 #define CLU_BROWSER_UI_WEBUI_CLU_WINDOW_HANDLERS_H_
 
 #include "base/memory/weak_ptr.h"
+#include "clu/browser/model/clu_tab_node.h"
 #include "clu/browser/ui/webui/bridge/bridge_handlers.h"
 
-// The window commands of M2 and M3 (docs/chromium/m2-shell.md, docs/chromium/m3.md). The guard in bridge_handlers.cc
+// The window commands. The guard in bridge_handlers.cc
 // has already checked the surface and the payload caps; these check what the caps cannot (rows that exist, the URL
 // policy, the move rules) and act on the window the WebUI belongs to. Every other method of these interfaces answers
 // kNotImplemented.
 namespace clu {
 
 class CluWindowState;
+
+// The tree's drop target for the contract's.
+DropTarget ToTarget(const mojom::DropTargetPtr& target);
 
 class CluStateHandler : public DefaultStateHandler {
  public:
@@ -86,6 +90,7 @@ class CluTabsHandler : public DefaultTabsHandler {
                SetIconCallback callback) override;
   void Move(mojom::TabsMoveInputPtr input, MoveCallback callback) override;
   void Bulk(mojom::TabsBulkInputPtr input, BulkCallback callback) override;
+  void DragHaptic(DragHapticCallback callback) override;
   void TidyToday(mojom::TabsTidyTodayInputPtr input,
                  TidyTodayCallback callback) override;
   void TogglePin(mojom::TabsTogglePinInputPtr input,
@@ -160,6 +165,8 @@ class CluArchiveHandler : public DefaultArchiveHandler {
                   ClearTodayCallback callback) override;
   void UndoClear(UndoClearCallback callback) override;
   void ReopenClosed(ReopenClosedCallback callback) override;
+  void ShareRio(mojom::ArchiveShareRioInputPtr input,
+                ShareRioCallback callback) override;
 
  private:
   base::WeakPtr<CluWindowState> window_;
@@ -178,10 +185,12 @@ class CluSwitcherHandler : public DefaultSwitcherHandler {
   base::WeakPtr<CluWindowState> window_;
 };
 
-// settings.* (docs/plan/07-data.md, docs/chromium/m8.md): every key of the settings registry. Global keys go to
+// settings.*: every key of the settings registry. Global keys go to
 // Local State (CluAppSettings), tabs.archiveAfterHours to the scope profile's model, search.engineId to that
-// profile's default engine. settings.open shows the app settings window at a tab (docs/chromium/parity-settings.md);
-// settings.openBrowser opens Chromium's own settings (rio://settings) at a page as a row of the window's space.
+// profile's default engine. settings.open shows the app settings window at a tab;
+// settings.openBrowser opens Chromium's own settings (rio://settings) or Password Manager at a page as a row of the
+// window's space, or of the named profile's window; settings.openProfilesHelp opens the Profiles intro's Learn more. page the same way.
+// settings.resetTranslatePrompts and settings.exportData are Advanced's buttons.
 class CluSettingsHandler : public DefaultSettingsHandler {
  public:
   explicit CluSettingsHandler(base::WeakPtr<CluWindowState> window);
@@ -191,6 +200,17 @@ class CluSettingsHandler : public DefaultSettingsHandler {
   void Open(mojom::SettingsOpenInputPtr input, OpenCallback callback) override;
   void OpenBrowser(mojom::SettingsOpenBrowserInputPtr input,
                    OpenBrowserCallback callback) override;
+  void ResetTranslatePrompts(ResetTranslatePromptsCallback callback) override;
+  void ExportData(ExportDataCallback callback) override;
+  void OpenProfilesHelp(OpenProfilesHelpCallback callback) override;
+  void ReadProfile(mojom::SettingsReadProfileInputPtr input,
+                   ReadProfileCallback callback) override;
+  void ReadProfileTabs(mojom::SettingsReadProfileTabsInputPtr input,
+                       ReadProfileTabsCallback callback) override;
+  void AddEngine(mojom::SettingsAddEngineInputPtr input,
+                 AddEngineCallback callback) override;
+  void RemoveEngine(mojom::SettingsRemoveEngineInputPtr input,
+                    RemoveEngineCallback callback) override;
   void Set(mojom::SettingsSetInputPtr input, SetCallback callback) override;
 
  private:
@@ -239,13 +259,10 @@ class CluShellHandler : public DefaultShellHandler {
   void ResetSidebarWidth(ResetSidebarWidthCallback callback) override;
   void SetSidebarWidth(mojom::ShellSetSidebarWidthInputPtr input,
                        SetSidebarWidthCallback callback) override;
-  // M8: the long-press and right-click history menu of back and forward (12.3 fourth box), Chromium's own
+  // The long-press and right-click history menu of back and forward (12.3 fourth box), Chromium's own
   // BackForwardMenuModel as a native menu under the button.
   void OpenNavHistory(mojom::ShellOpenNavHistoryInputPtr input,
                       OpenNavHistoryCallback callback) override;
-  // The URL pill's right-click menu, Show as Toolbar or Hide Toolbar, as a native menu at the pointer.
-  void OpenToolbarMenu(mojom::ShellOpenToolbarMenuInputPtr input,
-                       OpenToolbarMenuCallback callback) override;
   // The hover peek (12.3 third box): the frame's hot zone dwell and the overlay's leave grace ask to open or close it,
   // the overlay's peek reports the pointer. The browser runs the same rules on its own clock
   // (CluWindowSidebarPeek), so these only ever ask.
@@ -257,12 +274,15 @@ class CluShellHandler : public DefaultShellHandler {
   // The frame's tooltips draw in the overlay so the page card never covers them.
   void Tooltip(mojom::ShellTooltipInputPtr input,
                TooltipCallback callback) override;
+  // The frame's chrome set for the space's tint, which the two-pane split's native pill takes.
+  void SetChrome(mojom::ShellSetChromeInputPtr input,
+                 SetChromeCallback callback) override;
 
  private:
   base::WeakPtr<CluWindowState> window_;
 };
 
-// spaces.* (docs/plan/03-spaces.md, docs/chromium/m4.md): the registry checks names, icons, colors and caps; the
+// spaces.*: the registry checks names, icons, colors and caps; the
 // window comes from the calling WebUI. A private window has no spaces: every command but the swipe answers
 // not-allowed there, and the swipe does nothing.
 class CluSpacesHandler : public DefaultSpacesHandler {
@@ -275,6 +295,8 @@ class CluSpacesHandler : public DefaultSpacesHandler {
               CreateCallback callback) override;
   void Update(mojom::SpacesUpdateInputPtr input,
               UpdateCallback callback) override;
+  void SetPrivacy(mojom::SpacesSetPrivacyInputPtr input,
+                  SetPrivacyCallback callback) override;
   void Reorder(mojom::SpacesReorderInputPtr input,
                ReorderCallback callback) override;
   void Delete(mojom::SpacesDeleteInputPtr input,
@@ -314,7 +336,7 @@ class CluProfilesHandler : public DefaultProfilesHandler {
   base::WeakPtr<CluWindowState> window_;
 };
 
-// window.newPrivate: Chromium's incognito window with Clu's private shell (PLAN 3.15).
+// window.newPrivate: Chromium's incognito window with Clu's private shell.
 class CluWindowHandler : public DefaultWindowHandler {
  public:
   explicit CluWindowHandler(base::WeakPtr<CluWindowState> window);
@@ -322,7 +344,7 @@ class CluWindowHandler : public DefaultWindowHandler {
 
   // mojom::WindowHandler:
   void NewPrivate(NewPrivateCallback callback) override;
-  // window.close: the Mini window's Close button (M6).
+  // window.close: the Mini window's Close button.
   void Close(CloseCallback callback) override;
   // window.minimize and window.toggleFullscreen: the floating sidebar's window buttons, where the native ones
   // sit under its overlay.
@@ -333,7 +355,7 @@ class CluWindowHandler : public DefaultWindowHandler {
   base::WeakPtr<CluWindowState> window_;
 };
 
-// M6 (docs/chromium/m6.md): split view over Chromium's two-pane split tabs, the
+// Split view over Chromium's two-pane split tabs, the
 // sidebar media card, the Peek and the Mini window. The guard has checked the
 // caps; these check the cross-field rules zod refines (unique ids, no drop on
 // itself, sizes summing to 1) and what the window has.
@@ -374,7 +396,12 @@ class CluMediaHandler : public DefaultMediaHandler {
   void Previous(mojom::MediaPreviousInputPtr input,
                 PreviousCallback callback) override;
   void Next(mojom::MediaNextInputPtr input, NextCallback callback) override;
+  void Dismiss(mojom::MediaDismissInputPtr input,
+               DismissCallback callback) override;
   void Focus(mojom::MediaFocusInputPtr input, FocusCallback callback) override;
+  void PictureInPicture(mojom::MediaPictureInPictureInputPtr input,
+                        PictureInPictureCallback callback) override;
+  void Seek(mojom::MediaSeekInputPtr input, SeekCallback callback) override;
 
  private:
   base::WeakPtr<CluWindowState> window_;
@@ -386,10 +413,18 @@ class CluPeekHandler : public DefaultPeekHandler {
   ~CluPeekHandler() override;
 
   // mojom::PeekHandler:
+  // The rail's Close Peek.
   void Close(CloseCallback callback) override;
-  void Expand(ExpandCallback callback) override;
+  // A press on the scrim.
+  void ScrimClose(ScrimCloseCallback callback) override;
+  void Swipe(mojom::PeekSwipeInputPtr input, SwipeCallback callback) override;
+  void Expand(mojom::PeekExpandInputPtr input,
+              ExpandCallback callback) override;
   void ToSplit(ToSplitCallback callback) override;
   void Nav(mojom::PeekNavInputPtr input, NavCallback callback) override;
+  void CopyUrl(CopyUrlCallback callback) override;
+  void Reader(mojom::PeekReaderInputPtr input,
+              ReaderCallback callback) override;
   void AnimationDone(mojom::PeekAnimationDoneInputPtr input,
                      AnimationDoneCallback callback) override;
 

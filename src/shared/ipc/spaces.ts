@@ -9,7 +9,21 @@ export const spacesIpc = {
     output: out<{ spaceId: string }>()
   }),
   'spaces.update': defineCommand({ input: z.object({ spaceId: id(), name: str(240).optional(), icon: spaceIcon().optional(), color: spaceColor().optional() }).strict() }),
-  /** toIndex is clamped to 0..n-1 in main (PLAN 3.11); the bound only keeps junk numbers out. */
+  /** Privacy per space (beta.spacePrivacy): only the named fields change; refused while the switch is off.
+   *  archiveAfterHours 0 follows the profile's time, -1 never archives. */
+  'spaces.setPrivacy': defineCommand({
+    input: z
+      .object({
+        spaceId: id(),
+        blockThirdPartyCookies: z.boolean().optional(),
+        keepNoHistory: z.boolean().optional(),
+        archiveAfterHours: z.union([z.literal(0), z.literal(12), z.literal(24), z.literal(168), z.literal(720), z.literal(-1)]).optional(),
+        allowAgents: z.boolean().optional()
+      })
+      .strict(),
+    allow: ['overlay']
+  }),
+  /** toIndex is clamped to 0..n-1 in main; the bound only keeps junk numbers out. */
   'spaces.reorder': defineCommand({ input: z.object({ spaceId: id(), toIndex: int(-1000, 1000) }).strict() }),
   'spaces.delete': defineCommand({ input: z.object({ spaceId: id() }).strict() }),
   'spaces.switch': defineCommand({
@@ -29,9 +43,15 @@ export const spacesIpc = {
   'spaces.openEditor': defineCommand({ input: z.object({ spaceId: id().optional(), view: z.enum(['space', 'profiles']).optional() }).strict() }),
   /** The switcher icon's context menu: Edit, Move Left, Move Right, Delete (with a confirmation). */
   'spaces.openIconMenu': defineCommand({ input: z.object({ spaceId: id(), anchor: anchor(), light: z.boolean().optional() }).strict(), allow: ['ui'] }),
+  /** `begin` starts the swipe's page cover, with `dx` 1 or -1 toward the space it sets off to (the trackpad
+   *  ticks, unless Advanced's spaces.switchHaptic is off) and 0 when there is none; and `settled` ends it once the strip rests; the page shows again once
+   *  it has painted (windows[id].pageHeld). `fade` sets the page's opacity to `dx` (0 to 1) per drag frame, so the page
+   *  fades out with the fingers and back with a spring back. `end` names the space the strip
+   *  shows (`spaceId`), so a switch that ran first (a key, a drag over a space icon) never carries it one space on. The overlay
+   *  sends it for the floating sidebar, where the page is neither covered nor faded. */
   'spaces.swipe': defineCommand({
-    input: z.object({ phase: z.enum(['begin', 'update', 'end', 'cancel']), dx: finite(), dy: finite(), momentum: z.boolean() }).strict(),
-    allow: ['ui']
+    input: z.object({ phase: z.enum(['begin', 'update', 'end', 'cancel', 'settled', 'fade']), dx: finite(), dy: finite(), momentum: z.boolean(), spaceId: id().optional() }).strict(),
+    allow: ['ui', 'overlay']
   }),
   /** Also from the settings window's Profiles tab: its list has +, − and edit buttons. */
   'profiles.create': defineCommand({ input: z.object({ name: str(240).optional() }).strict(), output: out<{ profileId: string }>(), allow: ['ui', 'overlay', 'internal:settings'] }),

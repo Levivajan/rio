@@ -1,6 +1,6 @@
 # Copyright 2026 The Rio Authors. All rights reserved.
 
-# Spaces and profiles across the browser (docs/chromium/m4.md). `:core` is the pure list and its rules, ported from
+# Spaces and profiles across the browser. `:core` is the pure list and its rules, ported from
 # src/shared/spaces.ts and src/main/spaces; `:prefs` the Local State prefs, alone so //chrome/browser/prefs:impl can
 # register them; `:service` the browser-wide service over Local State and ProfileManager. Upstream, only
 # //chrome/browser/prefs:impl depends on `:prefs`; the model's factory depends on `:service`.
@@ -47,12 +47,16 @@ source_set("service") {
   deps = [
     "//chrome/browser:browser_process",
     "//chrome/browser/lifetime",
+    "//chrome/browser/profiles",
     "//chrome/browser/profiles:profile",
     "//chrome/browser/profiles:profile_manager",
     "//chrome/browser/profiles:profile_util",
+    "//chrome/browser/ui/browser_window:create_browser_window",
+    "//chrome/browser/ui/profiles",
     "//chrome/common:constants",
     "//clu/browser/importer:core",
     "//clu/browser/settings:prefs",
+    "//clu/browser/settings:registry",
     "//components/prefs",
   ]
 }

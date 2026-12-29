@@ -1,11 +1,11 @@
-// Space header (docs/plan/03-spaces.md "Create and edit sheet"): the space's icon in the
+// Space header: the space's icon in the
 // favicon slot and its name; double-click renames inline. Enter or blur saves, Esc cancels, and an empty or unchanged
 // name reverts without a call. The whole row toggles the pinned rows; on hover, and while they are hidden, a chevron shows where the icon is, or left of the name ("> name")
 // when the space has none, and a three-dot button or a right-click opens the space's menu.
 import { useEffect, useRef, useState, type SVGProps } from 'react'
 import { normalizeName } from '../../../shared/spaces'
 import { hasGlyph, SpaceIconGlyph } from '../../common/spaceSymbols'
-import { useCluState } from '../../common/useCluState'
+import { useCluState, useWindowId } from '../../common/useCluState'
 import { openSpaceMenu, RENAME_SPACE_EVENT } from '../tabs/renaming'
 import './spaces.css'
 import { clu } from '../../common/clu'
@@ -73,6 +73,8 @@ const MoreIcon = (p: SVGProps<SVGSVGElement>) => (
 function HeaderBody({ spaceId }: { spaceId: string }) {
   const name = useCluState((s) => s.spaces[spaceId]?.name ?? '')
   const ephemeral = useCluState((s) => s.spaces[spaceId]?.ephemeral ?? false)
+  const windowId = useWindowId() ?? ''
+  const blank = useCluState((s) => s.windows[windowId]?.blank ?? false)
   const icon = useCluState((s) => s.spaces[spaceId]?.icon)
   // An emoji or a symbol draws before the name; the letter icon draws nothing here.
   const emoji = hasGlyph(icon)
@@ -87,6 +89,7 @@ function HeaderBody({ spaceId }: { spaceId: string }) {
   }, [spaceId, name])
   // The state before a click, which a double-click puts back.
   const beforeClick = useRef(collapsed)
+  if (blank) return <div className="clu-space-header" data-space-header={spaceId} data-blank="true">{name}</div>
   if (ephemeral) return <PrivateHeader spaceId={spaceId} name={name} />
   const setCollapsed = (next: boolean) => void clu().sections.setPinnedCollapsed({ spaceId, collapsed: next })
   const toggle = hasPinned ? (

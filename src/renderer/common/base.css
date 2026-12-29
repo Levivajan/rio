@@ -53,7 +53,7 @@ body,
   position: relative;
   display: inline-flex;
 }
-/* Tooltips (M11): a 28 pt pill, radius 14 with a tight corner toward the pointer (it hangs 9.5 right of and below
+/* Tooltips: a 28 pt pill, radius 14 with a tight corner toward the pointer (it hangs 9.5 right of and below
    it; under the anchor for keyboard focus), the tint at 35% over white, 12 pt medium text, a soft shadow, then one
    accent-tinted keycap per key of the command's shortcut. It appears in one frame and fades out over 280 ms. */
 .clu-tooltip {
@@ -83,6 +83,30 @@ body,
 }
 .clu-tooltip:has(.clu-keycaps) {
   padding-right: 4.5px;
+}
+/* A second line (what a ⌘-click does), dimmer, under the label. */
+.clu-tooltip[data-detail] {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0;
+  height: auto;
+  padding-top: 5px;
+  padding-bottom: 6px;
+  line-height: 17px;
+}
+.clu-tooltip[data-detail]:has(.clu-keycaps) {
+  padding-right: var(--tip-px);
+}
+.clu-tooltip-line {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--keycap-label-gap);
+}
+.clu-tooltip-detail {
+  font-size: 11px;
+  font-weight: 400;
+  line-height: 14px;
+  opacity: 0.65;
 }
 /* The frame's pill is laid out but not drawn: the overlay draws it above the page card. */
 .clu-tooltip[data-remote] {
@@ -146,7 +170,7 @@ body,
   font-weight: 600;
 }
 
-/* Menus (M11, styled as the native macOS 26 menu): radius 13, 5 pt padding, 24 pt items in 13 pt text, the
+/* Menus (styled as the native macOS 26 menu): radius 13, 5 pt padding, 24 pt items in 13 pt text, the
    highlight inset 5 in the system blue (#528ff2) with white text, separators in an 11 pt block. The material is the
    window's tint over near-white with a 0.5 pt dark outline and a 1 px light inner rim. It appears whole and fades out
    over 190 ms on Esc. */

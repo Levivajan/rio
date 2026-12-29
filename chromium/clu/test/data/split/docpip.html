@@ -1,0 +1,25 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Call</title>
+<body style="margin:0;font:14px sans-serif">
+<div id="call" style="width:320px;height:180px;background:#2a6">
+  <video width="320" height="180" playsinline loop src="clip.webm"></video>
+</div>
+<p><button id="play">Play</button></p>
+<script>
+  // A call page like Meet's: on auto picture-in-picture it opens a document picture-in-picture window at its own size
+  // and moves its call view there.
+  let pipWindow = null
+  const video = document.querySelector('video')
+  document.getElementById('play').addEventListener('click', () => void video.play())
+  navigator.mediaSession.setActionHandler('enterpictureinpicture', async () => {
+    pipWindow = await documentPictureInPicture.requestWindow({ width: 360, height: 240 })
+    pipWindow.document.body.append(document.getElementById('call'))
+    // As Meet does: the call view comes back as the pop-out closes, so the call keeps playing.
+    const pip = pipWindow
+    pip.addEventListener('pagehide', () => document.body.prepend(pip.document.getElementById('call')))
+  })
+  window.callInPip = () => !!pipWindow && pipWindow.document.getElementById('call') !== null
+  window.callPlaying = () => document.contains(video) && !video.paused
+</script>
+</body>

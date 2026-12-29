@@ -78,7 +78,7 @@
 #include "ui/views/view.h"
 #include "url/gurl.h"
 
-// The CluInteractive* tests (docs/chromium/interactive.md): real keyboard and mouse input from the OS. Every key and
+// The CluInteractive* tests: real keyboard and mouse input from the OS. Every key and
 // click is a CGEvent posted at the HID event tap, so it reaches Clu through the WindowServer and AppKit exactly as a
 // hand's does: the key window, prePerformKeyEquivalent, the main menu's key equivalents and its redispatch, the
 // flagsChanged event of a modifier's release, the WindowServer's choice of the window under the pointer and the
@@ -773,7 +773,7 @@ class CluInteractiveTest : public InProcessBrowserTest {
   NSMutableArray<NSString*>* __strong seen_;
 };
 
-// M3: the row chords from a focused page --------------------------------------------------------------------------
+// The row chords from a focused page --------------------------------------------------------------------------
 
 IN_PROC_BROWSER_TEST_F(CluInteractiveTest,
                        CluInteractiveRowChordsFromAFocusedPage) {
@@ -863,7 +863,7 @@ IN_PROC_BROWSER_TEST_F(CluInteractiveTest,
                                     std::string("archive.reopenClosed")));
 }
 
-// M3: Ctrl+Tab, with the switcher committing on the Control key's release -----------------------------------------
+// Ctrl+Tab, with the switcher committing on the Control key's release -----------------------------------------
 
 IN_PROC_BROWSER_TEST_F(CluInteractiveTest,
                        CluInteractiveCtrlTabCommitsOnTheControlRelease) {
@@ -930,6 +930,49 @@ IN_PROC_BROWSER_TEST_F(CluInteractiveTest,
   EXPECT_EQ(window().ActiveRowId(), before);
 }
 
+// The arrows, `, Return and W while the switcher is up: they move it, close a card's tab and switch, and the page gets
+// none of them.
+IN_PROC_BROWSER_TEST_F(CluInteractiveTest, CluInteractiveSwitcherKeys) {
+  const std::string first = Open("first");
+  const std::string second = Open("second");
+  const std::string third = Open("third");
+  FocusPage(third);
+  ASSERT_TRUE(Hold(ui::EF_CONTROL_DOWN));
+  ASSERT_TRUE(PressHeld(ui::VKEY_TAB, ui::EF_CONTROL_DOWN));
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return shell().IsPassiveVisible(kSwitcherSlot); }));
+  const auto selected = [&]() -> std::string {
+    const std::optional<SwitcherView> view = window().switcher().view();
+    return view ? view->tab_ids[view->selected] : std::string();
+  };
+  EXPECT_EQ(selected(), second);
+  ASSERT_TRUE(PressHeld(ui::VKEY_RIGHT, ui::EF_CONTROL_DOWN));
+  EXPECT_TRUE(base::test::RunUntil([&] { return selected() == first; }));
+  ASSERT_TRUE(PressHeld(ui::VKEY_LEFT, ui::EF_CONTROL_DOWN));
+  EXPECT_TRUE(base::test::RunUntil([&] { return selected() == second; }));
+  ASSERT_TRUE(PressHeld(ui::VKEY_OEM_3, ui::EF_CONTROL_DOWN));
+  EXPECT_TRUE(base::test::RunUntil([&] { return selected() == third; }));
+  ASSERT_TRUE(PressHeld(ui::VKEY_RIGHT, ui::EF_CONTROL_DOWN));
+  EXPECT_TRUE(base::test::RunUntil([&] { return selected() == second; }));
+  // W closes the selected card's tab; the switcher stays with the next card.
+  ASSERT_TRUE(PressHeld(ui::VKEY_W, ui::EF_CONTROL_DOWN));
+  EXPECT_TRUE(base::test::RunUntil([&] { return selected() == first; }));
+  EXPECT_EQ(window().ActiveRowId(), third);
+  // Return switches, and the Control release after it changes nothing.
+  ASSERT_TRUE(PressHeld(ui::VKEY_RETURN, ui::EF_CONTROL_DOWN));
+  EXPECT_TRUE(
+      base::test::RunUntil([&] { return window().ActiveRowId() == first; }));
+  Release(ui::EF_CONTROL_DOWN);
+  EXPECT_FALSE(window().switcher().active());
+  EXPECT_EQ(window().ActiveRowId(), first);
+  for (const std::string& key : Keys(third)) {
+    EXPECT_FALSE(key.ends_with("+ArrowRight") || key.ends_with("+ArrowLeft") ||
+                 key.ends_with("+`") || key.ends_with("+w") ||
+                 key.ends_with("+Enter"))
+        << key;
+  }
+}
+
 // A click on a card commits that card, with Control still held as a hand holds it.
 IN_PROC_BROWSER_TEST_F(CluInteractiveTest, CluInteractiveSwitcherCardClick) {
   const std::string first = Open("first");
@@ -957,7 +1000,7 @@ IN_PROC_BROWSER_TEST_F(CluInteractiveTest, CluInteractiveSwitcherCardClick) {
   EXPECT_NE(window().ActiveRowId(), second);
 }
 
-// M4: the space chords --------------------------------------------------------------------------------------------
+// The space chords --------------------------------------------------------------------------------------------
 
 IN_PROC_BROWSER_TEST_F(CluInteractiveTest, CluInteractiveSpaceChords) {
   const std::string home = space();
@@ -982,8 +1025,8 @@ IN_PROC_BROWSER_TEST_F(CluInteractiveTest, CluInteractiveSpaceChords) {
   ASSERT_TRUE(Press(ui::VKEY_1, ui::EF_CONTROL_DOWN));
   ASSERT_TRUE(base::test::RunUntil([&] { return space() == home; }));
   FocusPage(row);
-  // Cmd+Option+Right and Left step through the spaces. They are high priority like the router chords (M4's exception,
-  // docs/chromium/m5.md section 1), so the page never sees them either.
+  // Cmd+Option+Right and Left step through the spaces. They are high priority like the router chords, so the page
+  // never sees them either.
   ASSERT_TRUE(Press(ui::VKEY_RIGHT, ui::EF_COMMAND_DOWN | ui::EF_ALT_DOWN));
   ASSERT_TRUE(
       base::test::RunUntil([&] { return space() == two.value(); }));
@@ -1002,7 +1045,7 @@ IN_PROC_BROWSER_TEST_F(CluInteractiveTest, CluInteractiveSpaceChords) {
   }
 }
 
-// M5: the command bar chords and focus return ----------------------------------------------------------------------
+// The command bar chords and focus return ----------------------------------------------------------------------
 
 IN_PROC_BROWSER_TEST_F(CluInteractiveTest, CluInteractiveCommandBarChords) {
   const std::string row = Open("bar");
@@ -1063,7 +1106,7 @@ IN_PROC_BROWSER_TEST_F(CluInteractiveTest, CluInteractiveCommandBarChords) {
   EXPECT_TRUE(Clicks(row).empty());
 }
 
-// M3 and M5: Cmd+Shift+K clears Today with an Undo toast; a real click on Undo brings the rows back. Cmd+Shift+L
+// Cmd+Shift+K clears Today with an Undo toast; a real click on Undo brings the rows back. Cmd+Shift+L
 // (Window > Open Library…) shows the Library.
 IN_PROC_BROWSER_TEST_F(CluInteractiveTest, CluInteractiveClearTodayAndUndo) {
   Open("one");
@@ -1096,7 +1139,7 @@ IN_PROC_BROWSER_TEST_F(CluInteractiveTest, CluInteractiveClearTodayAndUndo) {
   EXPECT_FALSE(row.empty());
 }
 
-// M3: a mouse pick from the native row menu -------------------------------------------------------------------------
+// A mouse pick from the native row menu -------------------------------------------------------------------------
 
 // A Today row's menu has no Pin item, so the pick is Archive Tab.
 IN_PROC_BROWSER_TEST_F(CluInteractiveTest, CluInteractiveRowMenuPick) {
@@ -1118,7 +1161,7 @@ IN_PROC_BROWSER_TEST_F(CluInteractiveTest, CluInteractiveRowMenuPick) {
   EXPECT_EQ(std::ranges::count(ShownToday(), row), 0);
 }
 
-// M3: the hover card under a real pointer --------------------------------------------------------------------------
+// The hover card under a real pointer --------------------------------------------------------------------------
 
 IN_PROC_BROWSER_TEST_F(CluInteractiveTest, CluInteractiveHoverCard) {
   const std::string other = Open("other");
@@ -1187,7 +1230,7 @@ IN_PROC_BROWSER_TEST_F(CluInteractiveTest, CluInteractiveHoverCard) {
   EXPECT_FALSE(shell().IsPassiveVisible(kHoverSlot));
 }
 
-// docs/chromium/fixes.md (m7.md section 5): with the tweak editor open, a real click on the page beside it reaches the
+// With the tweak editor open, a real click on the page beside it reaches the
 // page, and the editor stays open --------------------------------------------------------------------------------
 
 IN_PROC_BROWSER_TEST_F(CluInteractiveTest,
@@ -1307,7 +1350,7 @@ IN_PROC_BROWSER_TEST_F(CluInteractiveTest,
 }
 
 
-// 12.3 with the real pointer and keys (docs/chromium/sidebar-pip.md) ------------------------------------------------
+// 12.3 with the real pointer and keys ------------------------------------------------
 
 class CluInteractiveSidebarTest : public CluInteractiveTest {
  protected:
@@ -1418,7 +1461,7 @@ IN_PROC_BROWSER_TEST_F(CluInteractiveSidebarTest,
   EXPECT_TRUE(base::test::RunUntil(
       [&] { return std::abs(PageX() - kCardInset) <= 1; }))
       << PageX();
-  // Persisted with the next state publish (16 ms coalesced); M11's hide takes one frame, so it can trail the hide.
+  // Persisted with the next state publish (16 ms coalesced); the hide takes one frame, so it can trail the hide.
   EXPECT_TRUE(base::test::RunUntil([&] { return settings().last_sidebar_hidden(); }));
   Shot("sidebar-hidden");
   ASSERT_TRUE(Press(ui::VKEY_S, ui::EF_COMMAND_DOWN));
@@ -1533,7 +1576,7 @@ IN_PROC_BROWSER_TEST_F(CluInteractiveSidebarTest,
   EXPECT_FALSE(shell().IsPassiveVisible(kPeekSlot));
 }
 
-// Auto picture-in-picture (docs/PLAN.md 12.9 box 2) with real keys and a real click: a playing, heard clip enters PiP
+// Auto picture-in-picture with real keys and a real click: a playing, heard clip enters PiP
 // when a real Ctrl+Tab leaves its tab and leaves it on the way back; a real Cmd+T and Enter that open another tab
 // enter it again; a real click on the PiP window's back-to-tab button shows the tab. The Mac's sound stays muted:
 // Chromium's audibility check reads the stream, not the speakers.

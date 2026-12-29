@@ -5,15 +5,22 @@
 #include <string>
 
 #include "base/functional/bind.h"
+#include "build/build_config.h"
 
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/webui/webui_embedding_context.h"
+#include "clu/browser/agent/clu_agent_handler.h"
 #include "clu/browser/ui/views/frame/clu_shell.h"
+#if BUILDFLAG(IS_MAC)
+#include "clu/browser/notch/clu_notch_controller.h"
+#endif
 #include "clu/browser/ui/webui/clu_capabilities_handlers.h"
 #include "clu/browser/ui/webui/clu_command_bar.h"
+#include "clu/browser/ui/webui/clu_group_handlers.h"
 #include "clu/browser/ui/webui/clu_platform_handler.h"
 #include "clu/browser/ui/webui/clu_data_handlers.h"
 #include "clu/browser/ui/webui/clu_settings_window.h"
+#include "clu/browser/ui/webui/clu_reading_handlers.h"
 #include "clu/browser/ui/webui/clu_site_handlers.h"
 #include "clu/browser/ui/webui/clu_window_handlers.h"
 #include "clu/browser/ui/webui/clu_window_state.h"
@@ -59,7 +66,7 @@ void CluBridgeHost::Resolve() {
   resolved_ = true;
   content::WebContents* contents = web_ui_->GetWebContents();
   tabs::TabInterface* tab = tabs::TabInterface::MaybeGetFromContents(contents);
-  // Rio's settings page lives in the app settings window (docs/chromium/parity-settings.md): its main frame on
+  // Rio's settings page lives in the app settings window: its main frame on
   // chrome://clu-settings, bound to the Rio window the settings window belongs to. Loaded anywhere else (a tab),
   // it binds to nothing, so every command answers not-allowed.
   if (surface_ == kSurfaceInternalSettings) {
@@ -78,6 +85,19 @@ void CluBridgeHost::Resolve() {
   if (tab) {
     return;
   }
+#if BUILDFLAG(IS_MAC)
+  // A notch panel's document (clu/browser/notch): the top overlay of the Rio window the panel shows.
+  if (BrowserWindowInterface* notch = CluNotchController::BrowserFor(contents)) {
+    if (surface_ == kSurfaceOverlay && layer_ == mojom::SurfaceLayer::kTop &&
+        CluShell::From(notch) &&
+        !web_ui_->GetRenderFrameHost()->GetParentOrOuterDocument()) {
+      if (CluWindowState* state = CluWindowState::GetOrCreate(notch)) {
+        window_ = state->GetWeakPtr();
+      }
+    }
+    return;
+  }
+#endif
   BrowserWindowInterface* browser = webui::GetBrowserWindowInterface(contents);
   CluShell* shell = CluShell::From(browser);
   if (!shell) {
@@ -127,6 +147,8 @@ BridgeReceivers& CluBridgeHost::Receivers() {
     command_handler_ = std::make_unique<CluCommandHandler>(
         window_, Profile::FromWebUI(web_ui_));
     folders_handler_ = std::make_unique<CluFoldersHandler>(window_);
+    groups_handler_ = std::make_unique<CluGroupsHandler>(window_);
+    containers_handler_ = std::make_unique<CluContainersHandler>(window_);
     sections_handler_ = std::make_unique<CluSectionsHandler>(window_);
     archive_handler_ = std::make_unique<CluArchiveHandler>(window_);
     switcher_handler_ = std::make_unique<CluSwitcherHandler>(window_);
@@ -146,10 +168,15 @@ BridgeReceivers& CluBridgeHost::Receivers() {
     site_controls_handler_ = std::make_unique<CluSiteControlsHandler>(window_);
     extensions_handler_ = std::make_unique<CluExtensionsHandler>(window_);
     tweaks_handler_ = std::make_unique<CluTweaksHandler>(window_);
+    watches_handler_ = std::make_unique<CluWatchesHandler>(window_);
+    capture_handler_ = std::make_unique<CluCaptureHandler>(window_);
     split_handler_ = std::make_unique<CluSplitHandler>(window_);
     media_handler_ = std::make_unique<CluMediaHandler>(window_);
     peek_handler_ = std::make_unique<CluPeekHandler>(window_);
     mini_handler_ = std::make_unique<CluMiniHandler>(window_);
+    agent_handler_ = std::make_unique<CluAgentHandler>(Profile::FromWebUI(web_ui_));
+    reader_handler_ = std::make_unique<CluReaderHandler>(window_);
+    translate_handler_ = std::make_unique<CluTranslateHandler>(window_);
     impls.state_handler = state_handler_.get();
     impls.ui_handler = ui_handler_.get();
     impls.overlay_handler = overlay_handler_.get();
@@ -160,6 +187,8 @@ BridgeReceivers& CluBridgeHost::Receivers() {
     impls.shell_handler = shell_handler_.get();
     impls.command_handler = command_handler_.get();
     impls.folders_handler = folders_handler_.get();
+    impls.groups_handler = groups_handler_.get();
+    impls.containers_handler = containers_handler_.get();
     impls.sections_handler = sections_handler_.get();
     impls.archive_handler = archive_handler_.get();
     impls.switcher_handler = switcher_handler_.get();
@@ -179,10 +208,15 @@ BridgeReceivers& CluBridgeHost::Receivers() {
     impls.site_controls_handler = site_controls_handler_.get();
     impls.extensions_handler = extensions_handler_.get();
     impls.tweaks_handler = tweaks_handler_.get();
+    impls.watches_handler = watches_handler_.get();
+    impls.capture_handler = capture_handler_.get();
     impls.split_handler = split_handler_.get();
     impls.media_handler = media_handler_.get();
     impls.peek_handler = peek_handler_.get();
     impls.mini_handler = mini_handler_.get();
+    impls.agent_handler = agent_handler_.get();
+    impls.reader_handler = reader_handler_.get();
+    impls.translate_handler = translate_handler_.get();
   }
   // Without a window no surface bit is set, so every command answers kNotAllowed.
   receivers_ =

@@ -11,7 +11,7 @@ namespace content {
 class BrowserContext;
 }  // namespace content
 
-// The blocker and Site tweaks of a profile (docs/chromium/m7.md). They hang off the regular profile and serve its
+// The blocker and Site tweaks of a profile. They hang off the regular profile and serve its
 // private windows too: a private window blocks with the profile's lists and exceptions and shows its tweaks, but
 // changes nothing (the handlers refuse writes there, so nothing about a private visit is stored). Made on first use,
 // which the navigation throttle makes the profile's first page. Guest and system profiles get none.

@@ -5,7 +5,7 @@
   -webkit-app-region: no-drag;
 }
 
-/* Page card placeholder under the page view: its shadow shows in the 10 px gutters (M11 --shadow-card, no border;
+/* Page card placeholder under the page view: its shadow shows in the 10 px gutters (--shadow-card, no border;
    the dark set doubles the alpha). With no page it shows the tint at 33% over the page color. */
 .clu-card[data-empty='true'] {
   background: color-mix(in srgb, var(--tint) 33%, var(--page-bg));
@@ -14,6 +14,12 @@
    with a tenth of the tint. */
 :root[data-theme='dark'] .clu-card[data-empty='true'] {
   background: color-mix(in srgb, var(--tint) 10%, #131517);
+}
+/* A space swipe covers the page: the card lets the window's blended space color
+   through, a little lighter, so it moves with the strip on every drag frame. Over
+   the empty card's rules too, so a swipe from an empty space blends the same. */
+:root .clu-frame > .clu-card[data-covered='true'] {
+  background: color-mix(in srgb, var(--page-bg) 14%, transparent);
 }
 /* The empty card carries a third of the window's grain (ThemeBackground sets the tile and
    the window's opacity). Overlay moves a bright card less than the tint, so --card-grain-scale (tokens.css) sets the
@@ -30,7 +36,7 @@
   pointer-events: none;
 }
 
-/* Sidebar slide (01-shell F3): the frame carries the sidebar; SidebarFrame sets its transform per tween tick. */
+/* Sidebar slide: the frame carries the sidebar; SidebarFrame sets its transform per tween tick. */
 .clu-sidebar-frame {
   position: absolute;
   top: 0;
@@ -48,7 +54,7 @@
   height: var(--shell-card-h) !important;
 }
 
-/* Focus mode runs the card edge to edge with square corners (01-shell F11). */
+/* Focus mode runs the card edge to edge with square corners. */
 .clu-frame:has(> .clu-sidebar-frame[data-focus='true']) > .clu-card {
   border-radius: 0;
 }
@@ -82,7 +88,7 @@
   transition-duration: 200ms;
 }
 
-/* Left-edge hot zone for the hover peek (F4). It sits above the hidden sidebar and does not drag, so pointer moves
+/* Left-edge hot zone for the hover peek. It sits above the hidden sidebar and does not drag, so pointer moves
    reach it. */
 .clu-hot-zone {
   position: absolute;
@@ -90,7 +96,7 @@
   -webkit-app-region: no-drag;
 }
 
-/* Top controls (F7, docs/chromium/parity-sidebar.md): the row runs to 6 from the card. Wide (212 and up), the toggle
+/* Top controls: the row runs to 6 from the card. Wide (212 and up), the toggle
    sits after the lights at min(77, w - 140) and back, forward and reload sit at the right end on a 34 pitch (w - 106,
    w - 72, w - 38); the lights' spacer gives way first, so nothing ever runs under the card. Narrow (211 and down), back,
    forward and "..." are 28 boxes at w - 90, w - 62 and w - 34. The fill between them drags the window. Presses scale
@@ -124,6 +130,12 @@
 .clu-nav-button:active:not(:disabled) {
   transform: scale(0.92);
 }
+:root[data-reduced-motion='true'] .clu-nav-button {
+  transition: background-color var(--t-fast) var(--ease-out);
+}
+:root[data-reduced-motion='true'] .clu-nav-button:active:not(:disabled) {
+  transform: none;
+}
 /* While a page loads stop draws as light as the disabled arrows beside it; hover darkens it. */
 .clu-top-row .clu-icon-button.clu-nav-button[data-shell='nav-stop']:not(:hover) {
   color: var(--glyph-disabled);
@@ -139,7 +151,7 @@
   }
 }
 
-/* URL pill (F6, M11 geometry). The pill itself does not clip, so tooltips of its buttons show; the host text sits 14
+/* URL pill. The pill itself does not clip, so tooltips of its buttons show; the host text sits 14
    in and ellipsizes; copy link and site controls, 26 square, center 47.25 and 19 from the pill's right edge (pitch 28.25). */
 .clu-url-pill[data-shell='url-pill'] {
   position: relative;
@@ -181,6 +193,33 @@
   height: 26px;
   color: var(--glyph);
 }
+/* The blocked pop-up sign leads the field, so it stays put while the buttons at the right come and go. */
+.clu-url-sign {
+  display: inline-flex;
+  flex: none;
+  margin: 0 2px 0 -9px;
+}
+/* The copy button's check draws itself from its short leg, and only fades in with Reduce Motion. */
+.clu-copied-check path {
+  stroke-dasharray: 1;
+  animation: clu-copied-draw 220ms var(--ease-out) both;
+}
+@keyframes clu-copied-draw {
+  from {
+    stroke-dashoffset: 1;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+:root[data-reduced-motion='true'] .clu-copied-check path {
+  animation: clu-copied-fade 150ms linear both;
+}
+@keyframes clu-copied-fade {
+  from {
+    opacity: 0;
+  }
+}
 /* Copy link and site controls show only while the pointer is over the sidebar; without them the host
    takes the pill's width (text width w - 32, w - 55 while the buttons show). They stay while
    Site controls is open, its button pressed. They fade in and out (the shared .clu-reveal) and the
@@ -190,7 +229,7 @@
   --pill-actions: 58.5px;
 }
 .clu-url-pill[data-shell='url-pill'] > .clu-url-host {
-  padding-inline-end: calc(var(--pill-actions) * var(--revealed, 0));
+  padding-inline-end: calc((var(--pill-actions) + var(--pill-pins, 0px)) * var(--revealed, 0));
   transition: padding-inline-end var(--t-reveal) var(--reveal-ease, var(--ease-in));
 }
 .clu-url-pill[data-shell='url-pill'] > .clu-tooltip-anchor,
@@ -230,7 +269,21 @@
   height: 30px;
   margin: 0;
 }
-/* Loading (M11): a pill in the margin above the page card, centered on it. While the page waits it pulses (48 wide);
+/* With the sidebar hidden the band starts with the top row's controls on their 34 pitch, on the same line. */
+.clu-toolbar-nav {
+  position: absolute;
+  top: calc(var(--top-row-y) + (var(--top-row-h) - var(--tool-box)) / 2);
+  left: 0;
+  display: flex;
+  gap: calc(var(--tool-pitch) - var(--tool-box));
+}
+.clu-toolbar[data-controls='all'] .clu-url-pill {
+  left: calc(4 * var(--tool-pitch) + 4px);
+}
+.clu-toolbar[data-controls='toggle'] .clu-url-pill {
+  left: calc(var(--tool-pitch) + 4px);
+}
+/* Loading: a pill in the margin above the page card, centered on it. While the page waits it pulses (48 wide);
    once data arrives a 128 track shows a segment sweeping along it. Gone when the load finishes. */
 /* The card's grabber: where the loading pill sits, 48 x 4, a dark
    translucent pill over the tint. Only while the pointer is in the margin above the card (the design's top
@@ -256,7 +309,7 @@
   opacity: 1;
 }
 /* The loading indicator moves only transform and opacity (the compositor's)
-   (docs/chromium/motion.md; durations are LOOK.loading, CardLoading.test.tsx keeps them equal). The element is always
+   (durations are LOOK.loading, CardLoading.test.tsx keeps them equal). The element is always
    the 128 track, centered by its margin; the waiting pill is its 48 wide ::before. */
 .clu-card-loading {
   position: absolute;

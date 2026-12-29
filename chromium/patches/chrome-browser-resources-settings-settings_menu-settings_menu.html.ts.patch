@@ -1,0 +1,84 @@
+diff --git a/chrome/browser/resources/settings/settings_menu/settings_menu.html.ts b/chrome/browser/resources/settings/settings_menu/settings_menu.html.ts
+index a51a5ea89f17facaafffb7e78b9a7d4e82d8e8b1..f1f2af05f3ed10e4679f68c9722d9a507effd606 100644
+--- a/chrome/browser/resources/settings/settings_menu/settings_menu.html.ts
++++ b/chrome/browser/resources/settings/settings_menu/settings_menu.html.ts
+@@ -10,9 +10,55 @@ import type {SettingsMenuElement} from './settings_menu.js';
+ 
+ export function getHtml(this: SettingsMenuElement) {
+   return html`<!--_html_template_start_-->
++<!-- Clu: nav density: 32 px rows, 13 px labels at x 51 and the
++     icons centered at x 27. The
++     selectors outrank the element's static styles. -->
++<style>
++  :host(settings-menu) {
++    padding-top: 6px;
++  }
++  #menu .cr-nav-menu-item {
++    font-size: 13px;
++    line-height: 13px;
++    min-height: 32px;
++    padding-block: 6px;
++    padding-inline-start: 16px;
++  }
++  #menu .cr-nav-menu-item cr-icon {
++    margin-inline-end: 14px;
++  }
++  #menu .menu-separator {
++    margin-block: 6.5px;
++  }
++  #menu .cr-nav-menu-item[selected] {
++    /* Clu: a light blue pill with dark text in every space
++       and mode, never the space color the window's theme derives, and the
++       pills are flush at the start and round at the end. */
++    --iron-icon-fill-color: #1f1f1f;
++    background: #8ab3f7;
++    color: #1f1f1f;
++  }
++  #menu .cr-nav-menu-item,
++  #menu .cr-nav-menu-item:focus {
++    border-start-start-radius: 0;
++    border-end-start-radius: 0;
++    border-start-end-radius: 100px;
++    border-end-end-radius: 100px;
++  }
++  #menu .cr-nav-menu-item:focus-visible {
++    outline-color: #1a73e8;
++  }
++  #menu .cr-nav-menu-item:focus:not(:focus-visible) {
++    outline: none;
++  }
++</style>
+ <div role="navigation">
++  <!-- Clu: Rio's logo as an outline glyph like the other entries. -->
++  <cr-iconset name="rio" size="24"><svg><defs>
++    <g id="logo" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.6"></circle><path d="M3.6 10.7L5.0 11.2L6.5 11.3L7.9 11.0L9.4 10.4L10.8 9.6L12.2 8.8L13.7 8.2L15.1 7.9L16.6 8.0L18.0 8.5L19.4 9.2L20.2 9.6M3.6 13.6L5.0 13.5L6.5 13.7L7.9 14.3L9.4 14.9L10.8 15.7L12.2 16.2L13.7 16.5L15.1 16.4L16.6 16.0L18.0 15.4L19.4 14.7L20.2 14.3"></path></g>
++  </defs></svg></cr-iconset>
+   <cr-menu-selector id="menu"
+-      selectable="a:not(#extensionsLink):not(#managementIcon)"
++      selectable="a:not(#extensionsLink):not(#managementIcon):not(#rioAi)"
+       attr-for-selected="href" @iron-activate="${this.onIronActivate_}"
+       @click="${this.onLinkClick_}" selected-attribute="selected">
+     ${this.settingsRefresh2026Enabled_ ? html`
+@@ -62,6 +108,13 @@ export function getHtml(this: SettingsMenuElement) {
+       <span class="menu-label">$i18n{aiPageTitle}</span>
+       <cr-ripple></cr-ripple>
+     </a>
++    <!-- Clu: Rio's AI features live in its app settings. -->
++    <a role="menuitem" id="rioAi" class="cr-nav-menu-item menu-item"
++        href="chrome://settings/ai-features" target="_blank">
++      <cr-icon icon="settings20:button-magic"></cr-icon>
++      <span class="menu-label">$i18n{rioAiInnovationsTitle}</span>
++      <cr-ripple></cr-ripple>
++    </a>
+     <a role="menuitem" id="appearance" href="/appearance"
+         ?hidden="${this.shouldHideMenuItem_(this.pageVisibility_?.appearance)}"
+         class="cr-nav-menu-item menu-item">
+@@ -163,7 +216,7 @@ export function getHtml(this: SettingsMenuElement) {
+     </a>
+     <a role="menuitem" id="about-menu" href="/help"
+         class="cr-nav-menu-item menu-item">
+-      <cr-icon icon="${this.getRouteIcon_(routes.ABOUT)}"></cr-icon>
++      <cr-icon icon="rio:logo"></cr-icon>
+       <span class="menu-label">$i18n{aboutPageTitle}</span>
+       <cr-ripple></cr-ripple>
+     </a>

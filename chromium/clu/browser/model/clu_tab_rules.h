@@ -11,15 +11,18 @@
 // the same test cases. Pure, so clu_unittests covers them without a browser.
 namespace clu {
 
+struct TabNode;
+
 // isOneEmoji(): exactly one emoji grapheme of at most 32 UTF-16 units (custom icons, tabs 0201). A keycap (1️⃣)
 // counts; "ab", two emoji and plain text do not.
 bool IsOneEmoji(std::string_view value);
 
-// cleanName() (F3 rename): control characters become spaces, runs of white space collapse, then trimmed and capped
+// cleanName() (rename): control characters become spaces, runs of white space collapse, then trimmed and capped
 // at 200 UTF-16 units without splitting a surrogate pair.
 std::string CleanName(std::string_view raw);
 
-// isOffPinned() (F2): the URL differs from the pinned URL after dropping the fragment and a trailing slash.
+// isOffPinned(): the URL differs from the pinned URL after dropping the fragment and a trailing slash. Google
+// Calendar's views of the pinned URL's account (/calendar/u/N/r/...) are the pinned page.
 bool IsOffPinned(std::string_view url,
                  const std::optional<std::string>& pinned_url);
 
@@ -36,12 +39,16 @@ std::string LikePattern(std::string_view query);
 // the URL encoded. An empty title shows the URL.
 std::string MarkdownLink(std::string_view title, std::string_view url);
 
-// stripTracking() (PLAN 3.9): the URL without utm_*, fbclid, gclid and the other tracking parameters. A URL that does
+// stripTracking(): the URL without utm_*, fbclid, gclid and the other tracking parameters. A URL that does
 // not parse comes back as it was.
 std::string StripTracking(std::string_view url);
 
 // displayHost(): the host without "www.", or the URL itself when it has none.
 std::string DisplayHost(std::string_view url);
+
+// Whether the sidebar draws a rename field for the row (Tabs ▸ Rename Current Item): a Today or Pinned tab row or a
+// folder. A favorite tile and a tab in a split (`in_split`) have none. No node, a private window's page, has one.
+bool HasInlineRename(const TabNode* node, bool in_split);
 
 }  // namespace clu
 

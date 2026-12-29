@@ -11,6 +11,7 @@
 #include "base/files/file.h"
 #include "base/files/file_util.h"
 #include "base/files/scoped_temp_dir.h"
+#include "base/strings/cstring_view.h"
 #include "base/strings/strcat.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/time/time.h"
@@ -18,6 +19,7 @@
 #include "clu/browser/model/clu_nav_state.h"
 #include "clu/browser/model/clu_tab_tree.h"
 #include "sql/database.h"
+#include "sql/meta_table.h"
 #include "sql/statement.h"
 #include "sql/test/test_helpers.h"
 #include "testing/gtest/include/gtest/gtest.h"
@@ -162,7 +164,7 @@ TEST_F(CluStoreTest, RowsAndSpaceStateSurviveAReopen) {
   ASSERT_EQ(load.tree.nodes.size(), 2u);
   for (const TabNode& node : load.tree.nodes) {
     if (node.id == pinned_id) {
-      // F2: back at its pinned URL after the restart.
+      // Back at its pinned URL after the restart.
       EXPECT_EQ(node.url, "https://a.test/pinned");
     } else {
       EXPECT_EQ(node.id, today_id);
@@ -173,9 +175,9 @@ TEST_F(CluStoreTest, RowsAndSpaceStateSurviveAReopen) {
   EXPECT_TRUE(load.space_states.at(space_id).pinned_collapsed);
 }
 
-// A corrupt clu.db is razed and opened again, so the profile keeps saving instead of running from memory on every
+// A corrupt clu.db moves aside and a new one is opened, so the profile keeps saving instead of running from memory on every
 // launch (and a dcheck build no longer hits "already open" at the memory fallback).
-TEST_F(CluStoreTest, ACorruptFileIsRazedAndSavesAgain) {
+TEST_F(CluStoreTest, ACorruptFileMovesAsideAndSavesAgain) {
   {
     CluStore store(path_);
     store.Load(kNow);
@@ -252,7 +254,10 @@ TEST_F(CluStoreTest, JunkRowsRepairInOneTransactionAndStayRepaired) {
   std::string space_id;
   {
     CluStore store(path_);
-    space_id = store.Load(kNow).spaces[0].id;
+    // The browser stores the spaces; a load alone does not.
+    const std::vector<SpaceRow> spaces = store.Load(kNow).spaces;
+    ASSERT_TRUE(store.ReplaceSpaces(spaces, kNow));
+    space_id = spaces[0].id;
     sql::Database& db = store.database_for_testing();
     ASSERT_TRUE(db.Execute(
         "INSERT INTO tab_nodes (id, section, kind, url, position) VALUES "
@@ -366,6 +371,73 @@ TEST_F(CluStoreTest, ReopenFallbackSkipsAutoRowsAndWidensToTheClearBatch) {
   EXPECT_EQ(rows[2].url, "https://a.test/c3");
 }
 
+// A close of Today and pinned tabs together is one step back after a restart too, and rows another restore holds are
+// looked past.
+TEST_F(CluStoreTest, ReopenFallbackTakesAMixedCloseWholeAndSkipsClaimedRows) {
+  CluStore store(path_);
+  store.Load(kNow);
+  const std::vector<std::string> older = store.AddArchive(
+      {Snapshot("https://a.test/older")}, ArchiveReason::kClose, kNow - 1);
+  const std::vector<std::string> today = store.AddArchive(
+      {Snapshot("https://a.test/today")}, ArchiveReason::kClose, kNow);
+  const std::vector<std::string> pinned = store.AddArchive(
+      {Snapshot("https://a.test/pinned")}, ArchiveReason::kDelete, kNow);
+  std::vector<ArchiveRow> rows = store.NewestReopenable();
+  ASSERT_EQ(rows.size(), 2u);
+  EXPECT_EQ(rows[0].id, today[0]);
+  EXPECT_EQ(rows[1].id, pinned[0]);
+  rows = store.NewestReopenable({pinned[0]});
+  ASSERT_EQ(rows.size(), 1u);
+  EXPECT_EQ(rows[0].id, today[0]);
+  rows = store.NewestReopenable({pinned[0], today[0]});
+  ASSERT_EQ(rows.size(), 1u);
+  EXPECT_EQ(rows[0].id, older[0]);
+}
+
+// The archive row and the tab it became change places in one transaction.
+TEST_F(CluStoreTest, ARestoreThatIsNotWrittenKeepsItsArchiveRow) {
+  CluStore store(path_);
+  store.Load(kNow);
+  const std::vector<std::string> ids = store.AddArchive(
+      {Snapshot("https://a.test/")}, ArchiveReason::kClose, kNow);
+  store.SetFailWritesForTesting(true);
+  StoreWrite failed;
+  failed.archive_deletes = ids;
+  EXPECT_FALSE(store.Write(std::move(failed)));
+  EXPECT_EQ(store.GetArchive(ids).size(), 1u);
+  store.SetFailWritesForTesting(false);
+  StoreWrite write;
+  write.archive_deletes = ids;
+  EXPECT_TRUE(store.Write(std::move(write)));
+  EXPECT_TRUE(store.GetArchive(ids).empty());
+}
+
+TEST_F(CluStoreTest, AnArchivedPinnedTabRemembersItsPlace) {
+  CluStore store(path_);
+  store.Load(kNow);
+  ArchiveSnapshot snap = Snapshot("https://a.test/away");
+  snap.section = Section::kPinned;
+  snap.parent_id = Id();
+  snap.position = 3;
+  snap.pinned_url = "https://a.test/pin";
+  snap.title_override = "Mine";
+  const std::vector<std::string> ids =
+      store.AddArchive({snap, Snapshot("https://b.test/")},
+                       ArchiveReason::kDelete, kNow);
+  const std::vector<ArchiveRow> rows = store.GetArchive(ids);
+  ASSERT_EQ(rows.size(), 2u);
+  EXPECT_EQ(rows[0].section, Section::kPinned);
+  EXPECT_EQ(rows[0].parent_id, snap.parent_id);
+  EXPECT_EQ(rows[0].position, 3);
+  EXPECT_EQ(rows[0].pinned_url, "https://a.test/pin");
+  EXPECT_EQ(rows[0].title_override, "Mine");
+  EXPECT_EQ(rows[1].section, Section::kToday);
+  // Junk in the columns reads as a Today row.
+  ASSERT_TRUE(store.database_for_testing().Execute(
+      "UPDATE archived_tabs SET section = 'nowhere', position = 'x'"));
+  EXPECT_EQ(store.GetArchive(ids)[0].section, Section::kToday);
+}
+
 TEST_F(CluStoreTest, ArchivedSplitMembersShareAGroup) {
   CluStore store(path_);
   store.Load(kNow);
@@ -377,7 +449,34 @@ TEST_F(CluStoreTest, ArchivedSplitMembersShareAGroup) {
   const std::vector<ArchiveRow> rows = store.GetArchive(ids);
   ASSERT_EQ(rows.size(), 2u);
   ASSERT_TRUE(rows[0].group_id);
-  EXPECT_EQ(rows[0].group_id, rows[1].group_id);
+  // RecentState keeps how the split stood under the split's id.
+  EXPECT_EQ(rows[0].group_id, a.split_id);
+  EXPECT_EQ(rows[1].group_id, a.split_id);
+}
+
+// Two panes of a split of four close, later the other two: the last close is what comes back first, alone.
+TEST_F(CluStoreTest, PanesOfOneSplitClosedAtTwoTimesAreTwoStepsBack) {
+  CluStore store(path_);
+  store.Load(kNow);
+  const std::string split = Id();
+  auto close = [&](const std::string& first, const std::string& second,
+                   int64_t at) {
+    ArchiveSnapshot a = Snapshot(first);
+    ArchiveSnapshot b = Snapshot(second);
+    a.split_id = b.split_id = split;
+    return store.AddArchive({a, b}, ArchiveReason::kClose, at);
+  };
+  const std::vector<std::string> older =
+      close("https://a.test/1", "https://a.test/2", kNow);
+  const std::vector<std::string> newer =
+      close("https://a.test/3", "https://a.test/4", kNow + 5);
+  std::vector<ArchiveRow> rows = store.NewestReopenable();
+  ASSERT_EQ(rows.size(), 2u);
+  EXPECT_EQ(rows[0].id, newer[0]);
+  EXPECT_EQ(rows[1].id, newer[1]);
+  rows = store.NewestReopenable({newer[0], newer[1]});
+  ASSERT_EQ(rows.size(), 2u);
+  EXPECT_EQ(rows[0].id, older[0]);
 }
 
 // Two Today tabs of the first space that carry `split_id`; returns their ids in
@@ -528,7 +627,7 @@ TEST_F(CluStoreTest, AnUnopenableFileKeepsRowsInMemory) {
 namespace clu {
 namespace {
 
-// M8: Clear browsing data's "Archived tabs" box clears by range; the import map survives a reopen.
+// Clear browsing data's "Archived tabs" box clears by range; the import map survives a reopen.
 TEST_F(CluStoreTest, ArchiveClearsOnlyRowsInsideTheRange) {
   CluStore store(path_);
   store.Load(kNow);
@@ -576,8 +675,8 @@ TEST_F(CluStoreTest, TheImportMapSurvivesAReopen) {
 namespace clu {
 namespace {
 
-// M8 (the first box of docs/PLAN.md 12.13): a damaged clu.db moves aside and the backup comes back, or
-// Clu starts fresh; a good file is backed up at most once a day.
+// A damaged clu.db moves aside and the backup comes back, or Clu starts fresh; a good file is backed up at most once
+// a day.
 TEST_F(CluStoreTest, ADamagedFileMovesAsideAndStartsFresh) {
   ASSERT_TRUE(base::CreateDirectory(path_.DirName()));
   ASSERT_TRUE(base::WriteFile(path_, "these bytes are not a database at all"));
@@ -588,8 +687,9 @@ TEST_F(CluStoreTest, ADamagedFileMovesAsideAndStartsFresh) {
   ASSERT_EQ(load.spaces.size(), 1u);
   EXPECT_TRUE(base::PathExists(base::FilePath(
       path_.value() + ".corrupt-" + base::NumberToString(kNow))));
-  // The fresh file is the one now in place, and it was backed up.
-  EXPECT_TRUE(base::PathExists(base::FilePath(path_.value() + ".bak")));
+  // The fresh file is the one now in place. It is no backup of anything yet.
+  EXPECT_TRUE(base::PathExists(path_));
+  EXPECT_FALSE(base::PathExists(base::FilePath(path_.value() + ".bak")));
 }
 
 TEST_F(CluStoreTest, ADamagedFileComesBackFromTheBackup) {
@@ -648,6 +748,630 @@ TEST_F(CluStoreTest, AGoodFileIsBackedUpAtMostOnceADay) {
   }
   ASSERT_TRUE(base::GetFileInfo(backup, &after));
   EXPECT_GT(after.last_modified, old + base::Days(1));
+}
+
+// A clu.db written before tab groups and containers (the version 1 tables as they shipped) keeps its rows, gets the new
+// columns, and holds a group, a container and an archived container tab from then on.
+TEST_F(CluStoreTest, AnOlderFileGetsTheGroupAndContainerColumnsAndKeepsItsRows) {
+  const std::string space_id = Id();
+  const std::string tab_id = Id();
+  const std::string archived_id = Id();
+  ASSERT_TRUE(base::CreateDirectory(path_.DirName()));
+  {
+    sql::Database db(sql::test::kTestTag);
+    ASSERT_TRUE(db.Open(path_));
+    sql::MetaTable meta;
+    ASSERT_TRUE(meta.Init(&db, 1, 1));
+    ASSERT_TRUE(db.Execute(
+        "CREATE TABLE spaces (id TEXT PRIMARY KEY, name TEXT, icon_kind TEXT, "
+        "icon_value TEXT, color TEXT, position INTEGER, created_at INTEGER, "
+        "updated_at INTEGER)"));
+    ASSERT_TRUE(db.Execute(
+        "CREATE TABLE tab_nodes (id TEXT PRIMARY KEY, space_id TEXT, section "
+        "TEXT, kind TEXT, parent_id TEXT, position INTEGER, url TEXT, "
+        "pinned_url TEXT, title TEXT, title_override TEXT, muted INTEGER, "
+        "collapsed INTEGER, split_id TEXT, nav_state TEXT, last_active_at "
+        "INTEGER, created_at INTEGER, custom_icon TEXT)"));
+    ASSERT_TRUE(db.Execute(
+        "CREATE TABLE archived_tabs (id TEXT PRIMARY KEY, space_id TEXT, title "
+        "TEXT, url TEXT, nav_state TEXT, reason TEXT, group_id TEXT, "
+        "archived_at INTEGER)"));
+    sql::Statement space(db.GetUniqueStatement(
+        "INSERT INTO spaces VALUES (?, 'Home', 'letter', NULL, 'blue', 0, 1, "
+        "1)"));
+    space.BindString(0, space_id);
+    ASSERT_TRUE(space.Run());
+    sql::Statement tab(db.GetUniqueStatement(
+        "INSERT INTO tab_nodes VALUES (?, ?, 'today', 'tab', NULL, 0, "
+        "'https://a.test/', NULL, 'A', NULL, 0, 0, NULL, NULL, 1, 1, NULL)"));
+    tab.BindString(0, tab_id);
+    tab.BindString(1, space_id);
+    ASSERT_TRUE(tab.Run());
+    sql::Statement archived(db.GetUniqueStatement(
+        "INSERT INTO archived_tabs VALUES (?, ?, 'B', 'https://b.test/', NULL, "
+        "'close', NULL, 1)"));
+    archived.BindString(0, archived_id);
+    archived.BindString(1, space_id);
+    ASSERT_TRUE(archived.Run());
+  }
+  const std::string container = Id();
+  TabGroup group;
+  group.id = Id();
+  group.space_id = space_id;
+  group.name = "Trip";
+  group.color = "purple";
+  group.collapsed = true;
+  {
+    CluStore store(path_);
+    const StoreLoad load = store.Load(kNow);
+    EXPECT_EQ(load.recovered, std::nullopt);
+    ASSERT_EQ(load.tree.nodes.size(), 1u);
+    EXPECT_EQ(load.tree.nodes[0].id, tab_id);
+    EXPECT_EQ(load.tree.nodes[0].group_id, "");
+    EXPECT_EQ(load.tree.nodes[0].container_id, "");
+    const std::vector<ArchiveRow> old = store.GetArchive({archived_id});
+    ASSERT_EQ(old.size(), 1u);
+    EXPECT_EQ(old[0].container_id, "");
+
+    StoreWrite write;
+    TabNode node = load.tree.nodes[0];
+    node.group_id = group.id;
+    node.container_id = container;
+    write.upserts.push_back(node);
+    write.group_upserts.push_back(group);
+    ASSERT_TRUE(store.Write(std::move(write)));
+    ArchiveSnapshot snap = Snapshot("https://c.test/", "C");
+    snap.container_id = container;
+    ASSERT_EQ(store.AddArchive({snap}, ArchiveReason::kClose, kNow).size(), 1u);
+    EXPECT_EQ(store.GetArchive({snap.archive_id})[0].container_id, container);
+    ASSERT_TRUE(store.SetSetting(kContainersKey, "{\"list\":[]}", kNow));
+  }
+  CluStore store(path_);
+  const StoreLoad load = store.Load(kNow);
+  ASSERT_EQ(load.tree.nodes.size(), 1u);
+  EXPECT_TRUE(load.tree.kinds.empty());
+  EXPECT_EQ(load.tree.nodes[0].group_id, group.id);
+  EXPECT_EQ(load.tree.nodes[0].container_id, container);
+  ASSERT_EQ(load.groups.size(), 1u);
+  EXPECT_EQ(load.groups[0].name, "Trip");
+  EXPECT_EQ(load.groups[0].color, "purple");
+  EXPECT_TRUE(load.groups[0].collapsed);
+  EXPECT_EQ(load.containers_json, "{\"list\":[]}");
+}
+
+// A file that came back empty while Rio ran gets every row again, its groups included, and none it no longer has.
+TEST_F(CluStoreTest, AWriteOfEverythingReplacesTheGroupsToo) {
+  CluStore store(path_);
+  // The browser stores the spaces; a load alone does not.
+  const std::vector<SpaceRow> spaces = store.Load(kNow).spaces;
+  ASSERT_TRUE(store.ReplaceSpaces(spaces, kNow));
+  const std::string space_id = spaces[0].id;
+  TabGroup old_group;
+  old_group.id = Id();
+  old_group.space_id = space_id;
+  old_group.name = "Old";
+  old_group.color = "red";
+  TabGroup group = old_group;
+  group.id = Id();
+  group.name = "New";
+  StoreWrite first;
+  first.group_upserts.push_back(old_group);
+  EXPECT_FALSE(first.empty());
+  ASSERT_TRUE(store.Write(std::move(first)));
+  StoreWrite all;
+  all.replace_tabs = true;
+  all.group_upserts.push_back(group);
+  ASSERT_TRUE(store.Write(std::move(all)));
+  const StoreLoad load = store.Load(kNow);
+  ASSERT_EQ(load.groups.size(), 1u);
+  EXPECT_EQ(load.groups[0].name, "New");
+}
+
+TEST_F(CluStoreTest, JunkGroupRowsAreMendedOrSkipped) {
+  CluStore store(path_);
+  // The browser stores the spaces; a load alone does not.
+  const std::vector<SpaceRow> spaces = store.Load(kNow).spaces;
+  ASSERT_TRUE(store.ReplaceSpaces(spaces, kNow));
+  const std::string space_id = spaces[0].id;
+  sql::Statement junk(store.database_for_testing().GetUniqueStatement(
+      "INSERT INTO tab_groups VALUES (?, ?, NULL, 'chartreuse', 'x'), ('junk', "
+      "?, 'A', 'red', 0), (?, 'nowhere', 'B', 'red', 0)"));
+  junk.BindString(0, Id());
+  junk.BindString(1, space_id);
+  junk.BindString(2, space_id);
+  junk.BindString(3, Id());
+  ASSERT_TRUE(junk.Run());
+  const StoreLoad load = store.Load(kNow);
+  ASSERT_EQ(load.groups.size(), 1u);
+  EXPECT_EQ(load.groups[0].name, "Group");
+  EXPECT_EQ(load.groups[0].color, "grey");
+  EXPECT_FALSE(load.groups[0].collapsed);
+}
+
+}  // namespace
+}  // namespace clu
+
+namespace clu {
+namespace {
+
+// Versions, migrations and backups: a file is never erased for its version, a migration is copied first and rolls back
+// whole, a newer Rio's file is left byte for byte, and an empty file never replaces a backup with rows.
+class CluStoreVersionTest : public CluStoreTest {
+ protected:
+  // A file as version 1 Rio left it: its schema, one space with a pinned folder and a tab in it, an archived tab.
+  void WriteVersionOne() {
+    ASSERT_TRUE(base::CreateDirectory(path_.DirName()));
+    sql::Database db(sql::test::kTestTag);
+    ASSERT_TRUE(db.Open(path_));
+    sql::MetaTable meta;
+    ASSERT_TRUE(meta.Init(&db, 1, 1));
+    for (base::cstring_view sql : {
+             base::cstring_view(
+                 "CREATE TABLE spaces (id TEXT PRIMARY KEY, name TEXT, "
+                 "icon_kind TEXT, icon_value TEXT, color TEXT, position "
+                 "INTEGER, created_at INTEGER, updated_at INTEGER)"),
+             base::cstring_view(
+                 "CREATE TABLE tab_nodes (id TEXT PRIMARY KEY, space_id TEXT, "
+                 "section TEXT, kind TEXT, parent_id TEXT, position INTEGER, "
+                 "url TEXT, pinned_url TEXT, title TEXT, title_override TEXT, "
+                 "muted INTEGER, collapsed INTEGER, split_id TEXT, nav_state "
+                 "TEXT, last_active_at INTEGER, created_at INTEGER, "
+                 "custom_icon TEXT)"),
+             base::cstring_view(
+                 "CREATE TABLE space_tab_state (space_id TEXT PRIMARY KEY, "
+                 "active_tab_id TEXT, pinned_collapsed INTEGER)"),
+             base::cstring_view(
+                 "CREATE TABLE tab_splits (id TEXT PRIMARY KEY, space_id "
+                 "TEXT, layout TEXT, focused_tab_id TEXT, created_at INTEGER, "
+                 "updated_at INTEGER)"),
+             base::cstring_view(
+                 "CREATE TABLE archived_tabs (id TEXT PRIMARY KEY, space_id "
+                 "TEXT, title TEXT, url TEXT, nav_state TEXT, reason TEXT, "
+                 "group_id TEXT, archived_at INTEGER)"),
+             base::cstring_view(
+                 "CREATE TABLE settings (key TEXT PRIMARY KEY, value_json "
+                 "TEXT, updated_at INTEGER)"),
+             base::cstring_view(
+                 "INSERT INTO spaces VALUES ("
+                 "'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1', 'Work', 'letter', "
+                 "NULL, 'teal', 0, 5, 5)"),
+             base::cstring_view(
+                 "INSERT INTO tab_nodes (id, space_id, section, kind, "
+                 "position, title_override) VALUES ("
+                 "'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2', "
+                 "'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1', 'pinned', 'folder', "
+                 "0, 'Plans')"),
+             base::cstring_view(
+                 "INSERT INTO tab_nodes (id, space_id, section, kind, "
+                 "parent_id, position, url, pinned_url, title) VALUES ("
+                 "'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa3', "
+                 "'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1', 'pinned', 'tab', "
+                 "'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2', 0, "
+                 "'https://kept.test/', 'https://kept.test/', 'Kept')"),
+             base::cstring_view(
+                 "INSERT INTO archived_tabs (id, url, reason, archived_at) "
+                 "VALUES ('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa4', "
+                 "'https://old.test/', 'close', 7)"),
+         }) {
+      ASSERT_TRUE(db.Execute(sql));
+    }
+  }
+
+  // The file says a newer Rio made it, one whose rows Rio `compatible` can still read.
+  void MakeNewer(int compatible) {
+    sql::Database db(sql::test::kTestTag);
+    ASSERT_TRUE(db.Open(path_));
+    sql::MetaTable meta;
+    ASSERT_TRUE(meta.Init(&db, 1, 1));
+    ASSERT_TRUE(meta.SetVersionNumber(kCluStoreVersion + 1));
+    ASSERT_TRUE(meta.SetCompatibleVersionNumber(compatible));
+  }
+
+  static void ExpectVersionOneRows(const StoreLoad& load) {
+    ASSERT_EQ(load.spaces.size(), 1u);
+    EXPECT_EQ(load.spaces[0].name, "Work");
+    ASSERT_EQ(load.tree.nodes.size(), 2u);
+    int in_folder = 0;
+    for (const TabNode& node : load.tree.nodes) {
+      EXPECT_EQ(node.section, Section::kPinned);
+      in_folder += node.parent_id.empty() ? 0 : 1;
+    }
+    EXPECT_EQ(in_folder, 1);
+  }
+
+  std::string Bytes(const base::FilePath& file) {
+    std::string bytes;
+    EXPECT_TRUE(base::ReadFileToString(file, &bytes));
+    return bytes;
+  }
+
+  base::FilePath Beside(const std::string& ext) {
+    return base::FilePath(path_.value() + ext);
+  }
+
+  // One Today row in the store, so its file has something to lose.
+  void AddRow(CluStore& store, const std::string& space_id) {
+    TabNode node;
+    node.id = Id();
+    node.space_id = space_id;
+    node.url = "https://row.test/";
+    node.title = "Row";
+    StoreWrite write;
+    write.upserts.push_back(node);
+    ASSERT_TRUE(store.Write(std::move(write)));
+  }
+};
+
+TEST_F(CluStoreVersionTest, AVersionOneFileMigratesWithEveryRowAndACopyFirst) {
+  WriteVersionOne();
+  const std::string before = Bytes(path_);
+  {
+    CluStore store(path_);
+    const StoreLoad load = store.Load(kNow);
+    EXPECT_TRUE(load.persistent);
+    EXPECT_EQ(load.recovered, std::nullopt);
+    ExpectVersionOneRows(load);
+    EXPECT_EQ(store.ListArchive("", "", 10).rows.size(), 1u);
+    EXPECT_TRUE(store.database_for_testing().DoesColumnExist("archived_tabs",
+                                                             "parent_id"));
+  }
+  EXPECT_EQ(Bytes(Beside(".v1")), before);
+  // The next launch has nothing to migrate, and a version 1 Rio may still use the file.
+  CluStore store(path_);
+  ExpectVersionOneRows(store.Load(kNow + 1));
+  EXPECT_FALSE(base::PathExists(
+      Beside(".v1-" + base::NumberToString(kNow + 1))));
+  sql::Statement s(store.database_for_testing().GetUniqueStatement(
+      "SELECT value FROM meta WHERE key = 'last_compatible_version'"));
+  ASSERT_TRUE(s.Step());
+  EXPECT_EQ(s.ColumnInt(0), 1);
+}
+
+TEST_F(CluStoreVersionTest, AMigrationThatFailsLeavesTheFileAndSavesNothing) {
+  WriteVersionOne();
+  {
+    CluStore store(path_);
+    store.SetFailMigrationForTesting(true);
+    const StoreLoad load = store.Load(kNow);
+    EXPECT_FALSE(load.persistent);
+    EXPECT_EQ(load.recovered, "unsaved");
+    ExpectVersionOneRows(load);
+    AddRow(store, load.spaces[0].id);
+    EXPECT_FALSE(store.ReplaceSpaces({}, kNow));
+    EXPECT_FALSE(store.database_for_testing().DoesColumnExist("archived_tabs",
+                                                              "parent_id"));
+  }
+  // The next launch migrates what was left, without the row of the session that saved nothing.
+  CluStore store(path_);
+  const StoreLoad load = store.Load(kNow + 1);
+  EXPECT_TRUE(load.persistent);
+  ExpectVersionOneRows(load);
+}
+
+TEST_F(CluStoreVersionTest, WithoutACopyThereIsNoMigration) {
+  WriteVersionOne();
+  // Something in the way of the copy, as a full disk would be.
+  ASSERT_TRUE(base::CreateDirectory(Beside(".v1.tmp")));
+  const std::string before = Bytes(path_);
+  {
+    CluStore store(path_);
+    const StoreLoad load = store.Load(kNow);
+    EXPECT_FALSE(load.persistent);
+    EXPECT_EQ(load.recovered, "unsaved");
+    ExpectVersionOneRows(load);
+  }
+  EXPECT_EQ(Bytes(path_), before);
+}
+
+TEST_F(CluStoreVersionTest, ANewerRiosFileShowsItsRowsAndIsNeverWritten) {
+  WriteVersionOne();
+  {
+    // A newer Rio took the steps this one knows, too: the columns are there.
+    CluStore store(path_);
+    ASSERT_TRUE(store.Load(kNow).persistent);
+  }
+  ASSERT_TRUE(base::DeleteFile(Beside(".bak")));
+  MakeNewer(/*compatible=*/1);
+  const std::string before = Bytes(path_);
+  {
+    CluStore store(path_);
+    const StoreLoad load = store.Load(kNow);
+    EXPECT_FALSE(load.persistent);
+    EXPECT_EQ(load.recovered, "newer");
+    ExpectVersionOneRows(load);
+    AddRow(store, load.spaces[0].id);
+    EXPECT_FALSE(store.ReplaceSpaces({load.spaces[0]}, kNow));
+    EXPECT_FALSE(store.SetSetting("a", "1", kNow));
+    EXPECT_FALSE(store.PutImportMap("chrome", {{"a", "b"}}));
+    EXPECT_EQ(store.Prune(kNow), 0);
+    EXPECT_FALSE(store.BackUpIfDue(kNow));
+    // SQLite refuses too.
+    EXPECT_FALSE(
+        store.database_for_testing().Execute("DELETE FROM tab_nodes"));
+  }
+  EXPECT_EQ(Bytes(path_), before);
+  EXPECT_FALSE(base::PathExists(Beside(".bak")));
+}
+
+TEST_F(CluStoreVersionTest, ANewerRiosFileThisOneCannotReadStaysWhereItIs) {
+  WriteVersionOne();
+  MakeNewer(/*compatible=*/kCluStoreVersion + 1);
+  const std::string before = Bytes(path_);
+  {
+    CluStore store(path_);
+    const StoreLoad load = store.Load(kNow);
+    EXPECT_FALSE(load.persistent);
+    EXPECT_EQ(load.recovered, "newer");
+    ASSERT_EQ(load.spaces.size(), 1u);
+    EXPECT_EQ(load.spaces[0].name, kDefaultSpaceName);
+    EXPECT_TRUE(load.tree.nodes.empty());
+    AddRow(store, load.spaces[0].id);
+  }
+  EXPECT_EQ(Bytes(path_), before);
+}
+
+TEST_F(CluStoreVersionTest, AnEmptyFileNeverTakesTheBackupsPlace) {
+  {
+    CluStore store(path_);
+    const StoreLoad load = store.Load(kNow);
+    AddRow(store, load.spaces[0].id);
+  }
+  ASSERT_TRUE(base::CopyFile(path_, Beside(".bak")));
+  const std::string good = Bytes(Beside(".bak"));
+  const base::Time old = base::Time::Now() - base::Days(3);
+  ASSERT_TRUE(base::TouchFile(Beside(".bak"), old, old));
+  const int64_t now = base::Time::Now().InMillisecondsSinceUnixEpoch();
+  CluStore store(path_);
+  const StoreLoad load = store.Load(kNow);
+  // Load() backed the file up, rows and all; now it is emptied and the backup is old again.
+  ASSERT_TRUE(base::TouchFile(Beside(".bak"), old, old));
+  ASSERT_TRUE(
+      store.database_for_testing().Execute("DELETE FROM tab_nodes"));
+  EXPECT_FALSE(store.BackUpIfDue(now));
+  EXPECT_EQ(Bytes(Beside(".bak.2")), good);
+  // With a row in it, it is worth a backup again.
+  AddRow(store, load.spaces[0].id);
+  EXPECT_TRUE(store.BackUpIfDue(now));
+  EXPECT_FALSE(store.BackUpIfDue(now));
+}
+
+TEST_F(CluStoreVersionTest, TheLastThreeBackupsAreKept) {
+  CluStore store(path_);
+  const StoreLoad load = store.Load(kNow);
+  const base::Time old = base::Time::Now() - base::Days(2);
+  const int64_t now = base::Time::Now().InMillisecondsSinceUnixEpoch();
+  for (int i = 0; i < 4; ++i) {
+    AddRow(store, load.spaces[0].id);
+    ASSERT_TRUE(base::TouchFile(Beside(".bak"), old, old));
+    ASSERT_TRUE(store.BackUpIfDue(now));
+  }
+  // Each has one row fewer than the one after it.
+  int64_t rows = 4;
+  for (const char* ext : {".bak", ".bak.2", ".bak.3"}) {
+    sql::Database db(sql::test::kTestTag);
+    ASSERT_TRUE(db.Open(Beside(ext)));
+    sql::Statement s(db.GetUniqueStatement("SELECT COUNT(*) FROM tab_nodes"));
+    ASSERT_TRUE(s.Step());
+    EXPECT_EQ(s.ColumnInt64(0), rows--);
+  }
+}
+
+// The copy a quit leaves is newer than the daily one, so a file damaged before the next launch comes back whole.
+TEST_F(CluStoreVersionTest, TheCopyFromTheLastQuitComesBackFirst) {
+  {
+    CluStore store(path_);
+    const StoreLoad load = store.Load(kNow);
+    // The launch's daily copy has no row yet.
+    AddRow(store, load.spaces[0].id);
+    EXPECT_FALSE(base::PathExists(Beside(".bak.quit")));
+    EXPECT_TRUE(store.BackUpAtQuit());
+    // Nothing changed since.
+    EXPECT_FALSE(store.BackUpAtQuit());
+  }
+  const base::Time old = base::Time::Now() - base::Hours(3);
+  if (base::PathExists(Beside(".bak"))) {
+    ASSERT_TRUE(base::TouchFile(Beside(".bak"), old, old));
+  }
+  ASSERT_TRUE(base::WriteFile(path_, std::string(4096, '\x7f')));
+  CluStore store(path_);
+  const StoreLoad load = store.Load(kNow);
+  EXPECT_EQ(load.recovered, "backup");
+  EXPECT_EQ(load.tree.nodes.size(), 1u);
+}
+
+// The newest backup is damaged too: the one before it comes back.
+TEST_F(CluStoreVersionTest, ADamagedBackupFallsBackToTheOneBeforeIt) {
+  {
+    CluStore store(path_);
+    const StoreLoad load = store.Load(kNow);
+    AddRow(store, load.spaces[0].id);
+  }
+  ASSERT_TRUE(base::CopyFile(path_, Beside(".bak.2")));
+  ASSERT_TRUE(base::WriteFile(Beside(".bak"), std::string(4096, '\x7f')));
+  ASSERT_TRUE(base::WriteFile(path_, std::string(4096, '\x7f')));
+  CluStore store(path_);
+  const StoreLoad load = store.Load(kNow);
+  EXPECT_EQ(load.recovered, "backup");
+  EXPECT_EQ(load.tree.nodes.size(), 1u);
+}
+
+// SQLite finds the file damaged while Rio runs: the next write opens it again as a launch would, and says that nothing
+// of it is there, so the model writes everything it has.
+TEST_F(CluStoreVersionTest, AFileThatGoesBadIsOpenedAgainAtTheNextWrite) {
+  CluStore store(path_);
+  const StoreLoad load = store.Load(kNow);
+  AddRow(store, load.spaces[0].id);
+  ASSERT_TRUE(base::CopyFile(path_, Beside(".bak")));
+  store.PoisonForTesting();
+  ASSERT_TRUE(base::WriteFile(path_, std::string(4096, '\x7f')));
+
+  TabNode node;
+  node.id = Id();
+  node.space_id = load.spaces[0].id;
+  node.url = "https://now.test/";
+  StoreWrite change;
+  change.upserts.push_back(node);
+  EXPECT_EQ(store.WriteOrReopen(std::move(change), kNow),
+            StoreWriteResult::kReopened);
+  EXPECT_TRUE(base::PathExists(
+      Beside(".corrupt-" + base::NumberToString(kNow))));
+  StoreWrite all;
+  all.replace_tabs = true;
+  all.upserts.push_back(node);
+  EXPECT_EQ(store.WriteOrReopen(std::move(all), kNow),
+            StoreWriteResult::kWritten);
+  // Only what is open now, not the backup's row as well.
+  sql::Statement s(store.database_for_testing().GetUniqueStatement(
+      "SELECT url FROM tab_nodes"));
+  ASSERT_TRUE(s.Step());
+  EXPECT_EQ(s.ColumnString(0), "https://now.test/");
+  EXPECT_FALSE(s.Step());
+}
+
+// A statement this file cannot run is not a damaged file: the next write lands in the same file.
+TEST_F(CluStoreVersionTest, AStatementThatFailsCostsNoOtherWrite) {
+  CluStore store(path_);
+  const StoreLoad load = store.Load(kNow);
+  EXPECT_FALSE(
+      store.database_for_testing().Execute("DELETE FROM no_such_table"));
+  TabNode node;
+  node.id = Id();
+  node.space_id = load.spaces[0].id;
+  node.url = "https://now.test/";
+  StoreWrite change;
+  change.upserts.push_back(node);
+  EXPECT_EQ(store.WriteOrReopen(std::move(change), kNow),
+            StoreWriteResult::kWritten);
+  EXPECT_FALSE(base::PathExists(
+      Beside(".corrupt-" + base::NumberToString(kNow))));
+}
+
+// The same error from a file that is damaged: the quick check finds it, and the file is opened again.
+TEST_F(CluStoreVersionTest, AStatementThatFailsInADamagedFileOpensItAgain) {
+  CluStore store(path_);
+  const StoreLoad load = store.Load(kNow);
+  sql::Database& db = store.database_for_testing();
+  ASSERT_TRUE(db.Execute("CREATE TABLE odd (x INTEGER CHECK (x > 0))"));
+  ASSERT_TRUE(db.Execute("PRAGMA ignore_check_constraints = 1"));
+  ASSERT_TRUE(db.Execute("INSERT INTO odd VALUES (-1)"));
+  ASSERT_TRUE(db.Execute("PRAGMA ignore_check_constraints = 0"));
+  EXPECT_FALSE(db.Execute("DELETE FROM no_such_table"));
+  TabNode node;
+  node.id = Id();
+  node.space_id = load.spaces[0].id;
+  node.url = "https://now.test/";
+  StoreWrite change;
+  change.upserts.push_back(node);
+  EXPECT_EQ(store.WriteOrReopen(std::move(change), kNow),
+            StoreWriteResult::kReopened);
+  EXPECT_TRUE(base::PathExists(
+      Beside(".corrupt-" + base::NumberToString(kNow))));
+}
+
+// No backup could be read: each keeps its bytes under another name, so the fresh file's backups never replace one.
+TEST_F(CluStoreVersionTest, AFreshStartKeepsTheBackupsItCouldNotRead) {
+  ASSERT_TRUE(base::CreateDirectory(path_.DirName()));
+  ASSERT_TRUE(base::WriteFile(path_, std::string(4096, '\x7f')));
+  ASSERT_TRUE(base::WriteFile(Beside(".bak"), std::string(4096, '\x7e')));
+  CluStore store(path_);
+  EXPECT_EQ(store.Load(kNow).recovered, "fresh");
+  EXPECT_FALSE(base::PathExists(Beside(".bak")));
+  EXPECT_EQ(Bytes(Beside(".bak-" + base::NumberToString(kNow))),
+            std::string(4096, '\x7e'));
+}
+
+// A crash between moving the damaged file aside and copying the backup back leaves no file at all.
+TEST_F(CluStoreVersionTest, AMissingFileComesBackFromTheBackup) {
+  {
+    CluStore store(path_);
+    const StoreLoad load = store.Load(kNow);
+    AddRow(store, load.spaces[0].id);
+  }
+  ASSERT_TRUE(base::Move(path_, Beside(".bak")));
+  CluStore store(path_);
+  const StoreLoad load = store.Load(kNow);
+  EXPECT_EQ(load.recovered, "backup");
+  EXPECT_EQ(load.tree.nodes.size(), 1u);
+}
+
+// The spaces table cannot be read, or lost a space: its rows stay in their folder in their space, on disk too.
+TEST_F(CluStoreVersionTest, RowsOfASpaceTheTableLacksKeepTheirSpace) {
+  WriteVersionOne();
+  const std::string work = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1";
+  const std::string other = Id();
+  {
+    CluStore store(path_);
+    store.Load(kNow);
+    // The mirror names another space only, as after a write of it that failed.
+    ASSERT_TRUE(store.database_for_testing().Execute("DELETE FROM spaces"));
+    SpaceRow row;
+    row.id = other;
+    row.name = "Home";
+    ASSERT_TRUE(store.ReplaceSpaces({row}, kNow));
+  }
+  {
+    CluStore store(path_);
+    const StoreLoad load = store.Load(kNow);
+    ASSERT_EQ(load.spaces.size(), 2u);
+    EXPECT_EQ(load.spaces[0].id, other);
+    EXPECT_EQ(load.spaces[1].id, work);
+    EXPECT_FALSE(load.tree.kinds.contains("unknown-space"));
+    for (const TabNode& node : load.tree.nodes) {
+      EXPECT_EQ(node.space_id, work);
+    }
+    // A spaces table with no `position` fails to prepare: a read that failed.
+    ASSERT_TRUE(store.database_for_testing().Execute("DROP TABLE spaces"));
+    ASSERT_TRUE(store.database_for_testing().Execute(
+        "CREATE TABLE spaces (id TEXT PRIMARY KEY)"));
+  }
+  CluStore store(path_);
+  const StoreLoad load = store.Load(kNow);
+  ASSERT_EQ(load.spaces.size(), 1u);
+  EXPECT_EQ(load.spaces[0].id, work);
+  ASSERT_EQ(load.tree.nodes.size(), 2u);
+  // The read that failed costs only itself: the store goes on with the file.
+  sql::Statement s(store.database_for_testing().GetUniqueStatement(
+      "SELECT COUNT(*) FROM tab_nodes WHERE parent_id IS NOT NULL"));
+  ASSERT_TRUE(s.Step());
+  EXPECT_EQ(s.ColumnInt(0), 1);
+}
+
+// A new profile's "Home" is not in the file until Clu makes it a space, so nothing adopts it by mistake.
+TEST_F(CluStoreVersionTest, TheDefaultSpaceIsNotStoredByTheLoad) {
+  CluStore store(path_);
+  ASSERT_EQ(store.Load(kNow).spaces.size(), 1u);
+  sql::Statement s(store.database_for_testing().GetUniqueStatement(
+      "SELECT COUNT(*) FROM spaces"));
+  ASSERT_TRUE(s.Step());
+  EXPECT_EQ(s.ColumnInt(0), 0);
+}
+
+TEST_F(CluStoreVersionTest, AMirrorWriteKeepsWhenASpaceWasMadeAndWhatStillHasRows) {
+  WriteVersionOne();
+  CluStore store(path_);
+  const StoreLoad load = store.Load(kNow);
+  SpaceRow work = load.spaces[0];
+  work.name = "Renamed";
+  SpaceRow second;
+  second.id = Id();
+  second.name = "Second";
+  ASSERT_TRUE(store.ReplaceSpaces({second, work}, kNow));
+  auto stored = [&](const std::string& id) -> std::pair<std::string, int64_t> {
+    sql::Statement s(store.database_for_testing().GetUniqueStatement(
+        "SELECT name, created_at FROM spaces WHERE id = ?"));
+    s.BindString(0, id);
+    return s.Step() ? std::make_pair(s.ColumnString(0), s.ColumnInt64(1))
+                    : std::make_pair(std::string(), int64_t{-1});
+  };
+  EXPECT_EQ(stored(work.id), std::make_pair(std::string("Renamed"), int64_t{5}));
+  // Work leaves with its rows still here, the second one with none.
+  SpaceRow third;
+  third.id = Id();
+  third.name = "Third";
+  ASSERT_TRUE(store.ReplaceSpaces({third}, kNow));
+  EXPECT_EQ(stored(work.id).first, "Renamed");
+  EXPECT_EQ(stored(second.id).first, "");
+  EXPECT_EQ(stored(third.id).first, "Third");
 }
 
 }  // namespace

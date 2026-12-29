@@ -42,6 +42,25 @@ describe('TabRow press', () => {
     expect(activations().map((c) => c.payload)).toEqual([{ tabId: TAB }])
   })
 
+  // The split must stay on screen while a drag from the row aims at a place in it.
+  it('waits for the click when a split is on screen and the row is not one of its panes', () => {
+    const { stub, row, activations } = mount('today', false)
+    const w = defaultWindowState({ id: WIN, kind: 'main', private: false, activeSpaceId: WIN })
+    const rect = { x: 0, y: 0, width: 10, height: 10 }
+    const pane = (tabId: string) => ({ tabId, rect, bar: rect })
+    const other = crypto.randomUUID()
+    const show = (rev: number, panes: string[]) =>
+      act(() => stub.push({ kind: 'snapshot', rev, state: { ...defaultState(), rev, windows: { [WIN]: { ...w, splitView: { splitId: WIN, panes: panes.map(pane), dividers: [] } } } } }))
+    show(2, [other, crypto.randomUUID()])
+    fireEvent.pointerDown(row, { button: 0 })
+    expect(activations()).toEqual([])
+    fireEvent.click(row, { detail: 1 })
+    expect(activations()).toHaveLength(1)
+    show(3, [other, TAB])
+    fireEvent.pointerDown(row, { button: 0 })
+    expect(activations()).toHaveLength(2)
+  })
+
   it('does not activate on a right press or a modified press', () => {
     const { row, activations } = mount('today', false)
     fireEvent.pointerDown(row, { button: 2 })
@@ -101,16 +120,15 @@ describe('TabRow live preview', () => {
       vi.advanceTimersByTime(229)
       expect(hovers()).toEqual([])
       vi.advanceTimersByTime(1)
-      expect(hovers()).toEqual([{ tabId: TAB, anchor: { x: Math.round(248 + 12.5 - 11), y: Math.round(318 - 128 - 12), width: 0, height: 0 } }])
+      expect(hovers()).toEqual([{ tabId: TAB, anchor: { x: Math.round(248 + 12.5 - 11), y: Math.round(318 - 128.5 - 12), width: 0, height: 0 } }])
     } finally {
       vi.useRealTimers()
     }
   })
-  // An asleep row gets the same 256 tall live card as a loaded one (BuildHoverCard), so the anchor centers
+  // An asleep row gets the same 257 tall live card as a loaded one (BuildHoverCard), so the anchor centers
   // that card on the row whether the row is loaded or asleep.
   it.each([
-    'https://calendar.google.com/calendar/u/0/r/day',
-    'https://meet.google.com/'
+    'https://calendar.google.com/calendar/u/0/r/day'
   ])('gives an asleep %s row the anchor the same row gets loaded', (url) => {
     vi.useFakeTimers()
     try {
@@ -124,7 +142,7 @@ describe('TabRow live preview', () => {
         return hover?.anchor
       }
       const asleep = anchorFor('unloaded')
-      expect(asleep).toMatchObject({ x: Math.round(248 + 12.5 - 11), y: Math.round(318 - 128 - 12) })
+      expect(asleep).toMatchObject({ x: Math.round(248 + 12.5 - 11), y: Math.round(318 - 128.5 - 12) })
       expect(anchorFor('live')).toEqual(asleep)
     } finally {
       vi.useRealTimers()
@@ -165,6 +183,26 @@ describe('TabRow live preview', () => {
         expect(hovers(), title).toEqual([TAB, null])
         view.unmount()
       }
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+  // A Calendar or Meet row whose account cannot be read gets the title pill from the browser (BuildHoverCard), so the
+  // frame hangs it from the pointer, as any other row's, never centered as a 257 tall card.
+  it.each([
+    'https://calendar.google.com/calendar/u/1/r?authuser=2',
+    'https://calendar.google.com/calendar/u/abc/r',
+    'https://calendar.google.com/a/company.com/',
+    'https://meet.google.com/?authuser=abc'
+  ])('keeps the pointer pill on a pinned %s row', (url) => {
+    vi.useFakeTimers()
+    try {
+      const { stub, row } = mount('pinned', false, url)
+      row.getBoundingClientRect = () => rect
+      fireEvent.pointerEnter(row, { clientX: 40, clientY: 310 })
+      vi.advanceTimersByTime(2000)
+      const hover = stub.calls.find((c) => c.name === 'tabs.hover')?.payload as { anchor: { x: number; y: number } } | undefined
+      expect(hover?.anchor).toMatchObject({ x: 40, y: 310 })
     } finally {
       vi.useRealTimers()
     }
@@ -215,6 +253,24 @@ describe('TabRow close control', () => {
   })
 })
 
+describe('TabRow in Developer Mode', () => {
+  it.each(['today', 'pinned'] as const)('shows the host and port under a %s row title', (section) => {
+    const { row } = mount(section, false, 'http://localhost:5173/app', { devMode: true })
+    expect(row.querySelector('.clu-row-title')?.textContent).toBe('Example')
+    expect(row.querySelector('.clu-row-subtitle')?.textContent).toBe('localhost:5173')
+  })
+
+  it('shows nothing on a site that is not in Developer Mode', () => {
+    const { row } = mount('today', false, 'http://localhost:5173/app')
+    expect(row.querySelector('.clu-row-subtitle')).toBeNull()
+    expect(row).not.toHaveAttribute('data-dev-mode')
+  })
+
+  it('marks the row, which wears the dashed ring while it is in front', () => {
+    expect(mount('today', true, 'http://localhost:5173/app', { devMode: true }).row).toHaveAttribute('data-dev-mode', 'true')
+  })
+})
+
 // A loaded Google Calendar pinned row shows its next event under the title; nothing without one.
 describe('TabRow Calendar subtitle', () => {
   const calendar = 'https://calendar.google.com/calendar/u/0/r/day'
@@ -233,5 +289,20 @@ describe('TabRow Calendar subtitle', () => {
   it('shows nothing on a Today row even with a subtitle', () => {
     const { row } = mount('today', false, calendar, { subtitle: 'Event at 4:30 PM' })
     expect(row.querySelector('.clu-row-subtitle')).toBeNull()
+  })
+  // The row reads as designed: the page's live title, today's next event, and the live tab's own
+  // dated icon (a data: image the browser sends), shown even while the page is still loading.
+  it("shows the live title, the next event and the tab's own dated icon", () => {
+    const icon = 'data:image/png;base64,iVBORw0KGgo='
+    const { row } = mount('pinned', false, calendar, {
+      title: 'Example.com - Calendar - Thursday',
+      subtitle: 'Event at 4:30 PM',
+      favicon: icon,
+      loading: true
+    })
+    expect(row.querySelector('.clu-row-title')?.textContent).toBe('Example.com - Calendar - Thursday')
+    expect(row.querySelector('.clu-row-subtitle')?.textContent).toBe('Event at 4:30 PM')
+    expect(row.querySelector('[data-loading-icon]')).toBeNull()
+    expect(row.querySelector('img')?.getAttribute('src')).toBe(icon)
   })
 })

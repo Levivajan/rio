@@ -8,8 +8,9 @@
 #include <vector>
 
 #include "base/values.h"
+#include "clu/browser/reading/clu_reading_rules.h"
 
-// The M7 fields of CluState (docs/chromium/m7.md) as plain snapshots and their JSON: a tab's site, blocked count,
+// The site fields of CluState as plain snapshots and their JSON: a tab's site, blocked count,
 // blocking switch, tweak summary and zap mode (src/shared/state/extensions.ts, tweaks.ts), a window's action row
 // and a profile's extension list.
 namespace clu {
@@ -26,6 +27,15 @@ struct TweakSummarySnapshot {
                          const TweakSummarySnapshot&) = default;
 };
 
+// One entry of tabs[id].blockedPopups: a pop-up Chromium's blocker held back, by its id there.
+struct BlockedPopupSnapshot {
+  int id = 0;
+  std::string url;
+
+  friend bool operator==(const BlockedPopupSnapshot&,
+                         const BlockedPopupSnapshot&) = default;
+};
+
 struct SiteTabSnapshot {
   SiteTabSnapshot();
   SiteTabSnapshot(const SiteTabSnapshot&);
@@ -37,9 +47,14 @@ struct SiteTabSnapshot {
   bool blocking_enabled = true;
   // The site is in Developer Mode.
   bool dev_mode = false;
+  // Its reloads skip the cache (Refresh Without Cache).
+  bool ignore_cache = false;
   std::optional<TweakSummarySnapshot> tweak;
   bool zap_active = false;
   std::optional<std::string> zap_last_result;
+  std::vector<BlockedPopupSnapshot> blocked_popups;
+  // Reader and translation (src/shared/state/reading.ts).
+  ReadingSnapshot reading;
 
   // Field by field: a publish skips a tab whose snapshot is unchanged (UpdateCluState).
   friend bool operator==(const SiteTabSnapshot&,
@@ -96,8 +111,13 @@ inline constexpr size_t kMaxActionText = 256;
 inline constexpr size_t kMaxBadgeText = 16;
 inline constexpr size_t kMaxIconDataUrl = 64 * 1024;
 inline constexpr size_t kMaxPermissionLines = 32;
+// A blocked pop-up's URL is the page's text; state keeps this much to show (opening goes by id).
+inline constexpr size_t kMaxPopupUrl = 512;
 
-// The tab fields: site, blockedCount, blockingEnabled, tweak, zapMode.
+// blockedPopups of a tab row and of windows[id].miniPage.
+base::ListValue BlockedPopupsValue(
+    const std::vector<BlockedPopupSnapshot>& popups);
+// The tab fields: site, blockedCount, blockingEnabled, blockedPopups, tweak, zapMode, reader, translation.
 base::DictValue SiteTabValue(const SiteTabSnapshot& site);
 base::Value ActionRowValue(const std::optional<ActionRowSnapshot>& row);
 base::DictValue ExtensionInfoValue(const ExtensionInfoSnapshot& info);

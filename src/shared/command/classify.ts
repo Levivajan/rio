@@ -1,4 +1,4 @@
-// Typed URL vs search (04-command F12). Pure; the overlay runs it per keystroke and main re-runs it on execute.
+// Typed URL vs search. Pure; the overlay runs it per keystroke and main re-runs it on execute.
 import { classifyUrl, isAllowedTabUrl } from '../url'
 import { MAX_INPUT } from './limits'
 import { TLDS } from './tlds'
@@ -13,6 +13,8 @@ const IPV4 = new RegExp(`^${IPV4_OCTET}(?:\\.${IPV4_OCTET}){3}$`)
 // host[:port] before the first / ? or #. '@' is excluded so typed credentials never become a URL.
 const HOST_PORT = /^(\[[0-9a-f:.]+\]|[^:@[\]]+)(?::(\d{1,5}))?$/i
 const SCHEME_PREFIX = /^([a-z][a-z0-9+.-]*):/i
+// Rio's own chrome:// WebUIs, which never load in a tab (clu_url_policy.cc IsLoadableInnerUrl).
+const SHELL_HOSTS = new Set(['clu-frame', 'clu-overlay', 'clu-settings'])
 
 /** Caps at MAX_INPUT without splitting a surrogate pair, repairs lone surrogates, turns tabs and line breaks into one
  *  space each run and drops other control and bidi-override characters. Does not trim. */
@@ -56,8 +58,33 @@ function withScheme(text: string, scheme: string): string | null {
     case 'http':
     case 'https':
       return webUrl(text)
-    case 'about':
-      return text.toLowerCase() === 'about:blank' ? 'about:blank' : null
+    case 'about': {
+      // about:flags opens chrome://flags; the browser rewrites it the way Chromium's omnibox does.
+      if (text.toLowerCase() === 'about:blank') return 'about:blank'
+      const page = text.slice('about:'.length)
+      return /^[^/\s][^\s]*$/.test(page) ? `about:${page}` : null
+    }
+    case 'chrome': {
+      const parsed = new URL(text)
+      const host = parsed.hostname.toLowerCase()
+      return text.slice('chrome:'.length).startsWith('//') && host !== '' && !SHELL_HOSTS.has(host) ? parsed.href : null
+    }
+    case 'file': {
+      const parsed = new URL(text)
+      return parsed.pathname !== '' && parsed.pathname !== '/' ? parsed.href : null
+    }
+    case 'data':
+      // A data: URL is a URL, so it never goes to the engine as a query; the browser refuses to load it from the bar.
+      return /^data:[^,\s]*,/i.test(text) ? `data:${text.slice('data:'.length)}` : null
+    case 'view-source': {
+      const inner = text.slice('view-source:'.length)
+      const innerScheme = explicitScheme(inner)
+      const url =
+        innerScheme === null ? bareHost(inner)
+        : ['http', 'https', 'chrome', 'file'].includes(innerScheme) ? withScheme(inner, innerScheme)
+        : null
+      return url ? `view-source:${url}` : null
+    }
     case 'rio': {
       const c = classifyUrl(text)
       return c.kind === 'internal' && isAllowedTabUrl(c.url) ? c.url : null
@@ -88,8 +115,9 @@ function bareHost(text: string): string | null {
   return null
 }
 
-/** Free text to what Enter does. A `url` result always passes classifyUrl as web (or is an allowed rio:// page);
- *  text with any other scheme (javascript:, file:, data: and so on) is a search for the whole text. */
+/** Free text to what Enter does, matching Chromium's classifier: web URLs, allowed rio:// pages and Chromium's own
+ *  schemes (chrome://, about:, view-source:, file:, data:) are URLs, which the browser checks again before it loads
+ *  one. Text with any other scheme (javascript:, mailto: and so on) is a search for the whole text. */
 export function classifyInput(raw: string): InputClass {
   const text = cleanInput(raw).trim()
   if (!text) return EMPTY

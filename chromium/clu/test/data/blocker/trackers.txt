@@ -1,0 +1,2 @@
+! Clu blocker fixture, its tracker list (filters.txt is its ad list).
+||tracker.localhost^

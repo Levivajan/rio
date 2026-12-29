@@ -1,4 +1,4 @@
-/* First-run onboarding (docs/plan/01-shell.md F12): full-window takeover on the first space's theme. */
+/* First-run onboarding: full-window takeover on the first space's theme. */
 .clu-ob {
   position: fixed;
   inset: 0;
@@ -9,7 +9,13 @@
   font-family: var(--font);
   font-size: var(--fs-body);
   -webkit-app-region: drag;
-  transition: background var(--t-slow) var(--ease-out);
+}
+/* The space as the frame draws it, color and grain, under the takeover's content. */
+.clu-ob-bg {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
 }
 .clu-ob button {
   -webkit-app-region: no-drag;
@@ -36,6 +42,7 @@ body:has(.clu-ob) .clu-frame * {
 
 .clu-ob-center {
   flex: 1;
+  min-height: 0;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -49,7 +56,9 @@ body:has(.clu-ob) .clu-frame * {
   flex-direction: column;
   width: 560px;
   max-width: 100%;
-  min-height: 360px;
+  /* Never taller than the window: a long list scrolls in the body, under a title and buttons that stay put. */
+  flex: 0 1 auto;
+  min-height: min(360px, 100%);
   padding: 32px;
   border-radius: var(--pop-r);
   background: var(--surface);
@@ -57,6 +66,7 @@ body:has(.clu-ob) .clu-frame * {
   -webkit-app-region: no-drag;
 }
 .clu-ob-icon {
+  flex: none;
   align-self: flex-start;
   /* The app icon keeps the macOS grid's 100/1024 inset around its body: line the body up with the text. */
   margin: -7px 0 9px -7px;
@@ -71,7 +81,12 @@ body:has(.clu-ob) .clu-frame * {
   outline: none;
 }
 .clu-ob-body {
-  flex: 1;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  /* Room for focus rings at the scroll box's edges. */
+  margin: 0 -4px;
+  padding: 0 4px;
   display: flex;
   flex-direction: column;
   gap: 16px;
@@ -85,6 +100,7 @@ body:has(.clu-ob) .clu-frame * {
   display: flex;
   justify-content: space-between;
   align-items: center;
+  flex: none;
   margin-top: 28px;
 }
 .clu-ob-actions-end {
@@ -222,7 +238,26 @@ body:has(.clu-ob) .clu-frame * {
   grid-row: 1;
   margin-top: 8px;
 }
+/* A short window gives the room to the list: no icon, tighter padding. */
+@media (max-height: 560px) {
+  .clu-ob-center {
+    gap: 10px;
+    padding-bottom: 16px;
+  }
+  .clu-ob-card {
+    padding: 16px 20px;
+  }
+  .clu-ob-icon {
+    display: none;
+  }
+  .clu-ob-actions {
+    margin-top: 12px;
+  }
+}
 .clu-ob[data-step='look'] .clu-ob-body {
+  overflow: visible;
+  margin: 0;
+  padding: 0;
   grid-column: 1;
   grid-row: 1 / -1;
   min-height: 0;
@@ -244,4 +279,8 @@ body:has(.clu-ob) .clu-frame * {
   top: 0;
   left: 0;
   zoom: var(--clu-ob-look-zoom, 1);
+}
+
+.clu-ob-login {
+  color: var(--ink);
 }

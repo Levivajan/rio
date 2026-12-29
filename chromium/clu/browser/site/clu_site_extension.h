@@ -3,7 +3,7 @@
 #ifndef CLU_BROWSER_SITE_CLU_SITE_EXTENSION_H_
 #define CLU_BROWSER_SITE_CLU_SITE_EXTENSION_H_
 
-// Clu's component extension (docs/chromium/m7.md). It holds no files: it is the host the blocker's
+// Clu's component extension. It holds no files: it is the host the blocker's
 // declarativeNetRequest rules belong to, and the isolated world Site tweaks and the zap picker run in. Component
 // extensions never show in chrome://extensions, cannot be turned off and run in private windows. Its action exists
 // only so Chromium counts the requests it blocks per tab (setExtensionActionOptions); Clu's action row leaves it out.

@@ -3,7 +3,7 @@
 import("//build/config/ui.gni")
 import("//testing/test.gni")
 
-# Clu's code in the Chromium tree (docs/chromium/m2-shell.md). The product targets reach chrome through the hooks in
+# Clu's code in the Chromium tree. The product targets reach chrome through the hooks in
 # chromium/patches; these targets collect the tests.
 
 # Linked into Chromium's unit_tests and browser_tests (patch chrome-test-BUILD.gn.patch), so a full test build runs
@@ -11,6 +11,7 @@ import("//testing/test.gni")
 source_set("unit_tests") {
   testonly = true
   deps = [
+    "//clu/browser/agent:unit_tests",
     "//clu/browser/ai:unit_tests",
     "//clu/browser/capabilities:unit_tests",
     "//clu/browser/command:unit_tests",
@@ -20,8 +21,11 @@ source_set("unit_tests") {
     "//clu/browser/model:unit_tests",
     "//clu/browser/settings:unit_tests",
     "//clu/browser/multitask:unit_tests",
+    "//clu/browser/notch:unit_tests",
+    "//clu/browser/reading:unit_tests",
     "//clu/browser/site:unit_tests",
     "//clu/browser/spaces:unit_tests",
+    "//clu/browser/system:unit_tests",
     "//clu/browser/theme:unit_tests",
     "//clu/browser/ui/views/frame:unit_tests",
     "//clu/browser/ui/webui:unit_tests",
@@ -34,12 +38,91 @@ source_set("unit_tests") {
 
 source_set("browser_tests") {
   testonly = true
-  deps = [ "//clu/browser/ui/webui:browser_tests" ]
+  deps = [
+    "//clu/browser/devtools:browser_tests",
+    "//clu/browser/system:browser_tests",
+    "//clu/browser/ui/webui:browser_tests",
+    "//clu/browser/updater:browser_tests",
+  ]
 }
 
 source_set("interactive_ui_tests") {
   testonly = true
   deps = [ "//clu/browser/ui/webui:interactive_ui_tests" ]
+}
+
+# Chromium 160 removed //chrome/test:test_support_ui, which only gathered test support targets. Clu's browser and
+# interactive tests depend on this group in its place, with the same targets less 160's removed attestations mixin;
+# //chrome/browser:test_support_ui is visible only to the removed group, so its four deps are listed here instead.
+group("test_support_ui") {
+  testonly = true
+  public_deps = [
+    "//chrome/browser/first_run:test_support",
+    "//chrome/browser/notifications:test_support",
+    "//chrome/browser/profiles:profile_test_util",
+    "//chrome/browser/renderer_context_menu:test_support",
+    "//chrome/browser/signin:test_support",
+    "//chrome/browser/ui/autofill/payments:test_support_ui",
+    "//chrome/browser/ui/browser_window:create_browser_window",
+    "//chrome/browser/ui/exclusive_access",
+    "//chrome/browser/ui/profiles",
+    "//chrome/browser/ui/test:dialog",
+    "//chrome/browser/ui/views:create_application_shortcut_view_test_support",
+    "//chrome/browser/ui/views:intent_picker_bubble_view",
+    "//chrome/browser/ui/views/autofill/payments:offer_notification_bubble_views",
+    "//chrome/browser/ui/views/autofill/payments:test_support_ui",
+    "//chrome/browser/ui/views/autofill/popup:popup_notice_view",
+    "//chrome/browser/ui/views/autofill/popup:popup_view_views",
+    "//chrome/browser/ui/views/autofill/popup:popup_view_views_test_api",
+    "//chrome/browser/ui/views/frame:toolbar_button_provider",
+    "//chrome/browser/ui/views/interaction",
+    "//chrome/browser/ui/views/location_bar:test_support",
+    "//chrome/browser/ui/views/page_action:interactive_test_support",
+    "//chrome/browser/ui/views/page_action:page_action_test_support",
+    "//chrome/browser/ui/views/side_panel",
+    "//chrome/browser/ui/views/toolbar:test_support",
+    "//chrome/browser/ui/views/web_apps:test_support",
+    "//chrome/browser/ui/views/web_apps/sub_apps",
+    "//chrome/browser/ui/web_applications/test:test_support_ui",
+    "//chrome/browser/ui/webui/app_home",
+    "//chrome/browser/ui/webui/app_home:mojo_bindings",
+    "//chrome/browser/web_applications/app_service",
+    "//chrome/browser/web_applications:web_applications_test_support",
+    "//chrome/test/base:browser_test_waiters",
+    "//chrome/test/base:chrome_render_view_test",
+    "//chrome/test/base:chrome_test_scoped_utils",
+    "//chrome/test/base:chrome_test_utils",
+    "//chrome/test/base:devtools_coverage",
+    "//chrome/test/base:fake_gaia_mixin",
+    "//chrome/test/base:in_process_browser_test",
+    "//chrome/test/base:interactive_test_utils",
+    "//chrome/test/base:mixin_based_in_process_browser_test",
+    "//chrome/test/base:platform_browser_test",
+    "//chrome/test/base:save_desktop_snapshot",
+    "//chrome/test/base:test_launcher_utils",
+    "//chrome/test/base:test_switches",
+    "//chrome/test/base:ui_test_utils",
+    "//chrome/test/base:web_ui_mocha_browser_test",
+    "//chrome/test/base:web_ui_test_support",
+    "//chrome/test/interaction",
+    "//chrome/test/permissions",
+    "//components/autofill/content/browser:test_support",
+    "//components/supervised_user/core/browser",
+    "//components/webui/chrome_urls",
+    "//content/public/browser",
+    "//content/test:test_support",
+    "//google_apis:test_support",
+    "//mojo/public/cpp/bindings",
+    "//mojo/public/cpp/system",
+    "//net:test_support",
+    "//ui/base/interaction:test_support",
+    "//ui/views/interaction:test_support",
+    "//ui/views/interaction/mouse:test_support",
+    "//ui/webui/resources/cr_components/app_management:mojo_bindings",
+  ]
+  if (is_mac) {
+    public_deps += [ "//chrome/test/base:test_utils_mac" ]
+  }
 }
 
 # Pure logic: layout math, payload caps, state JSON, URL rules, the tab tree and its rows, the archive rules, the key
@@ -51,16 +134,16 @@ test("clu_unittests") {
   ]
 }
 
-# The CluShell* (PLAN M2), CluTabs* (M3), CluSpaces* (M4), CluCommand* and CluKeys* (M5), CluSplit*, CluPeek*,
-# CluMini* and CluMedia* (M6), CluBlocker*, CluTweaks* and CluExtensions* (M7) browser tests, on Chromium's browser
+# The CluShell*, CluTabs*, CluSpaces*, CluCommand* and CluKeys*, CluSplit*, CluPeek*,
+# CluMini* and CluMedia*, CluBlocker*, CluTweaks* and CluExtensions* browser tests, on Chromium's browser
 # test runner.
 test("clu_browsertests") {
   use_xvfb = use_xvfb_in_this_config
   defines = [ "HAS_OUT_OF_PROC_TEST_RUNNER" ]
   deps = [
     ":browser_tests",
+    ":test_support_ui",
     "//chrome/test:test_support",
-    "//chrome/test:test_support_ui",
     "//chrome/test/base:browser_tests_runner",
   ]
   data_deps = [ "//chrome:browser_tests_pak" ]
@@ -74,15 +157,15 @@ test("clu_browsertests") {
   }
 }
 
-# The CluInteractive* tests (docs/chromium/interactive.md): real keyboard and mouse input from the OS, on Chromium's
+# The CluInteractive* tests: real keyboard and mouse input from the OS, on Chromium's
 # interactive UI test runner. They need real focus and a display of their own; scripts/chromium/test.sh --interactive
 # runs them.
 test("clu_interactive_ui_tests") {
   use_xvfb = use_xvfb_in_this_config
   deps = [
     ":interactive_ui_tests",
+    ":test_support_ui",
     "//chrome/test:test_support",
-    "//chrome/test:test_support_ui",
     "//chrome/test/base:interactive_ui_tests_runner",
   ]
   data_deps = [ "//chrome:browser_tests_pak" ]

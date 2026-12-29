@@ -6,10 +6,12 @@
 
 #include <algorithm>
 #include <initializer_list>
+#include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
 
+#include "base/apple/foundation_util.h"
 #include "base/callback_list.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
@@ -27,6 +29,9 @@ namespace {
 
 clu::MenuTitleProvider g_title_provider = nullptr;
 clu::MenuCheckProvider g_check_provider = nullptr;
+clu::MenuIconProvider g_icon_provider = nullptr;
+clu::MenuChoicesProvider g_choices_provider = nullptr;
+clu::MenuChoiceRunner g_choice_runner = nullptr;
 
 // Chromium items that drive the toolbar, the bookmark bar or the tab strip, which the Clu layout hides.
 constexpr int kRemovedTags[] = {
@@ -44,7 +49,6 @@ constexpr std::pair<std::string_view, const char*> kMenuTitles[] = {
     {"nav.hardReload", "Force Refresh the Page"},
     {"zoom.reset", "Zoom to Actual Size"},
     {"find.open", "Find…"},
-    {"split.separate", "Close this Split Pane"},
     {"sidebar.toggle", "Hide Sidebar"},
     {"tabs.togglePin", "Pin Tab"},
     {"archive.clearToday", "Clear Today"},
@@ -57,11 +61,15 @@ constexpr std::pair<std::string_view, const char*> kMenuTitles[] = {
     {"theme.appearanceDark", "Dark"},
 };
 
-// Commands the menu bar doesn't list: their chords stay with the window's key table.
+// Commands the menu bar doesn't list: their chords stay with the window's key table. Edit Space… stays in the command
+// bar; the Spaces menu has Rename Space, Change Profile and Edit Theme… in its place.
 bool IsKeyOnly(std::string_view id) {
-  return id.starts_with("tabs.goto") || id == "archive.mruNext" ||
-         id == "archive.mruPrev";
+  return id.starts_with("tabs.goto") || id.starts_with("tabs.moveToSpace") ||
+         id == "archive.mruNext" || id == "archive.mruPrev" || id == "spaces.editSpace";
 }
+
+// Commands whose menu item is a submenu of MenuChoice rows (CluChoicesMenuDelegate).
+constexpr std::string_view kChoiceCommands[] = {"spaces.changeProfile"};
 
 NSString* MenuTitle(const clu::CommandSpec& spec) {
   for (const auto& [id, title] : kMenuTitles) {
@@ -73,7 +81,14 @@ NSString* MenuTitle(const clu::CommandSpec& spec) {
 }
 
 // The unshifted key of a shifted punctuation or digit chord. AppKit draws Ctrl+Shift+= as ⌃+; the menu shows ⌃⇧=.
-NSString* UnshiftedKey(ui::KeyboardCode key) {
+// Without Ctrl a shifted bracket or = keeps AppKit's character: Next Tab ⌘} and Zoom In ⌘+.
+NSString* UnshiftedKey(ui::KeyboardCode key, int modifiers) {
+  if (key >= ui::VKEY_0 && key <= ui::VKEY_9) {
+    return [NSString stringWithFormat:@"%d", key - ui::VKEY_0];
+  }
+  if (!(modifiers & ui::EF_CONTROL_DOWN)) {
+    return nil;
+  }
   switch (key) {
     case ui::VKEY_OEM_PLUS:
       return @"=";
@@ -84,12 +99,8 @@ NSString* UnshiftedKey(ui::KeyboardCode key) {
     case ui::VKEY_OEM_6:
       return @"]";
     default:
-      break;
+      return nil;
   }
-  if (key >= ui::VKEY_0 && key <= ui::VKEY_9) {
-    return [NSString stringWithFormat:@"%d", key - ui::VKEY_0];
-  }
-  return nil;
 }
 
 struct Chord {
@@ -233,7 +244,8 @@ void SetKeys(NSMenuItem* item,
   std::vector<Chord> hidden;
   if (keys.primary) {
     const Chord chord = ChordOf(*keys.primary);
-    NSString* unshifted = UnshiftedKey(keys.primary->key);
+    NSString* unshifted =
+        UnshiftedKey(keys.primary->key, keys.primary->modifiers);
     if (unshifted && (keys.primary->modifiers & ui::EF_SHIFT_DOWN) &&
         !(chord.mask & NSEventModifierFlagShift)) {
       SetChord(item, {unshifted, chord.mask | NSEventModifierFlagShift});
@@ -296,7 +308,7 @@ base::CallbackListSubscription& UpdateItemSubscription() {
 
 }  // namespace
 
-// Check for Updates… (docs/chromium/m12.md) works with no window open, where AppController would disable a
+// Check for Updates… works with no window open, where AppController would disable a
 // commandDispatch: item it doesn't know. With a Rio window in front it runs as that window's command, so the window
 // toasts the outcome.
 @interface CluUpdateMenuTarget : NSObject
@@ -327,7 +339,156 @@ base::CallbackListSubscription& UpdateItemSubscription() {
 }
 @end
 
-// The Spaces menu shows the space names of the window in front (docs/PLAN.md 8 `commands.setTitle`), one row per space:
+// Chromium's Profiles menu, which Rio's menu bar leaves out. Its item stays in the main menu:
+// AppController's -initProfileMenu finds it by tag and hands it to ProfileMenuController, whose -rebuildMenu loops
+// forever on a missing item's nil submenu and un-hides the item whenever a profile has a row. This item ignores the
+// un-hiding, so the controller keeps its submenu (and the Dock menu's profile rows) with nothing in the bar.
+@interface CluHiddenMenuItem : NSMenuItem
+@end
+
+@implementation CluHiddenMenuItem
+- (void)setHidden:(BOOL)hidden {
+  [super setHidden:YES];
+}
+@end
+
+// A submenu of the rows the window in front gives for a command (MenuChoice): Spaces ▸ Change Profile ▸ the profiles,
+// the space's own checked and off. A pick runs through the provider's runner, which checks it again.
+@interface CluChoicesMenuDelegate : NSObject <NSMenuDelegate>
+- (instancetype)initWithCommand:(std::string_view)command_id;
+- (void)pick:(NSMenuItem*)sender;
+@end
+
+@implementation CluChoicesMenuDelegate {
+  std::string _commandId;
+}
+
+- (instancetype)initWithCommand:(std::string_view)command_id {
+  if ((self = [super init])) {
+    _commandId = std::string(command_id);
+  }
+  return self;
+}
+
+- (void)menuNeedsUpdate:(NSMenu*)menu {
+  [menu removeAllItems];
+  menu.autoenablesItems = NO;
+  const std::vector<clu::MenuChoice> choices =
+      g_choices_provider ? g_choices_provider(_commandId)
+                         : std::vector<clu::MenuChoice>();
+  for (const clu::MenuChoice& choice : choices) {
+    NSMenuItem* item =
+        [[NSMenuItem alloc] initWithTitle:base::SysUTF16ToNSString(choice.title)
+                                   action:@selector(pick:)
+                            keyEquivalent:@""];
+    item.target = self;
+    item.representedObject = base::SysUTF8ToNSString(choice.id);
+    item.state =
+        choice.checked ? NSControlStateValueOn : NSControlStateValueOff;
+    item.enabled = choice.enabled;
+    [menu addItem:item];
+  }
+  if (choices.empty()) {
+    NSMenuItem* none = [[NSMenuItem alloc] initWithTitle:_commandId.starts_with("extensions.")
+                                                         ? @"No Extensions"
+                                                         : @"No Profiles"
+                                                  action:nil
+                                           keyEquivalent:@""];
+    none.enabled = NO;
+    [menu addItem:none];
+  }
+}
+
+// No row has a key, so a key lookup never builds the rows.
+- (BOOL)menuHasKeyEquivalent:(NSMenu*)menu
+                    forEvent:(NSEvent*)event
+                      target:(id*)target
+                      action:(SEL*)action {
+  return NO;
+}
+
+- (void)pick:(NSMenuItem*)sender {
+  NSString* choice = base::apple::ObjCCast<NSString>(sender.representedObject);
+  if (choice && g_choice_runner) {
+    g_choice_runner(_commandId, base::SysNSStringToUTF8(choice));
+  }
+}
+
+@end
+
+// A row that opens the choices of `command_id`, for rows no command of the key table has.
+NSMenuItem* ChoicesItem(NSString* title, std::string_view command_id) {
+  // NSMenu.delegate is weak; a menu is built once per launch (and per test).
+  static NSMutableArray<CluChoicesMenuDelegate*>* delegates =
+      [NSMutableArray array];
+  CluChoicesMenuDelegate* choices =
+      [[CluChoicesMenuDelegate alloc] initWithCommand:command_id];
+  [delegates addObject:choices];
+  NSMenuItem* item = [[NSMenuItem alloc] initWithTitle:title
+                                                action:nil
+                                         keyEquivalent:@""];
+  item.submenu = [[NSMenu alloc] initWithTitle:title];
+  item.submenu.delegate = choices;
+  return item;
+}
+
+// The Extensions menu: a row per extension of the window in front, a line, then Manage Extensions…, which keeps its place
+// and its key. A pick runs the extension's action; one that does nothing on this page is off.
+@interface CluExtensionsMenuDelegate : NSObject <NSMenuDelegate>
+- (void)run:(NSMenuItem*)sender;
+@end
+
+@implementation CluExtensionsMenuDelegate {
+  // The rows and the line the last update added.
+  NSMutableArray<NSMenuItem*>* __strong _added;
+}
+
+- (void)menuNeedsUpdate:(NSMenu*)menu {
+  for (NSMenuItem* item in _added) {
+    if (item.menu == menu) {
+      [menu removeItem:item];
+    }
+  }
+  _added = [NSMutableArray array];
+  const std::vector<clu::MenuChoice> choices =
+      g_choices_provider ? g_choices_provider(clu::kMenuExtensionRows)
+                         : std::vector<clu::MenuChoice>();
+  for (const clu::MenuChoice& choice : choices) {
+    NSMenuItem* item =
+        [[NSMenuItem alloc] initWithTitle:base::SysUTF16ToNSString(choice.title)
+                                   action:@selector(run:)
+                            keyEquivalent:@""];
+    item.target = self;
+    item.representedObject = base::SysUTF8ToNSString(choice.id);
+    item.tag = choice.enabled ? 1 : 0;
+    [_added addObject:item];
+  }
+  if (_added.count > 0) {
+    [_added addObject:[NSMenuItem separatorItem]];
+  }
+  NSInteger at = 0;
+  for (NSMenuItem* item in _added) {
+    [menu insertItem:item atIndex:at++];
+  }
+}
+
+// The menu enables its own items (Manage Extensions… follows its command), so a row answers here.
+- (BOOL)validateMenuItem:(NSMenuItem*)item {
+  return item.tag == 1;
+}
+
+- (void)run:(NSMenuItem*)sender {
+  NSString* extension =
+      base::apple::ObjCCast<NSString>(sender.representedObject);
+  if (extension && g_choice_runner) {
+    g_choice_runner(clu::kMenuExtensionRows,
+                    base::SysNSStringToUTF8(extension));
+  }
+}
+
+@end
+
+// The Spaces menu shows the space names of the window in front (`commands.setTitle`), one row per space:
 // a space the provider says isn't there (an empty title) hides its row. The View and Tabs menus use it too, for Hide or
 // Show Sidebar and Pin or Unpin Tab.
 @interface CluSpacesMenuDelegate : NSObject <NSMenuDelegate>
@@ -358,6 +519,12 @@ base::CallbackListSubscription& UpdateItemSubscription() {
             g_check_provider ? g_check_provider(spec->id) : std::nullopt) {
       item.state = *checked ? NSControlStateValueOn : NSControlStateValueOff;
     }
+    // Spaces ▸ each space with its icon.
+    if (std::string_view(spec->id).starts_with("spaces.goto")) {
+      const gfx::Image icon =
+          g_icon_provider ? g_icon_provider(spec->id) : gfx::Image();
+      item.image = icon.IsEmpty() ? nil : icon.ToNSImage();
+    }
   }
 }
 
@@ -371,6 +538,15 @@ void SetMenuTitleProvider(MenuTitleProvider provider) {
 
 void SetMenuCheckProvider(MenuCheckProvider provider) {
   g_check_provider = provider;
+}
+
+void SetMenuIconProvider(MenuIconProvider provider) {
+  g_icon_provider = provider;
+}
+
+void SetMenuChoices(MenuChoicesProvider provider, MenuChoiceRunner runner) {
+  g_choices_provider = provider;
+  g_choice_runner = runner;
 }
 
 void ApplyMainMenu(NSMenu* main_menu) {
@@ -407,6 +583,13 @@ void ApplyMainMenu(NSMenu* main_menu) {
       [item.menu removeItem:item];
     }
   }
+  // Warn Before Quitting has no tag. It writes Chromium's pref, which Rio's own switch (General ▸ Warn before quitting)
+  // writes too, so the two disagreed until the next window undid the menu's.
+  ForEachItem(main_menu, [](NSMenuItem* item) {
+    if (item.action == NSSelectorFromString(@"toggleConfirmToQuit:")) {
+      [item.menu removeItem:item];
+    }
+  });
   if (NSMenuItem* bookmarks = [main_menu itemWithTag:IDC_BOOKMARKS_MENU]) {
     bookmarks.hidden = YES;
   }
@@ -499,7 +682,7 @@ void ApplyMainMenu(NSMenu* main_menu) {
       }
     } else if (std::string_view(spec.id) == "platform.checkForUpdates" &&
                app_menu) {
-      // Mac apps keep Check for Updates… in the app menu, right after About (docs/chromium/m12.md).
+      // Mac apps keep Check for Updates… in the app menu, right after About.
       item = NewItem(spec, tag);
       item.target = [CluUpdateMenuTarget shared];
       item.action = @selector(checkForUpdates:);
@@ -529,10 +712,10 @@ void ApplyMainMenu(NSMenu* main_menu) {
     }
   }
 
-  // The menu bar's order: Rio, File, Edit, View, Spaces, Tabs, Archive, Extensions, then
-  // Profiles, Window and Help. Archive is Chromium's History menu (it keeps its tag for HistoryMenuBridge, which takes
-  // no item of another tag: ShouldMenuItemBeVisible() hits NOTREACHED). Extensions takes Manage Extensions… out of the
-  // Window menu. Profiles stays: ProfileMenuController shows and hides it by itself.
+  // The menu bar's order: Rio, File, Edit, View, Spaces, Tabs, Archive, Extensions, Window and
+  // Help. Archive is Chromium's History menu (it keeps its tag for HistoryMenuBridge, which takes no item of another
+  // tag: ShouldMenuItemBeVisible() hits NOTREACHED). Extensions takes Manage Extensions… out of the Window menu.
+  // Profiles stays hidden before Window (CluHiddenMenuItem).
   NSMenuItem* window_item = [main_menu itemWithTag:IDC_WINDOW_MENU];
   NSMenuItem* history_item = [main_menu itemWithTag:IDC_HISTORY_MENU];
   if (NSMenu* archive = history_item.submenu) {
@@ -556,6 +739,12 @@ void ApplyMainMenu(NSMenu* main_menu) {
     manage.title = @"Manage Extensions…";
     NSMenu* extensions = [[NSMenu alloc] initWithTitle:@"Extensions"];
     [extensions addItem:manage];
+    [extensions addItem:ChoicesItem(@"Pin Extensions", clu::kMenuExtensionPins)];
+    [extensions addItem:ChoicesItem(@"Toolbar Icons", clu::kMenuExtensionIcons)];
+    // NSMenu.delegate is weak.
+    static CluExtensionsMenuDelegate* rows =
+        [[CluExtensionsMenuDelegate alloc] init];
+    extensions.delegate = rows;
     NSMenuItem* extensions_item =
         [[NSMenuItem alloc] initWithTitle:@"Extensions"
                                    action:nil
@@ -564,52 +753,91 @@ void ApplyMainMenu(NSMenu* main_menu) {
     [main_menu insertItem:extensions_item atIndex:0];
     MoveTop(main_menu, extensions_item, window_item);
   }
-  MoveTop(main_menu, [main_menu itemWithTag:IDC_PROFILE_MAIN_MENU],
-          window_item);
+  if (NSMenuItem* profiles = [main_menu itemWithTag:IDC_PROFILE_MAIN_MENU]) {
+    NSMenuItem* hidden = [[CluHiddenMenuItem alloc] initWithTitle:profiles.title
+                                                           action:nil
+                                                    keyEquivalent:@""];
+    hidden.tag = IDC_PROFILE_MAIN_MENU;
+    NSMenu* submenu = profiles.submenu;
+    profiles.submenu = nil;
+    hidden.submenu = submenu;
+    hidden.hidden = YES;
+    [main_menu removeItem:profiles];
+    [main_menu insertItem:hidden atIndex:0];
+    MoveTop(main_menu, hidden, window_item);
+  }
 
-  // Edit: Copy URL and Copy URL as Markdown follow Copy.
+  // Edit: Copy URL and Copy URL as Markdown follow Copy, Paste and Go follows Paste.
   if (NSMenu* edit = menu_for(CommandMenu::kEdit)) {
     if (NSMenuItem* copy = [edit itemWithTag:IDC_CONTENT_CONTEXT_COPY]) {
       Place(main_menu, edit, [edit indexOfItem:copy] + 1,
             {"edit.copyUrl", "edit.copyUrlMarkdown"});
+      if (NSMenuItem* paste = [edit itemWithTag:IDC_CONTENT_CONTEXT_PASTE]) {
+        Place(main_menu, edit, [edit indexOfItem:paste] + 1,
+              {"edit.pasteAndGo"});
+      }
       TidySeparators(edit);
     }
   }
 
-  // File's order: New Tab…, New Window, New Private Window, New Mini Window, Restore Last
-  // Closed Tab, Open Command Bar, New Profile…, then Chromium's items from Open File… on, with Capture… ⇧⌘2 above
-  // Print.
+  // File's order: New Tab…, New Window, New Private Window, New Blank Window, New Mini Window, Restore Last
+  // Closed Tab, Open Command Bar, Ask Assistant…, New Profile…, then Chromium's items from Open File… on, with Capture… ⇧⌘2 and
+  // Capture Full Page above Print.
   if (NSMenu* file = menu_for(CommandMenu::kFile)) {
     Place(main_menu, file, 0,
-          {"commandbar.newTab", "window.new", "window.newPrivate", "mini.new",
-           "archive.reopenClosed", "commandbar.editUrl", "profiles.newProfile",
+          {"commandbar.newTab", "window.new", "window.newPrivate",
+           "window.newBlank", "mini.new",
+           "archive.reopenClosed", "commandbar.editUrl", "commandbar.ask",
+           "profiles.newProfile",
            ""});
     const NSInteger print = [file indexOfItemWithTag:IDC_PRINT];
     if (print >= 0) {
-      Place(main_menu, file, print, {"page.capture", ""});
+      Place(main_menu, file, print,
+            {"page.capture", "page.captureVisible", "page.captureFramed",
+             "page.captureFullPage", ""});
     }
     TidySeparators(file);
   }
 
-  // Tabs' order: Pin Tab, New Folder…, Next and Previous Tab, Reveal Tab in Sidebar, the row actions, Clear
-  // Today, Reset all tabs in this Space, then the blocker and Site tweaks rows. The go-to and recent-tab chords stay
-  // keys only.
+  // Tabs' order: Pin Tab, New Folder…, Next and Previous Tab, Reveal Tab in Sidebar, Rename Current Item, the row
+  // actions, Clear Today, Reset all tabs in this Space, then the blocker and Site tweaks rows. The go-to and
+  // recent-tab chords stay keys only.
   if (tabs) {
     Place(main_menu, tabs, 0,
           {"tabs.togglePin", "tabs.newFolder", "", "tabs.next", "tabs.prev",
-           "tabs.reveal", "", "tabs.duplicate", "tabs.toggleMute",
-           "split.addToSplit", "split.openInSplit", "peek.expand", "",
+           "tabs.reveal", "tabs.renameCurrent", "", "tabs.duplicate",
+           "tabs.toggleMute", "split.addToSplit", "split.openInSplit", "peek.expand",
+           "peek.close", "",
            "archive.clearToday", "archive.undoClear", "tabs.resetAll", ""});
     TidySeparators(tabs);
     tabs.delegate = delegate;
   }
 
-  // Spaces' order: New Space…, Edit Theme…, Edit Space…, Next and Previous Space, then the
-  // spaces. New Profile… sits in File.
+  // Spaces' order: New Space…, Edit Theme…, Rename Space, Change Profile ▸, Next and Previous Space, the
+  // spaces, then Manage Spaces…. New Profile… sits in File.
   Place(main_menu, spaces, 0,
-        {"spaces.newSpace", "theme.editTheme", "spaces.editSpace", "",
-         "spaces.next", "spaces.prev", ""});
+        {"spaces.newSpace", "theme.editTheme", "spaces.renameSpace",
+         "spaces.changeProfile", "", "spaces.next", "spaces.prev", ""});
+  Place(main_menu, spaces, spaces.numberOfItems, {"", "spaces.manageSpaces"});
   TidySeparators(spaces);
+  for (std::string_view id : kChoiceCommands) {
+    const CommandSpec* spec = FindCommand(id);
+    NSMenuItem* item = spec ? PrimaryItem(main_menu, MenuTagFor(*spec)) : nil;
+    if (!item) {
+      continue;
+    }
+    // An item with a submenu and no action is enabled and opens its submenu. NSMenu holds its delegate weakly, so
+    // this array keeps it.
+    static NSMutableArray<CluChoicesMenuDelegate*>* delegates =
+        [NSMutableArray array];
+    CluChoicesMenuDelegate* choices =
+        [[CluChoicesMenuDelegate alloc] initWithCommand:id];
+    [delegates addObject:choices];
+    item.action = nil;
+    item.target = nil;
+    item.submenu = [[NSMenu alloc] initWithTitle:item.title];
+    item.submenu.delegate = choices;
+  }
 
   // The app menu: About, Settings…, Set as Default Browser, Import…, Check for Updates….
   if (NSMenuItem* settings = [app_menu itemWithTag:IDC_OPTIONS]) {
@@ -617,10 +845,12 @@ void ApplyMainMenu(NSMenu* main_menu) {
           {"platform.setDefaultBrowser"});
   }
 
-  // Help: Essential Keyboard Shortcuts and Contact the Team first, then Rio Help, then
+  // Help: Essential Keyboard Shortcuts, Contact the Team and Report a Problem… first, then Rio Help, then
   // Troubleshooting ▸ with Open Task Manager (out of the Window menu), Reveal Rio Data and Copy Rio Info.
   if (NSMenu* help = menu_for(CommandMenu::kHelp)) {
-    Place(main_menu, help, 0, {"platform.shortcuts", "platform.contactTeam"});
+    Place(main_menu, help, 0,
+          {"platform.shortcuts", "platform.contactTeam",
+           "platform.reportProblem"});
     NSMenu* troubleshooting =
         [[NSMenu alloc] initWithTitle:@"Troubleshooting"];
     if (NSMenuItem* item =
@@ -661,8 +891,9 @@ void ApplyMainMenu(NSMenu* main_menu) {
     Place(main_menu, view, 0,
           {"sidebar.toggle", "tabs.collapsePinned", "", "nav.stop",
            "nav.reload", "nav.hardReload", "page.clearCookiesAndRefresh",
-           "page.clearCacheAndRefresh", "", "split.add", "split.separate",
-           "split.expand", "", "zoom.reset", "zoom.in", "zoom.out", ""});
+           "page.clearCacheAndRefresh", "page.clearSiteDataAndRefresh", "page.watch", "", "split.add", "split.addRight",
+           "split.addBottom", "split.closePane", "split.separate",
+           "split.rotate", "split.expand", "", "zoom.reset", "zoom.in", "zoom.out", ""});
     // Appearance ▸ Automatic, Light, Dark, checked on the mode in use.
     NSMenu* appearance = [[NSMenu alloc] initWithTitle:@"Appearance"];
     [appearance addItem:[[NSMenuItem alloc]

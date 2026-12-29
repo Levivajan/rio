@@ -45,7 +45,7 @@ test('a screenshot and a finished download list right above the bottom bar, newe
   // sidebar.
   const card = await list.getByRole('listitem').last().locator('.clu-library-peek-tile').boundingBox()
   // Above the media bar when one plays, as the Library peek.
-  const media = ui.frame.locator('.clu-media-card')
+  const media = ui.frame.locator('.clu-media-card[aria-label="Now playing"]')
   const footer = await ((await media.count()) > 0 ? media.first() : ui.frame.locator('.clu-footer')).boundingBox()
   const nav = await sidebar.boundingBox()
   expect(card && footer && nav).toBeTruthy()

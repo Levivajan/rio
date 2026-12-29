@@ -4,7 +4,7 @@
 
 #include "testing/gtest/include/gtest/gtest.h"
 
-// Clu's exemptions from Memory Saver (docs/PLAN.md 3.6, docs/chromium/m9.md). The rest of the 3.6 list (visible,
+// Clu's exemptions from Memory Saver. The rest of the 3.6 list (visible,
 // audible, capturing, DevTools, fullscreen, recently active) is Chromium's own DiscardEligibilityPolicy.
 namespace clu {
 namespace {
@@ -17,7 +17,7 @@ TEST(CluKeepLiveRulesTest, MiniAndPopupWindowsAndSplitsStayLive) {
 }
 
 TEST(CluKeepLiveRulesTest, PinnedAndFavoriteRowsAreNotExempt) {
-  // PLAN 3.6: pinned tabs and favorites restore at their saved state, so a plain tab of a normal window is
+  // Pinned tabs and favorites restore at their saved state, so a plain tab of a normal window is
   // Chromium's to decide.
   EXPECT_EQ(KeepLiveReason({}), std::nullopt);
   EXPECT_EQ(KeepLiveReason({.normal_window = true, .split = false}),

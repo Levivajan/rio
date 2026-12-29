@@ -21,7 +21,7 @@ namespace clu {
 class CluWindowState;
 struct WindowSnapshot;
 
-// The app-wide part of one window's state (docs/chromium/m8.md): app.appearance (mode, resolved, Reduce
+// The app-wide part of one window's state: app.appearance (mode, resolved, Reduce
 // transparency), app.onboarding, app.import, settings.global and every space's theme, from CluAppSettings,
 // CluImportService and the system's NativeTheme. Any change republishes the window. After each publish the window's
 // native accent (Chromium's bubbles, menus and dialogs) follows the space it shows (12.4 second box), and the sidebar's

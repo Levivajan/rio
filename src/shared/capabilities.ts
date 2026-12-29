@@ -111,6 +111,17 @@ export function downloadsForWindow<T extends { profileId: string }>(
 /** Live downloads: the sidebar shows a progress ring and the popover shows Pause or Resume and Cancel. */
 export const isActiveDownload = (state: string): boolean => state === 'progressing' || state === 'paused'
 
+/** The downloads under way, together: `fraction` is null while a running one has no known size, `paused` when none runs. */
+export interface DownloadProgress { count: number; fraction: number | null; paused: boolean }
+export function downloadProgress(rows: readonly Pick<DownloadState, 'state' | 'receivedBytes' | 'totalBytes'>[]): DownloadProgress | null {
+  const active = rows.filter((d) => isActiveDownload(d.state))
+  if (active.length === 0) return null
+  const sum = (of: (d: (typeof active)[number]) => number) => active.reduce((n, d) => n + of(d), 0)
+  const known = active.every((d) => d.totalBytes > 0)
+  const fraction = known ? Math.min(1, Math.max(0, sum((d) => d.receivedBytes) / sum((d) => d.totalBytes))) : null
+  return { count: active.length, fraction, paused: active.every((d) => d.state === 'paused') }
+}
+
 /** Decimal units, as Finder shows them: 980 bytes, 12.4 kB, 80 MB, 1.2 GB. */
 export function formatBytes(n: number): string {
   if (!Number.isFinite(n) || n < 0) return '0 bytes'

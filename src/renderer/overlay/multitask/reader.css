@@ -1,0 +1,108 @@
+/* Reader in Peek (beta.peekReader): the article column in the Peek card while the page hides under it. */
+.clu-reader {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--page-bg);
+  color: var(--loading-ink);
+  outline: none;
+}
+:root:not([data-theme='dark']) .clu-reader {
+  /* A warm paper white in light themes, as in the mock. */
+  background: #fbf8f2;
+  color: #2a2621;
+}
+.clu-reader-bar {
+  flex: none;
+  height: 42px;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 12px;
+  padding: 0 14px;
+  border-bottom: 1px solid var(--divider);
+  font: 12.5px/1 var(--font);
+  color: var(--label);
+}
+.clu-reader-sizes {
+  display: flex;
+  gap: 4px;
+}
+.clu-reader-size {
+  height: 24px;
+  min-width: 28px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--control-r);
+  background: var(--control-fill);
+  color: inherit;
+  font-family: var(--font);
+  cursor: default;
+  transition: transform 120ms ease;
+}
+.clu-reader-size:hover:not(:disabled) {
+  background: var(--control-fill-strong);
+}
+.clu-reader-size:active:not(:disabled) {
+  transform: scale(var(--press-scale, 0.96));
+}
+.clu-reader-size:disabled {
+  opacity: 0.4;
+}
+.clu-reader-size:focus-visible {
+  outline: var(--control-focus);
+}
+.clu-reader-scroll {
+  flex: 1;
+  overflow-y: auto;
+}
+.clu-reader-col {
+  max-width: 640px;
+  margin: 0 auto;
+  padding: 30px 48px 64px;
+  font-family: 'Iowan Old Style', 'Palatino', Georgia, serif;
+  line-height: 1.65;
+}
+.clu-reader-title {
+  margin: 0 0 8px;
+  font-size: 1.85em;
+  font-weight: 600;
+  line-height: 1.15;
+}
+.clu-reader-meta {
+  margin: 0 0 18px;
+  font: 12px/1.4 var(--font);
+  color: var(--label);
+}
+.clu-reader-col p,
+.clu-reader-col blockquote {
+  margin: 0 0 0.8em;
+}
+.clu-reader-col h2 {
+  margin: 1.4em 0 0.5em;
+  font-size: 1.25em;
+  line-height: 1.25;
+}
+.clu-reader-col blockquote {
+  padding-left: 1em;
+  border-left: 3px solid var(--divider);
+  font-style: italic;
+}
+.clu-reader-col ul {
+  margin: 0 0 0.8em;
+  padding-left: 1.2em;
+  list-style: disc;
+}
+.clu-reader-col li {
+  margin-bottom: 0.3em;
+}
+.clu-reader-col pre {
+  margin: 0 0 0.8em;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--control-fill);
+  font: 0.8em/1.5 ui-monospace, 'SF Mono', Menlo, monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

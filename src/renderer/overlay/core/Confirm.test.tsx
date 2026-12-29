@@ -39,6 +39,17 @@ describe('ConfirmSurface', () => {
     expect(responses()).toEqual([{ instanceId: INST, result: true }, { instanceId: INST, result: false }])
   })
 
+  it('Return and Esc work after a click on the text left nothing focused', () => {
+    const { responses } = open()
+    screen.getByRole('button', { name: 'Cancel' }).blur()
+    fireEvent.keyDown(document.body, { key: 'Enter' })
+    expect(responses()).toEqual([{ instanceId: INST, result: true }])
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Cancel' }))
+    screen.getByRole('button', { name: 'Cancel' }).blur()
+    fireEvent.keyDown(document.body, { key: 'Escape' })
+    expect(responses()).toHaveLength(2)
+  })
+
   it('an Enter that ends an IME composition does not confirm', () => {
     const { responses } = open()
     fireEvent.keyDown(screen.getByRole('button', { name: 'Cancel' }), { key: 'Enter', isComposing: true })

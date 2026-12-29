@@ -1,5 +1,5 @@
 // The Content-Security-Policy of chrome://clu-frame and chrome://clu-overlay. The C++ WebUIDataSource sets exactly this
-// (network::mojom::CSPDirectiveName overrides, docs/chromium/m2-ui-bridge.md), and the ui:fake server sends it as a
+// (network::mojom::CSPDirectiveName overrides), and the ui:fake server sends it as a
 // header, so the harness runs under the policy the browser enforces. chrome://resources serves Mojo's bindings.js,
 // chrome://favicon2 the tab favicons.
 export const WEBUI_CSP = [

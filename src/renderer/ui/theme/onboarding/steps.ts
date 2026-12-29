@@ -1,4 +1,4 @@
-// Onboarding steps (docs/plan/01-shell.md F12 with PLAN's import and default-browser steps).
+// Onboarding steps, including the import and default-browser steps.
 import type { CallResult } from '../../../common/invoke'
 import { PICKER_SIZE } from '../../../../shared/theme/picker'
 

@@ -1,62 +1,125 @@
-/* Developer Mode strip: the toolbar's band, striped diagonally in the space color, red line icons. */
+/* Developer Mode strip. Sizes are ratios of the strip height --dev-h,
+   from the design (strip 51 px: icon about 20, pitch 37, separator 25 tall with 30 from the icons' centers). The
+   tint keeps the space color's hue at a dark tone: frame #DEA1AC (hue 349, 52%, 75%) gives #8C1E33 (hue 349, 65%,
+   33%). */
 .clu-dev-strip {
-  --dev-red: #e5484d;
+  --dev-ink: hsl(from var(--accent) h min(calc(s * 1.25), 100) 33);
+  /* The stripes, bottom line and separators mix the accent into this base; the dark set mixes it into the dark frame. */
+  --dev-base: white;
+  --dev-url: #363434;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  padding: 6px 4px 0;
+  gap: calc(var(--dev-h) * 0.3);
+  padding: var(--dev-inset) 0 0 0;
   box-sizing: border-box;
-  background: repeating-linear-gradient(135deg, color-mix(in srgb, var(--accent) 16%, transparent) 0 6px, color-mix(in srgb, var(--accent) 6%, transparent) 6px 12px);
+  background: repeating-linear-gradient(
+      135deg,
+      color-mix(in srgb, var(--accent) 5%, var(--dev-base)) 0 calc(var(--dev-h) * 0.12),
+      color-mix(in srgb, var(--accent) 8%, var(--dev-base)) calc(var(--dev-h) * 0.12) calc(var(--dev-h) * 0.24)
+    )
+    content-box;
+  border-bottom: 1px solid color-mix(in srgb, var(--accent) 22%, var(--dev-base));
+  /* It fades with its page through a swipe, and comes in with a held page over the browser's
+     160 ms reveal (kPageRevealFade). */
+  opacity: var(--page-fade, 1);
+  transition: opacity 160ms ease-out;
+}
+.clu-dev-strip[data-swiping] {
+  transition: none;
+}
+.clu-dev-strip[data-held] {
+  opacity: 0;
+}
+:root[data-theme='dark'] .clu-dev-strip {
+  --dev-ink: hsl(from var(--accent) h min(calc(s * 1.25), 100) 75);
+  --dev-base: var(--window-bg);
+  --dev-url: var(--ink);
 }
 .clu-dev-strip-url {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: calc(var(--dev-h) * 0.36);
   min-width: 0;
   flex: 1 1 auto;
+  padding-left: calc(var(--dev-h) * 0.39);
   -webkit-app-region: no-drag;
 }
-.clu-dev-strip-lock {
+/* The padlock is red, not the accent. The button is the glyph's size, so the measured gaps hold; ::after gives it
+   a larger target. */
+.clu-dev-strip .clu-dev-strip-lock {
+  position: relative;
   display: inline-flex;
   flex: none;
-  color: var(--dev-red);
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  width: calc(var(--dev-h) * 0.36);
+  height: calc(var(--dev-h) * 0.36);
+  color: #b7011a;
+}
+.clu-dev-strip .clu-dev-strip-lock::after {
+  content: '';
+  position: absolute;
+  inset: calc(var(--dev-h) * -0.16);
+  border-radius: 6px;
+}
+.clu-dev-strip .clu-dev-strip-lock:hover {
+  background: transparent;
+}
+.clu-dev-strip .clu-dev-strip-lock:hover::after {
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+}
+.clu-dev-strip .clu-dev-strip-lock svg {
+  width: 100%;
+  height: 100%;
 }
 .clu-dev-strip-text {
   overflow: hidden;
+  cursor: text;
   white-space: nowrap;
   text-overflow: ellipsis;
   font-family: ui-monospace, 'SF Mono', Menlo, monospace;
-  font-size: 12px;
-  color: var(--ink);
+  font-size: calc(var(--dev-h) * 0.33);
+  color: var(--dev-url);
   user-select: text;
 }
+/* The right inset sits on the tools, so the stripes reach the card's right edge. */
 .clu-dev-strip-tools {
   display: flex;
   align-items: center;
   flex: none;
+  padding-right: calc(var(--dev-h) * 0.11);
   -webkit-app-region: no-drag;
 }
 .clu-dev-strip-group {
   display: flex;
   align-items: center;
-  gap: 2px;
-  padding: 0 6px;
 }
-.clu-dev-strip-group + .clu-dev-strip-group {
-  border-left: 1px solid color-mix(in srgb, var(--dev-red) 35%, transparent);
+.clu-dev-strip-group + .clu-dev-strip-group::before {
+  content: '';
+  width: 1px;
+  height: calc(var(--dev-h) * 0.5);
+  margin: 0 calc(var(--dev-h) * 0.23);
+  background: color-mix(in srgb, var(--accent) 45%, var(--dev-base));
 }
 .clu-dev-strip-tools button {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 26px;
-  height: 24px;
+  width: calc(var(--dev-h) * 0.725);
+  height: calc(var(--dev-h) * 0.66);
+  padding: 0;
   border: 0;
   border-radius: 6px;
   background: transparent;
-  color: var(--dev-red);
+  color: var(--dev-ink);
+}
+.clu-dev-strip-tools svg {
+  width: calc(var(--dev-h) * 0.5);
+  height: calc(var(--dev-h) * 0.5);
 }
 .clu-dev-strip-tools button:hover {
-  background: color-mix(in srgb, var(--dev-red) 12%, transparent);
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
 }

@@ -4,6 +4,9 @@
 #define CLU_BROWSER_IMPORTER_CLU_SITE_STORAGE_H_
 
 #include "base/files/file_path.h"
+#include "base/memory/scoped_refptr.h"
+#include "base/task/sequenced_task_runner.h"
+#include "base/time/time.h"
 
 // Site storage import: the Local Storage and IndexedDB of the sites in a Chrome or sidebar profile, so a
 // site that keeps its sign-in there stays signed in. The Rio profile is open while it imports and its storage service
@@ -11,6 +14,10 @@
 // folder in the Rio profile, and MergePendingSiteStorage() moves them in at the next launch, before any profile (and
 // so any storage) opens. A site the Rio profile already has storage for keeps its own.
 namespace clu {
+
+// The sequence imports read their sources and stage site storage on. DeletePendingSiteStorage() runs on it too, so a
+// clear never overlaps a batch being staged.
+scoped_refptr<base::SequencedTaskRunner> ImportFileRunner();
 
 // The staging folder in a Rio profile directory.
 inline constexpr base::FilePath::CharType kPendingSiteStorageDirName[] =
@@ -34,6 +41,10 @@ StagedSiteStorage StageSiteStorage(const base::FilePath& source_profile, const b
 // profile's Local Storage didn't open, a write or move failed) stays for the next launch, a few launches at most. Runs
 // before profiles load (its LevelDB files are closed then). Blocking.
 void MergePendingSiteStorage(const base::FilePath& user_data_dir);
+
+// Clearing cookies and site data from `since` on (base::Time() for all time) drops the batches `profile_dir` staged or
+// touched since then, so the next launch doesn't merge them back. Blocking.
+void DeletePendingSiteStorage(const base::FilePath& profile_dir, base::Time since);
 
 }  // namespace clu
 

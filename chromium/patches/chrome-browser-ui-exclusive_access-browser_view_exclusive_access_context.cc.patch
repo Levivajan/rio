@@ -1,0 +1,24 @@
+diff --git a/chrome/browser/ui/exclusive_access/browser_view_exclusive_access_context.cc b/chrome/browser/ui/exclusive_access/browser_view_exclusive_access_context.cc
+index e61cc605a118de1dba05a1758de08569f6e78db2..48571d5f96d498db50709fb245d940518042e6b0 100644
+--- a/chrome/browser/ui/exclusive_access/browser_view_exclusive_access_context.cc
++++ b/chrome/browser/ui/exclusive_access/browser_view_exclusive_access_context.cc
+@@ -19,6 +19,7 @@
+ #include "chrome/browser/ui/views/frame/browser_frame_view.h"
+ #include "chrome/browser/ui/views/frame/browser_view.h"
+ #include "chrome/browser/ui/views/frame/top_container_view.h"
++#include "clu/browser/ui/views/frame/clu_shell_hooks.h"  // nogncheck
+ #include "ui/base/ui_base_features.h"
+ #include "ui/display/screen.h"
+ #include "ui/display/types/display_constants.h"
+@@ -68,8 +69,10 @@ Profile* BrowserViewExclusiveAccessContext::GetProfile() {
+   return browser_window_->GetProfile();
+ }
+ 
++// Clu: a window showing in another window's full screen counts as full screen.
+ bool BrowserViewExclusiveAccessContext::IsFullscreen() const {
+-  return browser_view_->IsFullscreen();
++  return browser_view_->IsFullscreen() ||
++         clu::IsInJoinedFullScreen(&browser_window_.get());
+ }
+ 
+ void BrowserViewExclusiveAccessContext::UpdateUIForTabFullscreen() {

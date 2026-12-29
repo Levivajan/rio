@@ -1,4 +1,4 @@
-// Shared controls (docs/chromium/ui-polish.md): the one Button, Select, Input, Toggle, Card and Row every surface Rio
+// Shared controls: the one Button, Select, Input, Toggle, Card and Row every surface Rio
 // draws itself uses, so a control has one height, one hairline and one color family per mode. Styles are in
 // controls.css and their values in tokens.css (the control and page tokens).
 import type { ButtonHTMLAttributes, HTMLAttributes, InputHTMLAttributes, ReactNode, Ref, SelectHTMLAttributes } from 'react'

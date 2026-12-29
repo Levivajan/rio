@@ -1,6 +1,7 @@
-// The Ask row and Shift+Enter in the bar's state (docs/chromium/parity-command.md).
+// The Ask row and Shift+Enter in the bar's state.
 import { act, renderHook, waitFor } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
+import type { CommandMode } from '../../../shared/ipc/command'
 import type { Json } from '../../../shared/types'
 import { barState, callsOf, hist, installBar, SESSION, WIN } from './testing'
 import { ASK_KEY, useCommandBar, type KeyLike } from './useCommandBar'
@@ -8,10 +9,10 @@ import { ASK_KEY, useCommandBar, type KeyLike } from './useCommandBar'
 const key = (k: string, mods: Partial<KeyLike> = {}) => ({ key: k, preventDefault: vi.fn(), ...mods })
 const typed = { insertedAtEnd: true, composing: false }
 
-function setup(global: Record<string, Json> = {}, history = [hist('https://soup.example/', 'Weeknight soup')]) {
+function setup(global: Record<string, Json> = {}, history = [hist('https://soup.example/', 'Weeknight soup')], mode: CommandMode = 'new-tab') {
   const stub = installBar({ history, suggest: (q) => [`${q} recipe`, `${q} ideas`] })
   const hook = renderHook(() => useCommandBar(WIN))
-  const state = barState()
+  const state = barState({ mode })
   state.settings.global = { ...state.settings.global, ...global }
   stub.push(state)
   return { ...stub, state, hook, bar: () => hook.result.current }
@@ -77,6 +78,16 @@ describe('useCommandBar: the Ask row', () => {
     const back = key('Backspace')
     act(() => bar().keyDown(back))
     expect(back.preventDefault).toHaveBeenCalled()
+    expect(bar().askMode).toBeNull()
+  })
+
+  it('Ask Assistant… opens the bar on the saved assistant’s prompt; Backspace leaves it', () => {
+    const { bar } = setup({ 'ai.askAssistant': 'claude' }, [], 'ask')
+    expect(bar().askMode?.id).toBe('claude')
+    act(() => bar().input('why?', typed))
+    expect(bar().rows[0]?.result).toEqual({ kind: 'navigate', url: 'https://claude.ai/new?q=why%3F' })
+    act(() => bar().input('', typed))
+    act(() => bar().keyDown(key('Backspace')))
     expect(bar().askMode).toBeNull()
   })
 

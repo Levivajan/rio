@@ -21,17 +21,17 @@ test('open shows the icon and the dimmed name; closed shows > and only the selec
   await ui.frameDoc().evaluate((id) => window.clu.tabs.activate({ tabId: id }), selected)
   await expect.poll(async () => (await state(ui)).windows[WINDOW]?.activeTabId).toBe(selected)
   for (const id of pinned) await expect(ui.frame.locator(`[data-tab-id="${id}"]`)).toBeVisible()
-  // Open, at rest: the name is the dimmed label color and the chevron is hidden.
+  // Open, at rest: the name is the dimmed label color and the chevron is faded out (.clu-reveal).
   await ui.page.mouse.move(600, 500)
   await expect(header).toHaveAttribute('data-collapsed', 'false')
   await expect(header.locator('.clu-space-header-name')).toHaveCSS('color', /rgba\(\d+, \d+, \d+, 0\.\d+\)/)
-  await expect(header.locator('.clu-space-header-toggle')).toBeHidden()
+  await expect(header.locator('.clu-space-header-toggle')).toHaveCSS('opacity', '0')
 
   await header.locator('.clu-space-header-name').click()
   await expect(header).toHaveAttribute('data-collapsed', 'true')
   expect((await state(ui)).spaces[HOME]?.pinnedCollapsed).toBe(true)
   await ui.page.mouse.move(600, 500)
-  await expect(header.locator('.clu-space-header-toggle')).toBeVisible()
+  await expect(header.locator('.clu-space-header-toggle')).toHaveCSS('opacity', '1')
   await expect(header.locator('.clu-space-header-toggle')).toHaveAttribute('aria-label', 'Show pinned tabs')
   // Every pinned row hides except the selected one.
   await expect(ui.frame.locator(`[data-tab-id="${selected}"]`)).toBeVisible()

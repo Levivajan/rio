@@ -8,9 +8,10 @@ export type SwitchTile = { tint: 'blue' | 'green' | 'red' | 'magenta'; glyph: Re
 
 /**
  * A row with a macOS switch for a global boolean setting; the switch shows the saved value, or the default. `info` adds
- * the design's circled i after the label, its text as the tooltip; `tile` the colored icon tile before it.
+ * a circled i after the label, its text as the tooltip; `tile` the colored icon tile before it; `disabled` keeps the saved
+ * value in view while another switch makes it moot.
  */
-export function SwitchRow({ settingKey, label, note, info, tile }: { settingKey: string; label: ReactNode; note?: ReactNode; info?: string; tile?: SwitchTile }) {
+export function SwitchRow({ settingKey, label, note, info, tile, disabled }: { settingKey: string; label: ReactNode; note?: ReactNode; info?: string; tile?: SwitchTile; disabled?: boolean }) {
   const { value, error, set } = useSetting(settingKey, 'global')
   const id = useId()
   const shown = info ? (
@@ -34,7 +35,7 @@ export function SwitchRow({ settingKey, label, note, info, tile }: { settingKey:
   ) : shown
   return (
     <Row label={withTile} labelId={`${id}-label`} hint={error ?? note} hintId={`${id}-hint`} hintRole={error ? 'alert' : undefined}>
-      <Toggle label={typeof label === 'string' ? label : settingKey} checked={value === true} onChange={(next) => set(next)} aria-describedby={error || note ? `${id}-hint` : undefined} />
+      <Toggle label={typeof label === 'string' ? label : settingKey} checked={value === true} disabled={disabled} onChange={(next) => set(next)} aria-describedby={error || note ? `${id}-hint` : undefined} />
     </Row>
   )
 }

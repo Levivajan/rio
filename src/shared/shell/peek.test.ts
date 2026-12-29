@@ -208,6 +208,33 @@ describe('peek held by the Library or the pop-up', () => {
     expect(expire).toHaveBeenCalledTimes(1)
   })
 
+  it('a native menu opened from it: the leave its closing sends starts no grace; the next enter brings the grace back', () => {
+    const expire = vi.fn()
+    const h = createPeekHover(expire)
+    h.enter()
+    h.menuOpened()
+    h.leave() // the menu closed (Reveal Tab ran) with the pointer still on the panel
+    vi.advanceTimersByTime(10_000)
+    expect(expire).not.toHaveBeenCalled()
+    expect(h.hovered).toBe(false)
+    h.enter()
+    h.leave()
+    vi.advanceTimersByTime(PEEK_GRACE_MS - 1)
+    expect(expire).not.toHaveBeenCalled()
+    vi.advanceTimersByTime(1)
+    expect(expire).toHaveBeenCalledTimes(1)
+  })
+
+  it('a native menu opening stops a running grace', () => {
+    const expire = vi.fn()
+    const h = createPeekHover(expire)
+    h.leave()
+    vi.advanceTimersByTime(PEEK_GRACE_MS - 10)
+    h.menuOpened()
+    vi.advanceTimersByTime(10_000)
+    expect(expire).not.toHaveBeenCalled()
+  })
+
   it('a hold stops a running grace, and a child closing under a hold does not release it', () => {
     const expire = vi.fn()
     const h = createPeekHover(expire)

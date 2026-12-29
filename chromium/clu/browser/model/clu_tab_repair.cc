@@ -162,6 +162,22 @@ RepairResult RepairRows(const std::vector<RawTabRow>& rows,
       n.split_id.reset();
       field_junk = true;
     }
+    // Whether the group exists and sits together is CluTabTree::Load()'s to mend; whether the container exists is
+    // CluModelService's.
+    if (raw.group_id && !raw.group_id->empty()) {
+      if (IsUuidV4(*raw.group_id)) {
+        n.group_id = *raw.group_id;
+      } else {
+        field_junk = true;
+      }
+    }
+    if (raw.container_id && !raw.container_id->empty()) {
+      if (IsUuidV4(*raw.container_id)) {
+        n.container_id = *raw.container_id;
+      } else {
+        field_junk = true;
+      }
+    }
     if (!Whole(raw.last_active_at) || n.last_active_at < 0 ||
         n.last_active_at > now) {
       n.last_active_at = std::clamp<int64_t>(n.last_active_at, 0, now);

@@ -1,0 +1,15 @@
+diff --git a/chrome/browser/resources/settings/languages_page/languages_page_index.html.ts b/chrome/browser/resources/settings/languages_page/languages_page_index.html.ts
+--- a/chrome/browser/resources/settings/languages_page/languages_page_index.html.ts
++++ b/chrome/browser/resources/settings/languages_page/languages_page_index.html.ts
+@@ -17,7 +17,10 @@ export function getHtml(this: SettingsLanguagesPageIndexElement) {
+   <settings-spell-check-page slot="view" id="spellCheck">
+   </settings-spell-check-page>
+ 
+-  <settings-translate-page slot="view" id="translate"></settings-translate-page>
++  <!-- Clu: no Google Translate section: Rio translates on the Mac, and its
++       language lists are in rio://settings, Advanced. The view stays, empty,
++       because languages_page_index.ts switches to it. -->
++  <div slot="view" id="translate"></div>
+ 
+ <if expr="not is_macosx">
+   <settings-edit-dictionary-page slot="view" id="editDictionary"

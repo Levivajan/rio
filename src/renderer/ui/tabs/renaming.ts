@@ -1,4 +1,4 @@
-// Inline rename of the tabs module (02-tabs.md F3): which sidebar row shows its rename field. Set by a double-click or by a
+// Inline rename of the tabs module: which sidebar row shows its rename field. Set by a double-click or by a
 // menu answer (Rename, New Folder, New Folder Inside), so a folder created in main enters rename as soon as its row mounts.
 import { useSyncExternalStore } from 'react'
 import { clu } from '../../common/clu'
@@ -26,6 +26,12 @@ export const useAnyRenaming = (): boolean => useSyncExternalStore(subscribe, () 
  * New Folder or New Folder Inside pick starts inline rename. */
 export async function openRowMenu(nodeId: string, x: number, y: number, tabIds?: string[]): Promise<void> {
   const r = await clu().tabs.openMenu({ menu: 'row', nodeId, anchor: { x, y }, light: menuLight(), ...(tabIds && tabIds.length > 1 ? { tabIds } : {}) })
+  if (r.ok && r.value.rename) setRenaming(r.value.rename)
+}
+
+/** Opens a tab group's menu: its colors, Rename, New Tab in Group, Ungroup and Close. */
+export async function openGroupMenu(groupId: string, x: number, y: number): Promise<void> {
+  const r = await clu().tabs.openMenu({ menu: 'group', nodeId: groupId, anchor: { x, y }, light: menuLight() })
   if (r.ok && r.value.rename) setRenaming(r.value.rename)
 }
 

@@ -10,6 +10,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "base/check.h"
@@ -34,17 +35,21 @@
 #include "chrome/browser/themes/theme_service_factory.h"
 #include "chrome/browser/ui/browser_commands.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/exclusive_access/exclusive_access_manager.h"
+#include "chrome/browser/ui/exclusive_access/fullscreen_controller.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
 #include "chrome/browser/ui/views/frame/multi_contents_view.h"
 #include "chrome/test/base/in_process_browser_test.h"
 #include "chrome/test/base/ui_test_utils.h"
 #include "clu/browser/commands/clu_command_routes.h"
+#include "clu/browser/site/clu_site_key.h"
 #include "clu/browser/ui/views/frame/clu_layout.h"
 #include "clu/browser/ui/views/frame/clu_look.h"
 #include "clu/browser/ui/views/frame/clu_look_tokens.h"
 #include "clu/browser/ui/views/frame/clu_shell.h"
 #include "clu/browser/ui/views/frame/clu_shell_hooks.h"
+#include "clu/browser/ui/webui/clu_window_site.h"
 #include "components/viz/common/frame_sinks/copy_output_result.h"
 #include "components/web_modal/web_contents_modal_dialog_host.h"
 #include "content/public/browser/render_widget_host_view.h"
@@ -70,7 +75,7 @@
 #include "ui/views/widget/widget.h"
 #include "url/gurl.h"
 
-// CluLook*: the M11 "Done when" row (docs/chromium/PLAN.md section 6) in the real browser. The native side (traffic
+// CluLook*: the look in the real browser. The native side (traffic
 // lights, the page view's inset and radius, dialogs, the find bar, Chromium's colors) is read from Chromium; the
 // frame and overlay WebUIs run the same probes as the WebUI harness (clu/test/data/look/measure.js), with pixels from
 // a copy of their surfaces. Every reading is judged here against clu_look_tokens.h, and written with its screenshot to
@@ -79,6 +84,11 @@
 // AppKit's private reveal amount, which it sets on each step of the full-screen titlebar's slide.
 @interface NSTitlebarAccessoryViewController ()
 - (void)setRevealAmount:(double)revealAmount;
+@end
+
+// The window radius AppKit draws the browser window's corners with (BrowserWindowFrame, patched for Rio).
+@interface NSView (CluWindowCornerRadius)
+- (CGFloat)_getCachedWindowCornerRadius;
 @end
 
 namespace clu {
@@ -151,7 +161,8 @@ std::optional<SkColor> Sample(const SkBitmap& bitmap, double scale, double x,
       if (px < 0 || py < 0 || px >= bitmap.width() || py >= bitmap.height()) {
         continue;
       }
-      const SkColor c = bitmap.getColor(px, py);
+      // The overlay's surface is see-through: its pixels show over the white page card.
+      const SkColor c = Blend(bitmap.getColor(px, py), SK_ColorWHITE);
       r += SkColorGetR(c);
       g += SkColorGetG(c);
       b += SkColorGetB(c);
@@ -174,8 +185,16 @@ class CluLookBrowserTest : public InProcessBrowserTest {
     embedded_test_server()->ServeFilesFromSourceDirectory("clu/test/data");
     ASSERT_TRUE(embedded_test_server()->Start());
     ASSERT_TRUE(CluShell::From(browser()));
+    // 127.0.0.1 is a local site, so it starts in Developer Mode, whose strip moves the card down by a band
+    //. The targets are a page without it.
+    const std::optional<std::string> site =
+        SiteKey(embedded_test_server()->GetURL("/"));
+    ASSERT_TRUE(site);
+    CluWindowSite::SetDevMode(*site, false);
     // The targets are set for a 1280 x 800 window; the window-relative ones (the command bar's place) use it.
-    browser()->GetWindow()->SetBounds(gfx::Rect(40, 40, 1280, 800));
+    browser()->GetWindow()->SetBounds(
+        gfx::Rect(browser()->GetWindow()->GetBounds().origin(),
+                  gfx::Size(1280, 800)));
     views::test::RunScheduledLayout(&browser_view());
     ASSERT_TRUE(content::WaitForLoadStop(shell().frame_contents()));
     ASSERT_TRUE(content::WaitForLoadStop(shell().overlay_contents()));
@@ -187,6 +206,12 @@ class CluLookBrowserTest : public InProcessBrowserTest {
   }
   NSWindow* ns_window() {
     return browser_view().GetWidget()->GetNativeWindow().GetNativeNSWindow();
+  }
+  CGFloat WindowCornerRadius() {
+    NSView* frame = ns_window().contentView.superview;
+    return [frame respondsToSelector:@selector(_getCachedWindowCornerRadius)]
+               ? [frame _getCachedWindowCornerRadius]
+               : -1;
   }
 
   void OpenTabs() {
@@ -362,9 +387,13 @@ class CluLookBrowserTest : public InProcessBrowserTest {
         const SkColor base = t.base == look::TargetBase::kTint    ? tint
                              : t.base == look::TargetBase::kPanel ? look::kLight.cmd_bg
                                                                   : SK_ColorWHITE;
-        const SkColor want = t.unit == look::TargetUnit::kTintShare
-                                 ? TintOverWhite(tint, t.value)
-                                 : Blend(t.color, base);
+        // The command bar lets 11% through, here the page card under the 12% scrim.
+        const bool panel = t.key == "command.panel";
+        const SkColor want =
+            t.unit == look::TargetUnit::kTintShare ? TintOverWhite(tint, t.value)
+            : panel ? Blend(SkColorSetA(t.color, 227),
+                            Blend(SkColorSetA(SK_ColorBLACK, 31), base))
+                    : Blend(t.color, base);
         const std::optional<SkColor> got = ColorOf(reading);
         pass = got && ChannelDelta(*got, want) <= t.tolerance;
         expected = base::StringPrintf("#%06x", want & 0xFFFFFFu);
@@ -453,6 +482,67 @@ IN_PROC_BROWSER_TEST_F(CluLookBrowserTest,
   shell().ToggleFocusMode();
 }
 
+// A video in full screen fills the screen edge to edge with square corners. With a camera housing, macOS 26 puts a
+// full-screen window under the menu bar's band and rounds its top corners with the frame's radius,
+// Rio's 16.5, and the space's tint showed in them. In full screen the window has none, for the site's own button from a
+// window and from a ⌃⌘F full-screen window with the sidebar shown or hidden; leaving gives back the card and the
+// window's corners exactly.
+IN_PROC_BROWSER_TEST_F(CluLookBrowserTest, CluLookAVideoInFullScreenHasSquareCorners) {
+  if (@available(macOS 26, *)) {
+  } else {
+    GTEST_SKIP() << "the frame's radius is AppKit's own before macOS 26";
+  }
+  OpenTabs();
+  content::WebContents* page = browser()->tab_strip_model()->GetActiveWebContents();
+  FullscreenController* controller =
+      ExclusiveAccessManager::From(browser())->fullscreen_controller();
+  EXPECT_FLOAT_EQ(WindowCornerRadius(), look::kWindowCornerRadius);
+
+  const auto page_full_screen = [&](const std::string& where) {
+    ASSERT_TRUE(content::ExecJs(page, "document.documentElement.requestFullscreen()"));
+    ASSERT_TRUE(base::test::RunUntil([&] {
+      views::test::RunScheduledLayout(&browser_view());
+      return controller->IsTabFullscreen() && shell().chrome_state().fullscreen &&
+             shell().chrome_state().content_fullscreen && browser()->GetWindow()->IsFullscreen();
+    })) << where;
+    EXPECT_FLOAT_EQ(WindowCornerRadius(), 0) << where;
+    EXPECT_EQ(shell().layout().radius, 0.f) << where;
+    EXPECT_EQ(browser_view().multi_contents_view()->bounds(), browser_view().GetLocalBounds()) << where;
+    EXPECT_TRUE(browser_view().multi_contents_view()->GetBackgroundRadii().IsEmpty()) << where;
+    ASSERT_TRUE(content::ExecJs(page, "document.exitFullscreen()"));
+    ASSERT_TRUE(base::test::RunUntil([&] {
+      views::test::RunScheduledLayout(&browser_view());
+      return !controller->IsWindowFullscreenForTabOrPending() && !shell().chrome_state().content_fullscreen;
+    })) << where;
+    EXPECT_EQ(shell().layout().radius, look::kCardRadius) << where;
+    EXPECT_FLOAT_EQ(browser_view().multi_contents_view()->GetBackgroundRadii().upper_left(), look::kCardRadius)
+        << where;
+  };
+
+  // The site's button from a window: back in the window, its corners come back.
+  page_full_screen("from a window");
+  ASSERT_TRUE(base::test::RunUntil([&] { return !browser()->GetWindow()->IsFullscreen(); }));
+  ASSERT_TRUE(base::test::RunUntil([&] { return WindowCornerRadius() == look::kWindowCornerRadius; }));
+  views::test::RunScheduledLayout(&browser_view());
+  EXPECT_EQ(browser_view().multi_contents_view()->x(), shell().layout().effective_width);
+
+  // ⌃⌘F: the window in full screen has no corners, the card keeps its own.
+  ui_test_utils::ToggleFullscreenModeAndWait(browser());
+  EXPECT_FLOAT_EQ(WindowCornerRadius(), 0);
+  page_full_screen("from a full-screen window");
+  EXPECT_TRUE(browser()->GetWindow()->IsFullscreen());
+  EXPECT_EQ(browser_view().multi_contents_view()->x(), shell().layout().effective_width);
+  ASSERT_TRUE(chrome::ExecuteCommand(browser(), FindCommand("sidebar.toggle")->idc));
+  ASSERT_TRUE(base::test::RunUntil([&] { return !shell().sidebar_anim(); }));
+  page_full_screen("from a full-screen window, sidebar hidden");
+  views::test::RunScheduledLayout(&browser_view());
+  EXPECT_EQ(browser_view().multi_contents_view()->x(), look::kCardInset);
+  ASSERT_TRUE(chrome::ExecuteCommand(browser(), FindCommand("sidebar.toggle")->idc));
+  ASSERT_TRUE(base::test::RunUntil([&] { return !shell().sidebar_anim(); }));
+  ui_test_utils::ToggleFullscreenModeAndWait(browser());
+  EXPECT_FLOAT_EQ(WindowCornerRadius(), look::kWindowCornerRadius);
+}
+
 IN_PROC_BROWSER_TEST_F(CluLookBrowserTest,
                        CluLookTrafficLightsSitOnTheTopRowAndFollowTheSidebar) {
   // macOS lays the buttons out from the titlebar height Clu gives it (clu::GetTitlebarHeight).
@@ -535,6 +625,52 @@ IN_PROC_BROWSER_TEST_F(CluLookBrowserTest,
   }));
 }
 
+// Mid-slide the bar window's top trailed the menu bar (one frame had the bar 12 pt down over a row
+// that had not moved, others the window buttons up to 8 pt off the row). On every step of AppKit's slide the row now
+// follows the menu bar itself, the reveal amount times the menu bar's height measured when the reveal completed, in
+// and out, and the card under the buttons never rises above the row.
+IN_PROC_BROWSER_TEST_F(CluLookBrowserTest,
+                       CluLookFullScreenRowFollowsTheMenuBarOnEveryStep) {
+  auto watcher = [&]() -> NSTitlebarAccessoryViewController* {
+    for (NSTitlebarAccessoryViewController* c in ns_window()
+             .titlebarAccessoryViewControllers) {
+      if ([NSStringFromClass([c class])
+              isEqualToString:@"CluTitlebarRevealController"]) {
+        return c;
+      }
+    }
+    return nil;
+  };
+  ui_test_utils::ToggleFullscreenModeAndWait(browser());
+  ASSERT_TRUE(base::test::RunUntil([&] { return shell().chrome_state().fullscreen; }));
+  views::test::RunScheduledLayout(&browser_view());
+  NSTitlebarAccessoryViewController* reveal = watcher();
+  ASSERT_TRUE(reveal);
+  [reveal setRevealAmount:1];
+  NSWindow* bar = reveal.view.window;
+  if (!bar || bar == ns_window()) {
+    [reveal setRevealAmount:0];
+    return;
+  }
+  const CGFloat menu_bar = std::clamp<CGFloat>(
+      NSMaxY(ns_window().frame) - NSMaxY(bar.frame), 0, 200);
+  EXPECT_NEAR(shell().titlebar_reveal(), menu_bar, 0.5);
+  for (double amount : {0.9, 0.6, 0.25, 0.05, 0.25, 0.6, 0.9}) {
+    [reveal setRevealAmount:amount];
+    EXPECT_NEAR(shell().titlebar_reveal(), amount * menu_bar, 0.5)
+        << "reveal " << amount;
+    EXPECT_GE(shell().titlebar_cover(), shell().titlebar_reveal());
+    // The docked card moves with the row on the same step.
+    EXPECT_EQ(shell().layout().page_rect.y(),
+              kCardInset + shell().titlebar_reveal());
+  }
+  [reveal setRevealAmount:1];
+  EXPECT_NEAR(shell().titlebar_reveal(), menu_bar, 0.5);
+  [reveal setRevealAmount:0];
+  EXPECT_EQ(shell().titlebar_reveal(), 0);
+  EXPECT_EQ(shell().titlebar_cover(), 0);
+}
+
 // In full screen, when the pointer at the top brings out macOS's bar (the menu bar and the titlebar with the
 // window buttons), the top row moves down with it and stays usable, and goes back up as the bar hides. The window
 // hears the slide through a titlebar accessory only while it is in its own full screen.
@@ -566,18 +702,66 @@ IN_PROC_BROWSER_TEST_F(CluLookBrowserTest,
   const double rest =
       content::EvalJs(shell().frame_contents(), kToggleTop).ExtractDouble();
 
-  // AppKit's slide: fully out, the bar's window height is covered; back in, nothing.
+  // AppKit's slide: fully out, the menu bar part of the bar's window is covered; back in, nothing.
   [reveal setRevealAmount:1];
   NSWindow* bar = reveal.view.window;
   if (bar && bar != ns_window()) {
-    EXPECT_GT(shell().titlebar_reveal(), 0);
-    EXPECT_NEAR(shell().titlebar_reveal(), NSHeight(bar.frame), 1);
+    // The bar is clear, never a white or grey band: the sidebar's tint and the page card show through it,
+    // and the window buttons sit on them in the top row, which moves down by the menu bar only.
+    EXPECT_FALSE(bar.opaque);
+    EXPECT_EQ(bar.backgroundColor.alphaComponent, 0);
+    std::vector<NSView*> views = {bar.contentView};
+    while (!views.empty()) {
+      NSView* view = views.back();
+      views.pop_back();
+      // A hidden view draws nothing of what is in it.
+      if (view.hidden) {
+        continue;
+      }
+      EXPECT_FALSE([view isKindOfClass:[NSVisualEffectView class]])
+          << NSStringFromClass([view class]).UTF8String;
+      for (NSView* child in view.subviews) {
+        views.push_back(child);
+      }
+    }
+    NSButton* close = [ns_window() standardWindowButton:NSWindowCloseButton];
+    ASSERT_EQ(close.window, bar);
+    const NSRect button =
+        [bar convertRectToScreen:[close convertRect:close.bounds toView:nil]];
+    // The row moves by exactly the menu bar's height on this screen, the bar window's top edge, never by more.
+    const CGFloat menu_bar = NSMaxY(ns_window().frame) - NSMaxY(bar.frame);
+    EXPECT_NEAR(shell().titlebar_reveal(), std::max<CGFloat>(0, menu_bar), 0.5);
+    if (NSScreen* screen = ns_window().screen) {
+      EXPECT_LE(shell().titlebar_reveal(),
+                std::lround(NSMaxY(screen.frame) - NSMaxY(bar.frame)));
+    }
+    // The buttons stay in the sidebar's row, never on the card.
+    EXPECT_LE(NSMaxX(button) - NSMinX(ns_window().frame),
+              shell().layout().page_rect.x());
+    // The frame's row, moved by the published reveal, centers its sidebar toggle on the buttons'
+    // line (kTopRowCenter and the frame's --top-row-y and --top-row-h come from one look token).
+    const std::string revealed = base::NumberToString(shell().titlebar_reveal());
+    EXPECT_TRUE(base::test::RunUntil([&] {
+      return content::EvalJs(shell().frame_contents(),
+                             "document.querySelector('[data-surface=\"top-row\"]')"
+                             "?.dataset.titlebarReveal ?? ''")
+                 .ExtractString() == revealed;
+    }));
+    const double toggle_center =
+        content::EvalJs(shell().frame_contents(), R"((() => {
+            const r = document.querySelector('[data-shell="sidebar-toggle"]').getBoundingClientRect();
+            return r.top + r.height / 2;
+          })())")
+            .ExtractDouble();
+    EXPECT_NEAR(toggle_center, shell().titlebar_reveal() + kTopRowCenter, 1);
+    // And the window buttons on the bar center on that same line, AppKit's own titlebar kept at Rio's height.
+    EXPECT_NEAR(toggle_center, NSMaxY(ns_window().frame) - NSMidY(button), 1);
   }
   [reveal setRevealAmount:0];
   EXPECT_EQ(shell().titlebar_reveal(), 0);
 
   // The frame follows the published height: 52 pt covered moves the row 52 down, where a click reaches the toggle.
-  shell().SetTitlebarReveal(52);
+  shell().SetTitlebarReveal(52, 99);
   // Published as windows[id].shell.titlebarReveal, which the row reads.
   EXPECT_TRUE(base::test::RunUntil([&] {
     return content::EvalJs(shell().frame_contents(),
@@ -607,7 +791,7 @@ IN_PROC_BROWSER_TEST_F(CluLookBrowserTest,
       return row.bottom <= pill.top + 0.5 && (!tiles || pill.bottom <= tiles.top + 0.5) &&
           !!at && !!at.closest('[data-shell="url-pill"]');
     })())"));
-  shell().SetTitlebarReveal(0);
+  shell().SetTitlebarReveal(0, 0);
   EXPECT_TRUE(base::test::RunUntil([&] {
     return std::abs(content::EvalJs(shell().frame_contents(), kToggleTop)
                         .ExtractDouble() -
@@ -619,8 +803,481 @@ IN_PROC_BROWSER_TEST_F(CluLookBrowserTest,
   ASSERT_TRUE(base::test::RunUntil([&] { return !shell().chrome_state().fullscreen; }));
   views::test::RunScheduledLayout(&browser_view());
   EXPECT_FALSE(watcher());
-  shell().SetTitlebarReveal(30);
+  shell().SetTitlebarReveal(30, 77);
   EXPECT_EQ(shell().titlebar_reveal(), 0);
+  EXPECT_EQ(shell().titlebar_cover(), 0);
+}
+
+// A 30 pt menu bar must not move the docked sidebar and card by less (a row centered on the buttons moves only 23
+// pt), nor a hidden or floating sidebar's card by 124 pt (the bar window's bottom, 104 pt below the menu bar).
+// Through AppKit's own slide, the row and the docked card, with or without toolbar mode's band, move by exactly the
+// menu bar's height on this screen, read from the bar window's top edge, and a hidden sidebar's card clears the menu
+// bar and the buttons' row only, never the whole bar window.
+IN_PROC_BROWSER_TEST_F(CluLookBrowserTest,
+                       CluLookFullScreenMovesByExactlyTheMenuBarHeight) {
+  OpenTabs();
+  ui_test_utils::ToggleFullscreenModeAndWait(browser());
+  ASSERT_TRUE(base::test::RunUntil([&] { return shell().chrome_state().fullscreen; }));
+  views::test::RunScheduledLayout(&browser_view());
+  NSTitlebarAccessoryViewController* reveal = nil;
+  for (NSTitlebarAccessoryViewController* c in ns_window()
+           .titlebarAccessoryViewControllers) {
+    if ([NSStringFromClass([c class])
+            isEqualToString:@"CluTitlebarRevealController"]) {
+      reveal = c;
+    }
+  }
+  ASSERT_TRUE(reveal);
+  [reveal setRevealAmount:1];
+  NSWindow* bar = reveal.view.window;
+  if (bar && bar != ns_window()) {
+    const int menu_bar = static_cast<int>(std::lround(std::max<CGFloat>(
+        0, NSMaxY(ns_window().frame) - NSMaxY(bar.frame))));
+    EXPECT_EQ(shell().titlebar_reveal(), menu_bar);
+    views::test::RunScheduledLayout(&browser_view());
+    // Docked: the card moves by the menu bar exactly, and so does toolbar mode's band and card.
+    EXPECT_EQ(shell().layout().page_rect.y(), kCardInset + menu_bar);
+    EXPECT_EQ(browser_view().multi_contents_view()->y(), kCardInset + menu_bar);
+    shell().SetToolbar(true);
+    views::test::RunScheduledLayout(&browser_view());
+    EXPECT_EQ(shell().layout().page_rect.y(),
+              kCardInset + kToolbarHeight + menu_bar);
+    shell().SetToolbar(false);
+
+    // Hidden (and floating over it): the card clears the buttons, and never reaches the bar window's bottom when
+    // that window is taller than the buttons' row.
+    ASSERT_TRUE(chrome::ExecuteCommand(browser(), FindCommand("sidebar.toggle")->idc));
+    ASSERT_TRUE(base::test::RunUntil([&] { return !shell().sidebar_anim(); }));
+    views::test::RunScheduledLayout(&browser_view());
+    NSButton* close = [ns_window() standardWindowButton:NSWindowCloseButton];
+    if (close.window == bar) {
+      const NSRect button =
+          [bar convertRectToScreen:[close convertRect:close.bounds toView:nil]];
+      const CGFloat button_bottom = NSMaxY(ns_window().frame) - NSMinY(button);
+      EXPECT_LE(button_bottom, shell().layout().page_rect.y());
+      EXPECT_LE(shell().titlebar_cover(),
+                std::lround(NSMaxY(ns_window().frame) - NSMinY(bar.frame)));
+      EXPECT_LE(shell().titlebar_cover(),
+                menu_bar + 2 * std::lround(button_bottom - menu_bar));
+    }
+  }
+  [reveal setRevealAmount:0];
+  EXPECT_EQ(shell().titlebar_reveal(), 0);
+  EXPECT_EQ(shell().titlebar_cover(), 0);
+}
+
+// Left alone, AppKit's full-screen titlebar centers the window buttons 16.5 pt below the menu bar, 7 pt above the
+// moved row's sidebar toggle, back and forward, and its bar window reaches 104 pt below the menu bar. Through
+// AppKit's own slide, the window keeps Rio's titlebar height on the bar, so the buttons' center equals the row
+// controls' center in docked and toolbar mode and over a hidden sidebar (the floating sidebar's row moves by the same
+// titlebar_reveal), and the bar window adds no visible band: clear, no material, no shadow, and no card moves by its
+// bottom edge.
+IN_PROC_BROWSER_TEST_F(CluLookBrowserTest,
+                       CluLookFullScreenWindowButtonsSitOnTheRowWithNoBand) {
+  OpenTabs();
+  EXPECT_EQ(true, content::EvalJs(shell().frame_contents(),
+                                  content::JsReplace(kWaitForSelector,
+                                                     "[data-shell=\"sidebar-toggle\"]")));
+  ui_test_utils::ToggleFullscreenModeAndWait(browser());
+  ASSERT_TRUE(base::test::RunUntil([&] { return shell().chrome_state().fullscreen; }));
+  views::test::RunScheduledLayout(&browser_view());
+  NSTitlebarAccessoryViewController* reveal = nil;
+  for (NSTitlebarAccessoryViewController* c in ns_window()
+           .titlebarAccessoryViewControllers) {
+    if ([NSStringFromClass([c class])
+            isEqualToString:@"CluTitlebarRevealController"]) {
+      reveal = c;
+    }
+  }
+  ASSERT_TRUE(reveal);
+  [reveal setRevealAmount:1];
+  NSWindow* bar = reveal.view.window;
+  NSButton* close = [ns_window() standardWindowButton:NSWindowCloseButton];
+  if (!bar || bar == ns_window() || close.window != bar) {
+    return;
+  }
+  auto button_center = [&] {
+    const NSRect button =
+        [bar convertRectToScreen:[close convertRect:close.bounds toView:nil]];
+    return NSMaxY(ns_window().frame) - NSMidY(button);
+  };
+  const CGFloat menu_bar =
+      std::max<CGFloat>(0, NSMaxY(ns_window().frame) - NSMaxY(bar.frame));
+  // The titlebar on the bar keeps Rio's height: the buttons center kTrafficLightCenterY below the menu bar, as they
+  // center below the window's top outside full screen, never AppKit's 16.5.
+  EXPECT_NEAR(button_center() - menu_bar, look::kTrafficLightCenterY, 0.5);
+  // The move stays the menu bar's height.
+  EXPECT_EQ(shell().titlebar_reveal(), std::lround(menu_bar));
+
+  auto toggle_center = [&](const std::string& revealed) {
+    EXPECT_TRUE(base::test::RunUntil([&] {
+      return content::EvalJs(shell().frame_contents(),
+                             "document.querySelector('[data-surface=\"top-row\"]')"
+                             "?.dataset.titlebarReveal ?? ''")
+                 .ExtractString() == revealed;
+    }));
+    return content::EvalJs(shell().frame_contents(), R"((() => {
+        const r = document.querySelector('[data-shell="sidebar-toggle"]').getBoundingClientRect();
+        return r.top + r.height / 2;
+      })())")
+        .ExtractDouble();
+  };
+  const std::string revealed = base::NumberToString(shell().titlebar_reveal());
+  // Docked: the buttons' center is the sidebar toggle's center (back and forward share the row's center).
+  EXPECT_NEAR(button_center(), toggle_center(revealed), 1);
+  EXPECT_NEAR(button_center(), shell().titlebar_reveal() + kTopRowCenter, 1);
+  // Toolbar mode: the sidebar's row keeps the toggle, back and forward, on the buttons' line.
+  shell().SetToolbar(true);
+  views::test::RunScheduledLayout(&browser_view());
+  EXPECT_NEAR(button_center(), toggle_center(revealed), 1);
+  shell().SetToolbar(false);
+
+  // No band: the bar window is clear, with no fill, material or shadow, whatever its height.
+  EXPECT_FALSE(bar.opaque);
+  EXPECT_EQ(bar.backgroundColor.alphaComponent, 0);
+  EXPECT_FALSE(bar.hasShadow);
+  std::vector<NSView*> views = {bar.contentView};
+  while (!views.empty()) {
+    NSView* view = views.back();
+    views.pop_back();
+    // A hidden view draws nothing of what is in it.
+    if (view.hidden) {
+      continue;
+    }
+    NSString* name = NSStringFromClass([view class]);
+    EXPECT_FALSE([view isKindOfClass:[NSVisualEffectView class]] ||
+                 [name containsString:@"TitlebarBackground"] ||
+                 [name containsString:@"TitlebarDecoration"])
+        << name.UTF8String;
+    for (NSView* child in view.subviews) {
+      views.push_back(child);
+    }
+  }
+  // The docked card sits right under the menu bar's move, and a hidden sidebar's card right under Rio's row with the
+  // buttons on it (twice the buttons' center below the menu bar), never at the bar window's bottom.
+  views::test::RunScheduledLayout(&browser_view());
+  EXPECT_EQ(shell().layout().page_rect.y(),
+            kCardInset + shell().titlebar_reveal());
+  ASSERT_TRUE(chrome::ExecuteCommand(browser(), FindCommand("sidebar.toggle")->idc));
+  ASSERT_TRUE(base::test::RunUntil([&] { return !shell().sidebar_anim(); }));
+  views::test::RunScheduledLayout(&browser_view());
+  const CGFloat row_bottom = 2 * button_center() - menu_bar;
+  EXPECT_NEAR(shell().layout().page_rect.y(), row_bottom, 1);
+  EXPECT_NEAR(row_bottom - menu_bar, 2 * look::kTrafficLightCenterY, 1);
+  const CGFloat bar_bottom = NSMaxY(ns_window().frame) - NSMinY(bar.frame);
+  if (bar_bottom > row_bottom + 1) {
+    EXPECT_LT(shell().layout().page_rect.y(), bar_bottom);
+  }
+  // The buttons stay off the card.
+  EXPECT_LE(button_center() + look::kTrafficLightDiameter / 2,
+            shell().layout().page_rect.y());
+  // The floating sidebar's row moves by the same published shift, so its toggle sits on the buttons' line too.
+  EXPECT_NEAR(button_center(), shell().titlebar_reveal() + kTopRowCenter, 1);
+
+  [reveal setRevealAmount:0];
+  EXPECT_EQ(shell().titlebar_reveal(), 0);
+  EXPECT_EQ(shell().titlebar_cover(), 0);
+}
+
+// In full screen with the sidebar hidden or in focus mode there is no sidebar row for the window
+// buttons on the bar macOS slides down. While the bar shows, the page card moves down by exactly what the bar covers
+// (the menu bar plus the buttons' row, measured live from the bar window and the buttons), never a row added on top, and moves back up when the bar goes. The docked sidebar's card moves down by the row's shift, the
+// menu bar's height, with the column, so the menu bar covers none of it.
+IN_PROC_BROWSER_TEST_F(CluLookBrowserTest,
+                       CluLookFullScreenHiddenSidebarCardClearsTheRevealedButtons) {
+  OpenTabs();
+  ui_test_utils::ToggleFullscreenModeAndWait(browser());
+  ASSERT_TRUE(base::test::RunUntil([&] { return shell().chrome_state().fullscreen; }));
+  views::test::RunScheduledLayout(&browser_view());
+  views::Widget* widget = browser_view().GetWidget();
+  static constexpr char kCardTop[] =
+      "document.querySelector('[data-surface=\"page-card\"]')"
+      "?.getBoundingClientRect().top ?? -1";
+  auto card_top_is = [&](int y) {
+    return base::test::RunUntil([&] {
+      return std::abs(content::EvalJs(shell().frame_contents(), kCardTop)
+                          .ExtractDouble() -
+                      y) < 0.5;
+    });
+  };
+
+  // Sidebar shown: the sidebar's row holds the buttons, and the native page and the frame's card move down by the
+  // row's 24 pt shift, below the 24 pt menu bar, and back.
+  shell().SetTitlebarReveal(24, 72);
+  views::test::RunScheduledLayout(&browser_view());
+  EXPECT_EQ(shell().layout().page_rect.y(), kCardInset + 24);
+  EXPECT_EQ(browser_view().multi_contents_view()->y(), kCardInset + 24);
+  EXPECT_TRUE(card_top_is(kCardInset + 24));
+  shell().SetTitlebarReveal(0, 0);
+  views::test::RunScheduledLayout(&browser_view());
+  EXPECT_EQ(browser_view().multi_contents_view()->y(), kCardInset);
+  EXPECT_TRUE(card_top_is(kCardInset));
+
+  ASSERT_TRUE(chrome::ExecuteCommand(browser(), FindCommand("sidebar.toggle")->idc));
+  ASSERT_TRUE(base::test::RunUntil([&] { return !shell().sidebar_anim(); }));
+  views::test::RunScheduledLayout(&browser_view());
+  ASSERT_TRUE(shell().chrome_state().sidebar_hidden);
+  EXPECT_EQ(browser_view().multi_contents_view()->y(), kCardInset);
+  // The buttons stay on the bar in the window's own full screen (the only close and exit buttons now).
+  EXPECT_TRUE(WindowButtonsShownForTesting(widget));
+
+  // AppKit's slide, through the titlebar accessory: the card's top is the menu bar plus the buttons' row, below the
+  // close button.
+  NSTitlebarAccessoryViewController* reveal = nil;
+  for (NSTitlebarAccessoryViewController* c in ns_window()
+           .titlebarAccessoryViewControllers) {
+    if ([NSStringFromClass([c class])
+            isEqualToString:@"CluTitlebarRevealController"]) {
+      reveal = c;
+    }
+  }
+  ASSERT_TRUE(reveal);
+  [reveal setRevealAmount:1];
+  NSWindow* bar = reveal.view.window;
+  NSButton* close = [ns_window() standardWindowButton:NSWindowCloseButton];
+  if (bar && bar != ns_window() && close.window == bar &&
+      shell().titlebar_reveal() > 0) {
+    views::test::RunScheduledLayout(&browser_view());
+    const NSRect button =
+        [bar convertRectToScreen:[close convertRect:close.bounds toView:nil]];
+    const CGFloat button_bottom = NSMaxY(ns_window().frame) - NSMinY(button);
+    // The card clears the menu bar and the buttons' row, never the whole bar window (104 pt).
+    const CGFloat menu_bar = NSMaxY(ns_window().frame) - NSMaxY(bar.frame);
+    const CGFloat center = NSMaxY(ns_window().frame) - NSMidY(button);
+    EXPECT_NEAR(shell().titlebar_reveal(), std::max<CGFloat>(0, menu_bar), 0.5);
+    EXPECT_NEAR(shell().titlebar_cover(), 2 * center - menu_bar, 0.5);
+    EXPECT_LE(shell().titlebar_cover(),
+              NSMaxY(ns_window().frame) - NSMinY(bar.frame));
+    EXPECT_EQ(shell().layout().page_rect.y(),
+              std::max(kCardInset, shell().titlebar_cover()));
+    EXPECT_LE(button_bottom, browser_view().multi_contents_view()->y());
+  }
+  [reveal setRevealAmount:0];
+  EXPECT_EQ(shell().titlebar_reveal(), 0);
+  EXPECT_EQ(shell().titlebar_cover(), 0);
+  views::test::RunScheduledLayout(&browser_view());
+  EXPECT_EQ(browser_view().multi_contents_view()->y(), kCardInset);
+
+  // A published bar moves the native page and the frame's card together by its edge, for a 24 pt and a 37 pt menu
+  // bar, and back.
+  for (const auto [row_shift, edge] : {std::pair(24, 72), std::pair(37, 85)}) {
+    shell().SetTitlebarReveal(row_shift, edge);
+    views::test::RunScheduledLayout(&browser_view());
+    EXPECT_EQ(shell().layout().page_rect,
+              gfx::Rect(kCardInset, edge,
+                        browser_view().width() - 2 * kCardInset,
+                        browser_view().height() - edge - kCardInset));
+    EXPECT_EQ(browser_view().multi_contents_view()->y(), edge);
+    EXPECT_TRUE(card_top_is(edge));
+  }
+  shell().SetTitlebarReveal(0, 0);
+  views::test::RunScheduledLayout(&browser_view());
+  EXPECT_EQ(browser_view().multi_contents_view()->y(), kCardInset);
+  EXPECT_TRUE(card_top_is(kCardInset));
+
+  // Focus mode: the page moves down by the same edge, and back.
+  ASSERT_TRUE(chrome::ExecuteCommand(browser(), FindCommand("sidebar.toggle")->idc));
+  ASSERT_TRUE(base::test::RunUntil([&] { return !shell().sidebar_anim(); }));
+  shell().ToggleFocusMode();
+  ASSERT_TRUE(base::test::RunUntil([&] { return !shell().sidebar_anim(); }));
+  shell().SetTitlebarReveal(37, 85);
+  views::test::RunScheduledLayout(&browser_view());
+  EXPECT_EQ(browser_view().multi_contents_view()->y(), 85);
+  shell().SetTitlebarReveal(0, 0);
+  views::test::RunScheduledLayout(&browser_view());
+  EXPECT_EQ(browser_view().multi_contents_view()->y(), 0);
+  shell().ToggleFocusMode();
+  ASSERT_TRUE(base::test::RunUntil([&] { return !shell().sidebar_anim(); }));
+
+  ui_test_utils::ToggleFullscreenModeAndWait(browser());
+  ASSERT_TRUE(base::test::RunUntil([&] { return !shell().chrome_state().fullscreen; }));
+}
+
+// Toolbar mode and the Developer Mode strip with the sidebar hidden. The band moves down under the
+// revealed bar with the card (the bar's 72 pt edge under a 24 pt menu bar plus kToolbarHeight), so the buttons on the
+// bar sit above the band and the menu bar no longer covers the URL field. With the sidebar shown the band moves down
+// by the row's shift (24 pt under a 24 pt menu bar, 37 under a 37 pt one) beside the row, the card under it.
+IN_PROC_BROWSER_TEST_F(CluLookBrowserTest,
+                       CluLookFullScreenToolbarBandMovesUnderTheRevealedRow) {
+  OpenTabs();
+  ui_test_utils::ToggleFullscreenModeAndWait(browser());
+  ASSERT_TRUE(base::test::RunUntil([&] { return shell().chrome_state().fullscreen; }));
+  shell().SetToolbar(true);
+  views::test::RunScheduledLayout(&browser_view());
+  auto band_top_is = [&](int y) {
+    return base::test::RunUntil([&] {
+      return std::abs(content::EvalJs(
+                          shell().frame_contents(),
+                          "document.querySelector('[data-shell=\"toolbar\"]')"
+                          "?.getBoundingClientRect().top ?? -1")
+                          .ExtractDouble() -
+                      y) < 0.5;
+    });
+  };
+
+  for (const auto [row_shift, edge] : {std::pair(24, 72), std::pair(37, 85)}) {
+    shell().SetTitlebarReveal(row_shift, edge);
+    views::test::RunScheduledLayout(&browser_view());
+    EXPECT_EQ(shell().layout().page_rect.y(),
+              kCardInset + kToolbarHeight + row_shift);
+    EXPECT_EQ(browser_view().multi_contents_view()->y(),
+              kCardInset + kToolbarHeight + row_shift);
+    EXPECT_TRUE(band_top_is(row_shift));
+  }
+  // The Developer Mode strip takes the same band.
+  shell().SetToolbar(false);
+  shell().SetDevStrip(true);
+  shell().SetTitlebarReveal(24, 72);
+  views::test::RunScheduledLayout(&browser_view());
+  EXPECT_EQ(shell().layout().page_rect.y(), kCardInset + kToolbarHeight + 24);
+  shell().SetDevStrip(false);
+  shell().SetToolbar(true);
+  shell().SetTitlebarReveal(0, 0);
+  views::test::RunScheduledLayout(&browser_view());
+  EXPECT_EQ(shell().layout().page_rect.y(), kCardInset + kToolbarHeight);
+  EXPECT_TRUE(band_top_is(0));
+
+  ASSERT_TRUE(chrome::ExecuteCommand(browser(), FindCommand("sidebar.toggle")->idc));
+  ASSERT_TRUE(base::test::RunUntil([&] { return !shell().sidebar_anim(); }));
+  ASSERT_TRUE(shell().chrome_state().sidebar_hidden);
+  views::test::RunScheduledLayout(&browser_view());
+  EXPECT_EQ(browser_view().multi_contents_view()->y(),
+            kCardInset + kToolbarHeight);
+
+  const int card_top = 72 + kToolbarHeight;
+  shell().SetTitlebarReveal(24, 72);
+  views::test::RunScheduledLayout(&browser_view());
+  EXPECT_EQ(shell().layout().page_rect.y(), card_top);
+  EXPECT_EQ(browser_view().multi_contents_view()->y(), card_top);
+  EXPECT_LT(24 + kTopRowCenter, card_top - kToolbarHeight);
+  EXPECT_TRUE(band_top_is(card_top - kToolbarHeight - kCardInset));
+
+  // The Developer Mode strip takes the same band.
+  shell().SetToolbar(false);
+  shell().SetDevStrip(true);
+  views::test::RunScheduledLayout(&browser_view());
+  EXPECT_EQ(shell().layout().page_rect.y(), card_top);
+  shell().SetDevStrip(false);
+  shell().SetToolbar(true);
+
+  shell().SetTitlebarReveal(0, 0);
+  views::test::RunScheduledLayout(&browser_view());
+  EXPECT_EQ(browser_view().multi_contents_view()->y(),
+            kCardInset + kToolbarHeight);
+  EXPECT_TRUE(band_top_is(0));
+
+  shell().SetToolbar(false);
+  ui_test_utils::ToggleFullscreenModeAndWait(browser());
+  ASSERT_TRUE(base::test::RunUntil([&] { return !shell().chrome_state().fullscreen; }));
+}
+
+// A step of the bar's slide while the sidebar hides or focus mode turns on retargets the running tween:
+// its start and duration stay, it lands at the new target, and the card never jumps to it.
+IN_PROC_BROWSER_TEST_F(CluLookBrowserTest,
+                       CluLookFullScreenBarSlideRetargetsTheSidebarTween) {
+  OpenTabs();
+  ui_test_utils::ToggleFullscreenModeAndWait(browser());
+  ASSERT_TRUE(base::test::RunUntil([&] { return shell().chrome_state().fullscreen; }));
+  views::test::RunScheduledLayout(&browser_view());
+  const int toggle = FindCommand("sidebar.toggle")->idc;
+
+  for (const bool focus : {false, true}) {
+    SCOPED_TRACE(focus ? "focus mode" : "sidebar hidden");
+    shell().SetTitlebarReveal(24, 72);
+    views::test::RunScheduledLayout(&browser_view());
+    if (focus) {
+      shell().ToggleFocusMode();
+    } else {
+      ASSERT_TRUE(chrome::ExecuteCommand(browser(), toggle));
+    }
+    ASSERT_TRUE(shell().sidebar_anim());
+    const SidebarAnim started = *shell().sidebar_anim();
+    EXPECT_EQ(started.to_rect.y(), 72);
+
+    // The bar slides up a step: the tween keeps running toward the new target.
+    shell().SetTitlebarReveal(10, 40);
+    ASSERT_TRUE(shell().sidebar_anim());
+    EXPECT_EQ(shell().sidebar_anim()->start_at_ms, started.start_at_ms);
+    EXPECT_EQ(shell().sidebar_anim()->ms, started.ms);
+    EXPECT_EQ(shell().sidebar_anim()->from_rect, started.from_rect);
+    EXPECT_EQ(shell().sidebar_anim()->to_rect, shell().layout().page_rect);
+    EXPECT_EQ(shell().layout().page_rect.y(), 40);
+
+    // The bar gone: the tween lands at the inset.
+    shell().SetTitlebarReveal(0, 0);
+    ASSERT_TRUE(shell().sidebar_anim());
+    EXPECT_EQ(shell().sidebar_anim()->start_at_ms, started.start_at_ms);
+    ASSERT_TRUE(base::test::RunUntil([&] { return !shell().sidebar_anim(); }));
+    views::test::RunScheduledLayout(&browser_view());
+    EXPECT_EQ(shell().layout().page_rect.y(), focus ? 0 : kCardInset);
+    EXPECT_EQ(browser_view().multi_contents_view()->y(),
+              focus ? 0 : kCardInset);
+    // The frame's slide, driven by the published tween, ends where the native page is.
+    EXPECT_TRUE(base::test::RunUntil([&] {
+      return std::abs(content::EvalJs(shell().frame_contents(),
+                                      "document.querySelector('[data-surface="
+                                      "\"page-card\"]')?.getBoundingClientRect()"
+                                      ".top ?? -1")
+                          .ExtractDouble() -
+                      shell().layout().page_rect.y()) < 0.5;
+    }));
+
+    if (focus) {
+      shell().ToggleFocusMode();
+    } else {
+      ASSERT_TRUE(chrome::ExecuteCommand(browser(), toggle));
+    }
+    ASSERT_TRUE(base::test::RunUntil([&] { return !shell().sidebar_anim(); }));
+  }
+
+  ui_test_utils::ToggleFullscreenModeAndWait(browser());
+  ASSERT_TRUE(base::test::RunUntil([&] { return !shell().chrome_state().fullscreen; }));
+}
+
+// The bar's slide reports its edge a point at a time. The native page follows the edge point for
+// point, down and back up, never jumping by a row, and the frame's card ends where the native page is.
+IN_PROC_BROWSER_TEST_F(CluLookBrowserTest,
+                       CluLookFullScreenRevealRowFollowsTheBarsSlide) {
+  OpenTabs();
+  ui_test_utils::ToggleFullscreenModeAndWait(browser());
+  ASSERT_TRUE(base::test::RunUntil([&] { return shell().chrome_state().fullscreen; }));
+  ASSERT_TRUE(chrome::ExecuteCommand(browser(), FindCommand("sidebar.toggle")->idc));
+  ASSERT_TRUE(base::test::RunUntil([&] { return !shell().sidebar_anim(); }));
+  views::test::RunScheduledLayout(&browser_view());
+
+  int previous = browser_view().multi_contents_view()->y();
+  EXPECT_EQ(previous, kCardInset);
+  for (int edge = 1; edge <= 85; ++edge) {
+    shell().SetTitlebarReveal(std::max(0, edge - 48), edge);
+    views::test::RunScheduledLayout(&browser_view());
+    const int y = browser_view().multi_contents_view()->y();
+    EXPECT_EQ(y, std::max(kCardInset, edge)) << "edge " << edge;
+    EXPECT_LE(y - previous, 1) << "edge " << edge;
+    previous = y;
+  }
+  EXPECT_EQ(previous, 85);
+  EXPECT_TRUE(base::test::RunUntil([&] {
+    return std::abs(content::EvalJs(
+                        shell().frame_contents(),
+                        "document.querySelector('[data-surface=\"page-card\"]')"
+                        "?.getBoundingClientRect().top ?? -1")
+                        .ExtractDouble() -
+                    previous) < 0.5;
+  }));
+  for (int edge = 84; edge >= 0; --edge) {
+    shell().SetTitlebarReveal(std::max(0, edge - 48), edge);
+    views::test::RunScheduledLayout(&browser_view());
+    EXPECT_EQ(browser_view().multi_contents_view()->y(),
+              std::max(kCardInset, edge))
+        << "edge " << edge;
+  }
+
+  shell().SetTitlebarReveal(0, 0);
+  views::test::RunScheduledLayout(&browser_view());
+  EXPECT_EQ(browser_view().multi_contents_view()->y(), kCardInset);
+
+  ui_test_utils::ToggleFullscreenModeAndWait(browser());
+  ASSERT_TRUE(base::test::RunUntil([&] { return !shell().chrome_state().fullscreen; }));
 }
 
 // The frame WebUI's empty space is the window's title bar (a drag moves the window, a double click zooms
@@ -695,8 +1352,8 @@ IN_PROC_BROWSER_TEST_F(CluLookBrowserTest, CluLookFrameDragAreasAreTheTitleBar) 
   EXPECT_EQ(hit(gfx::Point(card.x() + 4, card.y() + 4)), HTCLIENT);
 }
 
-// The top-row glyphs are drawn at fixed extents (toggle 18.5 x 15, back and
-// forward 15 x 12) within 0.5 pt. The extent is the SVG geometry's box plus its stroke, in the frame's CSS px.
+// The top-row glyphs are drawn at their measured extents (toggle 18.7 x 14.2, back and forward 14.7 x 11.6) within
+// 0.5 pt. The extent is the SVG geometry's box plus its stroke, in the frame's CSS px.
 IN_PROC_BROWSER_TEST_F(CluLookBrowserTest, CluLookTopRowGlyphsKeepTheirExtents) {
   const auto extent = [&](const char* selector, const char* side, double stroke) {
     return content::EvalJs(shell().frame_contents(),
@@ -712,9 +1369,9 @@ IN_PROC_BROWSER_TEST_F(CluLookBrowserTest, CluLookTopRowGlyphsKeepTheirExtents) 
     double width;
     double height;
   };
-  for (const Glyph& glyph : {Glyph{"[data-shell=\"sidebar-toggle\"]", 1.5, 18.5, 15},
-                             Glyph{"[data-shell=\"nav-back\"]", 1.6, 15, 12},
-                             Glyph{"[data-shell=\"nav-forward\"]", 1.6, 15, 12}}) {
+  for (const Glyph& glyph : {Glyph{"[data-shell=\"sidebar-toggle\"]", 1.5, 18.7, 14.2},
+                             Glyph{"[data-shell=\"nav-back\"]", 1.6, 14.7, 11.6},
+                             Glyph{"[data-shell=\"nav-forward\"]", 1.6, 14.7, 11.6}}) {
     EXPECT_EQ(true, content::EvalJs(shell().frame_contents(),
                                     content::JsReplace(kWaitForSelector, glyph.selector)));
     EXPECT_NEAR(extent(glyph.selector, "width", glyph.stroke), glyph.width, 0.5) << glyph.selector;

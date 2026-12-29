@@ -1,4 +1,4 @@
-// Merged surface registry: core plus every lane's surfaces.ts, collected by glob.
+// Merged surface registry: core plus every module's surfaces.ts, collected by glob.
 import { surfaces as core } from './surfaces'
 import type { SurfaceRegistry } from './types'
 

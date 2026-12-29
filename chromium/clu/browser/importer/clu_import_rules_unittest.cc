@@ -3,6 +3,7 @@
 #include "clu/browser/importer/clu_import_rules.h"
 
 #include <string>
+#include <vector>
 
 #include "base/values.h"
 #include "testing/gtest/include/gtest/gtest.h"
@@ -43,6 +44,18 @@ TEST(CluImportRulesTest, TitlesLoseControlsCollapseSpacesAndCapAt1024) {
 TEST(CluImportRulesTest, HostOfAUrlOrTheTextItself) {
   EXPECT_EQ(ImportHost("https://kettle.example/notes"), "kettle.example");
   EXPECT_EQ(ImportHost("junk"), "junk");
+}
+
+TEST(CluImportRulesTest, SkippedItemsAreCleanedAndCapped) {
+  std::vector<ImportSkippedItem> items;
+  AddSkippedItem(items, " A\n page ", "x", ImportSkipReason::kKind);
+  AddSkippedItem(items, "", "javascript:" + std::string(1000, 'a'), ImportSkipReason::kAddress);
+  AddSkippedItem(items, "", "", ImportSkipReason::kAddress);
+  ASSERT_EQ(items.size(), 2u);
+  EXPECT_EQ(items[0], (ImportSkippedItem{.title = "A page", .reason = ImportSkipReason::kKind}));
+  EXPECT_EQ(items[1].title.size(), 200u);
+  AppendSkippedItems(items, std::vector<ImportSkippedItem>(500, {.title = "More"}));
+  EXPECT_EQ(items.size(), kMaxSkippedItems);
 }
 
 }  // namespace

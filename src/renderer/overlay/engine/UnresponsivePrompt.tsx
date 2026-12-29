@@ -1,4 +1,4 @@
-// Hung page prompt (06 2.13): a passive surface at the top right of the page. Main closes it on `responsive`.
+// Hung page prompt: a passive surface at the top right of the page. Main closes it on `responsive`.
 import type { SurfaceProps } from '../core/types'
 import { clu } from '../../common/clu'
 import { Button } from '../../common/controls'

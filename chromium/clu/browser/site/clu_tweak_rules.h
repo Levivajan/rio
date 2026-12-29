@@ -10,7 +10,7 @@
 
 #include "base/values.h"
 
-// Site tweaks as values (docs/plan/08-extensions.md F9 to F11): the limits, the zap rules, the no-code controls as CSS
+// Site tweaks as values: the limits, the zap rules, the no-code controls as CSS
 // and the defensive reads of stored rows, with the rules of src/shared/tweaks.ts. clu_tweak_rules_unittest.cc covers
 // them.
 namespace clu {

@@ -1,4 +1,4 @@
-// The icon slot of a row or favorite tile (design.md section 2): custom emoji, favicon or
+// The icon slot of a row or favorite tile: custom emoji, favicon or
 // letter tile, cross-faded on change. The row never spins: a page still loading without its own favicon shows a 14 pt
 // square in the light space accent, and the progress shows above the page card (CardLoading). The cross-fade runs
 // only when the icon changes under a mounted row: a row that mounts (pinned, unpinned, a folder that opens, a space

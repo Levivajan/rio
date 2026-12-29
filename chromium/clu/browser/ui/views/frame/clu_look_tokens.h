@@ -22,6 +22,9 @@ inline constexpr float kTrafficLightFirstCenterX = 19.75f;
 inline constexpr float kTrafficLightCenterY = 23.75f;
 inline constexpr float kTrafficLightDiameter = 12.f;
 inline constexpr float kTrafficLightPitch = 23.f;
+// The sidebar's top row (toggle, back, forward) centers this far below the window's top (--top-row-y plus half
+// --top-row-h in the WebUI).
+inline constexpr float kTopRowCenterY = 23.5f;
 
 // The sidebar docks in kSidebarShowMs and hides in kSidebarHideMs (0 would be one frame).
 inline constexpr int kSidebarShowMs = 85;
@@ -48,6 +51,12 @@ inline constexpr float kMenuRadius = 13.f;
 inline constexpr float kSplitRadius = 6.f;
 inline constexpr float kPeekRadius = 8.f;
 inline constexpr int kPeekInsetY = 12;
+// The Peek's button rail just outside the card's top-right corner (Rail in PeekChrome.tsx): buttons this size on this
+// pitch, this far right of the card, the first centered this far below its top.
+inline constexpr int kPeekButtonSize = 34;
+inline constexpr int kPeekButtonPitch = 43;
+inline constexpr int kPeekButtonGap = 13;
+inline constexpr float kPeekFirstButtonCenterY = 24.25f;
 
 // The fixed colors, light and dark (LOOK.color in tokens.ts, same order).
 struct Palette {

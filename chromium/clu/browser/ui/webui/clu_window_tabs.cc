@@ -1,11 +1,11 @@
 // Copyright 2026 The Rio Authors. All rights reserved.
 
-// CluWindowState's rows and pages (docs/plan/02-tabs.md through docs/chromium/m3.md): how the model's rows map to
+// CluWindowState's rows and pages: how the model's rows map to
 // this window's TabStripModel. The strip notifies synchronously and must not change while it does, so anything that
 // changes the strip in answer to a notification runs from a posted task.
 
 #include <algorithm>
-#include <cstdlib>
+#include <optional>
 #include <utility>
 
 #include "base/functional/bind.h"
@@ -27,32 +27,44 @@
 #include "chrome/browser/ui/toolbar/back_forward_menu_model.h"
 #include "clu/browser/ai/clu_ai_client.h"
 #include "clu/browser/ai/clu_shift_key.h"
+#include "clu/browser/model/clu_container_partitions.h"
 #include "clu/browser/model/clu_page_state.h"
 #include "clu/browser/model/clu_tab_rules.h"
 #include "clu/browser/model/clu_tidy.h"
+#include "clu/browser/multitask/clu_peek_rules.h"
 #include "clu/browser/settings/clu_app_settings.h"
+#include "clu/browser/settings/clu_settings_registry.h"
+#include "clu/browser/spaces/clu_space_list.h"
+#include "clu/browser/spaces/clu_spaces_service.h"
+#include "clu/browser/ui/webui/clu_container_guard.h"
 #include "clu/browser/ui/webui/clu_live_folders.h"
+#include "clu/browser/ui/webui/clu_space_history_guard.h"
 #include "clu/browser/ui/webui/clu_tab_id.h"
 #include "clu/browser/ui/webui/clu_tab_menu.h"
+#include "clu/browser/ui/webui/clu_tab_thumbnails.h"
 #include "clu/browser/ui/webui/clu_url_policy.h"
 #include "clu/browser/ui/views/frame/clu_shell.h"
 #include "clu/browser/ui/webui/clu_peek.h"
+#include "clu/browser/ui/webui/clu_sidebar_peek.h"
+#include "clu/browser/ui/webui/clu_space_actions.h"
 #include "clu/browser/ui/webui/clu_window_multitask.h"
 #include "clu/browser/ui/webui/clu_window_sidebar_peek.h"
 #include "clu/browser/ui/webui/clu_window_state.h"
+#include "components/split_tabs/split_tab_id.h"
 #include "components/tabs/public/tab_interface.h"
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/navigation_entry.h"
 #include "content/public/common/referrer.h"
 #include "content/public/browser/web_contents.h"
 #include "ui/base/base_window.h"
+#include "ui/base/idle/idle.h"
 #include "ui/base/mojom/menu_source_type.mojom.h"
 #include "ui/base/page_transition_types.h"
 #include "ui/base/window_open_disposition.h"
 #include "ui/display/screen.h"
 #include "ui/gfx/geometry/point.h"
 #include "ui/gfx/geometry/vector2d.h"
-#include "ui/menus/simple_menu_model.h"
+#include "ui/base/models/menu_model.h"
 #include "ui/views/controls/menu/menu_runner.h"
 #include "ui/views/controls/webview/webview.h"
 #include "url/gurl.h"
@@ -60,6 +72,9 @@
 namespace clu {
 
 namespace {
+
+// Keys, clicks or pointer moves this recent mean someone is at the Mac (LinkUserPresent), in seconds.
+constexpr int kPresentWithin = 60;
 
 void PostToSelf(base::WeakPtr<CluWindowState> self,
                 base::OnceCallback<void(CluWindowState*)> task) {
@@ -82,27 +97,45 @@ void SetPageMuted(content::WebContents* contents, bool muted) {
                    std::string());
 }
 
-// The URL pill's and the toolbar field's right-click menu: one item that turns toolbar mode on or off.
-class CluToolbarMenuModel : public ui::SimpleMenuModel,
-                            public ui::SimpleMenuModel::Delegate {
- public:
-  explicit CluToolbarMenuModel(base::WeakPtr<CluWindowState> window)
-      : ui::SimpleMenuModel(this), window_(std::move(window)) {
-    const bool shown = window_ && window_->shell().chrome_state().toolbar;
-    AddItem(kToggle, shown ? u"Hide Toolbar" : u"Show as Toolbar");
-  }
-
-  // ui::SimpleMenuModel::Delegate:
-  void ExecuteCommand(int command_id, int event_flags) override {
-    if (command_id == kToggle && window_) {
-      window_->shell().ToggleToolbar();
+// Whether a window of `self`'s profile other than `self` holds a page of `row_id`, one its window adopted or one
+// still waiting for its rows (the id its restored history carries).
+bool RowPageInOtherWindow(const std::string& row_id,
+                          BrowserWindowInterface* self) {
+  for (BrowserWindowInterface* browser : GetAllBrowserWindowInterfaces()) {
+    if (browser == self || browser->GetProfile() != self->GetProfile() ||
+        browser->IsDeleteScheduled()) {
+      continue;
+    }
+    TabStripModel* strip = browser->GetTabStripModel();
+    for (int i = 0; strip && i < strip->count(); ++i) {
+      content::WebContents* contents = strip->GetWebContentsAt(i);
+      if (!CluPlaceholder::Is(contents) && CluTabId::Get(contents) == row_id) {
+        return true;
+      }
     }
   }
+  return false;
+}
 
- private:
-  static constexpr int kToggle = 1;
-  base::WeakPtr<CluWindowState> window_;
-};
+// General ▸ Start on a new tab: once per run, when the first window has its rows, the command bar opens for a new tab over
+// the page used last, in the window in front. Not when the launch brought a page of its own (a link opened from another
+// app), which is what the user came to see, and not over onboarding.
+void StartOnNewTabOnce(base::WeakPtr<CluWindowState> first, bool opened_page) {
+  static bool started = false;
+  CluAppSettings* settings = CluAppSettings::Get();
+  if (std::exchange(started, true) || opened_page || !settings ||
+      !settings->GetBool(kStartOnNewTabKey) || settings->onboarding_show()) {
+    return;
+  }
+  // The launch's other windows come up in the same turn; the last one shown is in front once it settles.
+  PostToSelf(std::move(first), base::BindOnce([](CluWindowState* self) {
+               BrowserWindowInterface* front =
+                   GetLastActiveBrowserWindowInterfaceWithAnyProfile();
+               CluWindowState* window =
+                   front ? CluWindowState::GetOrCreate(front) : nullptr;
+               (window ? window : self)->RunCommand("commandbar.newTab");
+             }));
+}
 
 }  // namespace
 
@@ -112,14 +145,26 @@ void CluWindowState::OnModelLoaded() {
   if (!model_ || !model_->loaded()) {
     return;
   }
+  // A window closing before its rows loaded (a hidden window NoteLaunchWindow() closes at launch) takes no page: its
+  // Browser refuses tabs once its deletion is scheduled.
+  if (browser_->IsDeleteScheduled()) {
+    return;
+  }
   model_ready_ = true;
   profile_id_ = model_->profile_id();
   // Live folders read their feeds once the first window's rows are here, then every 30 minutes.
   CluLiveFolders::Get().EnsureStarted();
-  // A window a cross-profile switch made opens on the space it was made for (docs/chromium/m4.md).
+  // A window a cross-profile switch made opens on the space it was made for.
   const bool for_space =
       initial_space_.has_value() && model_->FindSpace(*initial_space_);
+  // A window restored after a quit in full screen comes back in full screen; a window made for a space never.
+  if (!initial_space_.has_value()) {
+    space_actions::RestoreFullScreenOnce(this);
+  }
   SettleSpace();
+  if (launch_space_ == space_id_) {
+    launched_on_ = space_id_;
+  }
   std::vector<std::pair<std::string, int64_t>> seeds;
   for (const TabNode* node : model_->tree().All()) {
     if (node->is_tab()) {
@@ -127,11 +172,22 @@ void CluWindowState::OnModelLoaded() {
     }
   }
   mru_.SeedIfEmpty(seeds);
-  // Pages the strip got before the rows were read become rows (or placeholders).
+  // Pages the strip got before the rows were read become rows (or placeholders). In a window the launch's
+  // session restore brought back, Chromium made a page for every row it saved; only the page the window shows stays,
+  // and the other rows wait unloaded until clicked (UnloadRestoredPage()).
+  // Read from what NoteLaunchWindow() recorded while the window was built, never from
+  // CreatedBySessionRestore() now. SessionRestoreImpl::ShowBrowser() calls set_is_session_restore(false) before this
+  // runs; in 158 that setter ignores its argument, but a fixed setter would turn the unload off without a sound.
   TabStripModel* strip = browser_->GetTabStripModel();
+  adopting_launch_restore_ = launch_ordinal_.has_value();
+  const size_t rows_before = model_->tree().All().size();
   for (int i = 0; i < strip->count(); ++i) {
-    AdoptPage(strip->GetWebContentsAt(i));
+    content::WebContents* page = strip->GetWebContentsAt(i);
+    AdoptPage(page, /*opening=*/std::ranges::any_of(
+                  opening_pages_, [page](const auto& p) { return p.get() == page; }));
   }
+  adopting_launch_restore_ = false;
+  opening_pages_.clear();
   if (for_space) {
     initial_space_.reset();
     ActivateSpaceTarget();
@@ -142,10 +198,19 @@ void CluWindowState::OnModelLoaded() {
           model_->tree().Get(CluTabId::Get(tab->GetContents()));
       if (node && !node->space_id.empty() &&
           model_->FindSpace(node->space_id)) {
-        space_id_ = node->space_id;
+        if (launch_space_ != space_id_) {
+          space_id_ = node->space_id;
+        } else if (node->space_id != space_id_) {
+          // The launch knows the space this window showed. On an empty one the session has no page
+          // to select and brings back a page of a space the window showed before; that page stays behind.
+          ActivateSpaceTarget();
+        }
       }
     }
-    if (!ActiveTab()) {
+    if (tabs::TabInterface* tab = ActiveTab()) {
+      // A page that became the active tab before the rows were read (an extension's tab) is the space's active row.
+      NoteActivation(nullptr, tab->GetContents());
+    } else {
       RestoreOrEmpty();
     }
   }
@@ -153,32 +218,51 @@ void CluWindowState::OnModelLoaded() {
       spaces && model_->FindSpace(space_id_)) {
     spaces->SetLastSpace(space_id_);
   }
+  launch_space_.reset();
+  space_actions::SaveWindowSpaces();
   UpdatePageShown();
   MarkDirty();
   NotifyFrameReady();
+  if (!shell_->is_mini()) {
+    StartOnNewTabOnce(GetWeakPtr(),
+                      model_->tree().All().size() > rows_before);
+  }
 }
 
 void CluWindowState::RestoreOrEmpty() {
   CluModelService* m = model();
+  // A window the launch closed (a hidden one the asynchronous restore brought back) takes no page: Browser CHECKs
+  // that nothing is inserted once its delete is scheduled.
+  if (browser_->IsDeleteScheduled()) {
+    return;
+  }
   if (!m || ActiveTab()) {
     RemovePlaceholderIfUnused();
     return;
   }
-  // The first window of the run shows its space's restored row; only that page loads.
+  // The first window of the run shows its space's restored row; only that page loads. Never by taking the page
+  // from the window the launch's session restore put it in. A restored window that showed the empty state (its
+  // new-tab placeholder came back) shows it again, and the other window keeps its page.
   const std::string launch = m->TakeLaunchRow(space_id_);
-  if (!launch.empty() && ActivateRow(launch)) {
+  if (!launch.empty() &&
+      (FindTab(launch) || !RowPageInOtherWindow(launch, browser_)) &&
+      ActivateRow(launch)) {
     return;
   }
-  // A real page of this window (startup's new-tab page went in front of it).
+  // A real page of this window (startup's new-tab page went in front of it). In the space the launch brought the window
+  // back on, only that space's: a page left from another one would take the window there (ActivateRow()).
+  const bool stays = launched_on_ == space_id_;
   for (const std::string& id : mru_.list()) {
-    if (FindTab(id)) {
+    if (FindTab(id) && (!stays || m->IsInSpace(id, space_id_))) {
       ActivateRow(id);
       return;
     }
   }
   TabStripModel* strip = browser_->GetTabStripModel();
   for (int i = 0; i < strip->count(); ++i) {
-    if (!CluPlaceholder::Is(strip->GetWebContentsAt(i))) {
+    content::WebContents* page = strip->GetWebContentsAt(i);
+    if (!CluPlaceholder::Is(page) &&
+        (!stays || m->IsInSpace(CluTabId::Get(page), space_id_))) {
       ActivateTab(strip->GetTabAtIndex(i));
       return;
     }
@@ -186,12 +270,45 @@ void CluWindowState::RestoreOrEmpty() {
   ShowEmpty();
 }
 
-void CluWindowState::AdoptPage(content::WebContents* contents) {
+bool CluWindowState::IsRowPage(content::WebContents* contents) const {
+  return model_ && model_->loaded() && contents && CluTabId::Has(contents) &&
+         model_->tree().Get(CluTabId::Get(contents)) != nullptr;
+}
+
+void CluWindowState::SetModelReadyForTesting(bool ready) {
+  model_ready_ = false;
+  if (ready) {
+    OnModelLoaded();
+  }
+}
+
+void CluWindowState::AdoptPage(content::WebContents* contents, bool opening) {
   CluModelService* m = model();
   if (!m || CluPlaceholder::Is(contents)) {
     return;
   }
-  if (IsNewTabPageContents(contents)) {
+  // Only the window's own opening new-tab pages (taken when it was built, before any extension could send them
+  // on) are placeholders. A page an extension made is a tab: as a placeholder it would be hidden from chrome.tabs.query
+  // and deleted by RemovePlaceholderIfUnused(), so the id chrome.tabs.create returned would be gone by the next call
+  // ("No tab with id: N").
+  // An opening page an extension navigated before the rows were read (tabs.update on tabs.onCreated) shows a site
+  // now: hiding it would leave that site running with no row and drop the id the extension just used, so it is a row.
+  // A new-tab override's own page (chrome-extension://) stays the window's start page.
+  if (opening && !IsNewTabPageContents(contents) &&
+      !contents->GetVisibleURL().SchemeIs("chrome-extension")) {
+    opening = false;
+  }
+  // A window's new-tab placeholder keeps its committed entry, so the session saves it, and Chromium brings it back
+  // with its window: the launch's restore, or the crash restore into a window that shows rows. It is a placeholder
+  // again, never a Today row. Its entry reads as restored until it loads; at launch it may have loaded before the
+  // rows were read.
+  if (!opening && IsNewTabPageContents(contents)) {
+    content::NavigationController& controller = contents->GetController();
+    opening = adopting_launch_restore_ ||
+              (controller.GetEntryCount() == 1 &&
+               controller.GetEntryAtIndex(0)->IsRestored());
+  }
+  if (opening) {
     // Clu has no new-tab page; the window shows its restored row or the empty state instead.
     CluPlaceholder::Mark(contents);
     PostToSelf(GetWeakPtr(),
@@ -200,6 +317,9 @@ void CluWindowState::AdoptPage(content::WebContents* contents) {
                }));
     return;
   }
+  // Keep no history (beta.spacePrivacy): a page of a row already in such a space records nothing from its first
+  // commit; a new row gets the same from OnModelChanged().
+  CluSpaceHistoryGuard::Apply(contents);
   const std::string id = CluTabId::Get(contents);
   const bool restored = CluTabId::TakeRestored(contents);
   if (const TabNode* row = m->tree().Get(id)) {
@@ -219,9 +339,26 @@ void CluWindowState::AdoptPage(content::WebContents* contents) {
                        contents->GetWeakPtr(), id));
       } else {
         SetPageMuted(contents, row->muted);
-        ShowRestoredRowSoon(contents);
+        ShowRestoredRowSoon(contents, /*unload_hidden=*/adopting_launch_restore_);
       }
     }
+    return;
+  }
+  // The launch's restore brought back a page whose row is gone: the launch sweep archived it, or it closed before the
+  // quit's last save. The page goes and the row stays in the archive, never back out as a Today row. When the store came
+  // back from a backup or fresh, Chromium may hold the only copy of the tab: it becomes a Today row below.
+  if (restored && adopting_launch_restore_ && !m->MayHaveLostRow(id)) {
+    CluTabId::Set(contents, base::Uuid::GenerateRandomV4().AsLowercaseString());
+    PostToSelf(GetWeakPtr(),
+               base::BindOnce(
+                   [](base::WeakPtr<content::WebContents> page,
+                      std::string row_id, CluWindowState* self) {
+                     self->DropRestoredCopy(page.get(), row_id);
+                     if (!self->ActiveTab()) {
+                       self->RestoreOrEmpty();
+                     }
+                   },
+                   contents->GetWeakPtr(), id));
     return;
   }
   // A page Clu did not open (a link with target=_blank, an extension, the History menu, a page typed into the bar): a
@@ -232,6 +369,11 @@ void CluWindowState::AdoptPage(content::WebContents* contents) {
   init.url = IsRestorableTabUrl(url) ? url : std::string("about:blank");
   init.title = base::UTF16ToUTF8(contents->GetTitle());
   init.muted = contents->IsAudioMuted();
+  init.container_id = ContainerForNewPage(contents);
+  if (!contents->GetVisibleURL().is_empty() &&
+      !contents->GetVisibleURL().IsAboutBlank()) {
+    CluChosenContainer::Set(contents, init.container_id);
+  }
   if (m->mutable_tree()
           .InsertTab(init, DropTarget::Today(space_id_, 0), m->NowMs())
           .has_value()) {
@@ -239,17 +381,91 @@ void CluWindowState::AdoptPage(content::WebContents* contents) {
     // A restored page whose row was archived (a closed Today row): the row goes back to its own space and leaves the
     // archive, so the page is one row, never a row and an archive entry.
     if (restored) {
+      reclaiming_.try_emplace(id);
       m->ReclaimArchived(
           id, base::BindOnce(
-                  [](base::WeakPtr<CluWindowState> self,
-                     base::WeakPtr<content::WebContents> page, bool reclaimed) {
-                    if (self && page && reclaimed) {
-                      self->ShowRestoredRowSoon(page.get());
+                  [](base::WeakPtr<CluWindowState> self, std::string row_id,
+                     bool reclaimed) {
+                    if (!self) {
+                      return;
+                    }
+                    // By the row: a row that was in a container has a new page by now, and the old one is gone with
+                    // whatever waited in it.
+                    content::WebContents* page = self->LinkContents(row_id);
+                    if (page && reclaimed) {
+                      self->ShowRestoredRowSoon(page);
+                    }
+                    auto waiting = self->reclaiming_.extract(row_id);
+                    if (!waiting.empty()) {
+                      for (base::OnceClosure& then : waiting.mapped()) {
+                        std::move(then).Run();
+                      }
                     }
                   },
-                  GetWeakPtr(), contents->GetWeakPtr()));
+                  GetWeakPtr(), id));
     }
   }
+}
+
+std::string CluWindowState::ContainerForNewPage(
+    content::WebContents* contents) {
+  CluModelService* m = model();
+  if (!m) {
+    return std::string();
+  }
+  const CluContainers& containers = m->containers();
+  if (const std::string page = ContainerOfPage(contents); !page.empty()) {
+    return containers.Known(page);
+  }
+  const content::NavigationEntry* entry =
+      contents->GetController().GetLastCommittedEntry();
+  // Rio put it in the profile's data, a page in there made it, or it already shows something from there.
+  if (CluChosenContainer::Get(contents) || contents->HasOpener() ||
+      (entry && !entry->IsInitialEntry())) {
+    return std::string();
+  }
+  const GURL url = contents->GetVisibleURL();
+  // window.open() without a script tie: content still knows the page that asked. The strip's opener is the tab in front,
+  // which is another one when the page that asked is behind it (an agent's, a split's other pane).
+  if (content::WebContents* source =
+          contents->GetFirstWebContentsInLiveOriginalOpenerChain()) {
+    return containers.ForNavigation(ContainerOfPage(source),
+                                    source->GetLastCommittedURL(), url);
+  }
+  TabStripModel* strip = browser_->GetTabStripModel();
+  const int index = strip->GetIndexOfWebContents(contents);
+  tabs::TabInterface* opener = index == TabStripModel::kNoTab
+                                   ? nullptr
+                                   : strip->GetOpenerOfTabAt(index);
+  if (opener && !CluPlaceholder::Is(opener->GetContents())) {
+    return containers.ForNavigation(
+        ContainerOfPage(opener->GetContents()),
+        opener->GetContents()->GetLastCommittedURL(), url);
+  }
+  return containers.ForNewTab(url, space_id_);
+}
+
+bool CluWindowState::WaitForReclaim(const std::string& row_id,
+                                    base::OnceClosure then) {
+  const auto it = reclaiming_.find(row_id);
+  if (it == reclaiming_.end()) {
+    return false;
+  }
+  it->second.push_back(std::move(then));
+  return true;
+}
+
+std::string CluWindowState::ContainerForLink(const std::string& row_id,
+                                             const GURL& url) {
+  CluModelService* m = model();
+  const TabNode* row = m ? m->tree().Get(row_id) : nullptr;
+  if (!row) {
+    return std::string();
+  }
+  content::WebContents* contents = m->FindContents(row_id);
+  return m->containers().ForNavigation(
+      row->container_id,
+      contents ? contents->GetLastCommittedURL() : GURL(row->url), url);
 }
 
 bool CluWindowState::RowShowsElsewhere(const std::string& row_id,
@@ -270,11 +486,12 @@ bool CluWindowState::RowShowsElsewhere(const std::string& row_id,
   return false;
 }
 
-void CluWindowState::ShowRestoredRowSoon(content::WebContents* contents) {
+void CluWindowState::ShowRestoredRowSoon(content::WebContents* contents,
+                                         bool unload_hidden) {
   PostToSelf(GetWeakPtr(),
              base::BindOnce(
                  [](base::WeakPtr<content::WebContents> page,
-                    CluWindowState* self) {
+                    bool unload_hidden, CluWindowState* self) {
                    // Chromium shows the page it restored: the window goes to that row's space, as a click on it
                    // would.
                    tabs::TabInterface* active = self->ActiveTab();
@@ -282,9 +499,50 @@ void CluWindowState::ShowRestoredRowSoon(content::WebContents* contents) {
                        CluTabId::Has(page.get())) {
                      const std::string row_id = CluTabId::Get(page.get());
                      self->ActivateRow(row_id);
+                   } else if (page && unload_hidden) {
+                     self->UnloadRestoredPage(page.get());
                    }
                  },
-                 contents->GetWeakPtr()));
+                 contents->GetWeakPtr(), unload_hidden));
+}
+
+void CluWindowState::UnloadRestoredPage(content::WebContents* contents) {
+  TabStripModel* strip = browser_->GetTabStripModel();
+  const int index = strip->GetIndexOfWebContents(contents);
+  CluModelService* m = model();
+  if (!m || index == TabStripModel::kNoTab || index == strip->active_index() ||
+      !CluTabId::Has(contents)) {
+    return;
+  }
+  const std::string id = CluTabId::Get(contents);
+  if (!m->tree().Get(id)) {
+    return;
+  }
+  // Every pane of the split the window shows is on screen too. Asked of the model, since a split of 3
+  // or 4 is no Chromium split (its other panes are the shell's hosted panes), and the active tab is read from the strip,
+  // since the active page's own task may not have run yet.
+  tabs::TabInterface* active = strip->GetActiveTab();
+  content::WebContents* active_page = active ? active->GetContents() : nullptr;
+  if (const SplitRow* shown =
+          active_page && CluTabId::Has(active_page)
+              ? m->SplitOf(CluTabId::Get(active_page))
+              : nullptr;
+      shown && std::ranges::contains(shown->tab_ids, id)) {
+    return;
+  }
+  const std::optional<split_tabs::SplitTabId> split =
+      strip->GetTabAtIndex(index)->GetSplit();
+  if (split && active && active->GetSplit() == split) {
+    return;
+  }
+  // A split the window does not show leaves the strip first, as Clu's own change, so the detach ends
+  // no Chromium split and the model keeps the user's split (OnStripSplitRemoved() would dissolve it).
+  multitask_->RemoveStripSplitOf(id);
+  // The row keeps what the quit wrote into it (the window-closing sync); only the page goes, so no close or archive
+  // runs, and a click loads the row again from its URL and history.
+  dropping_.insert(id);
+  strip->DetachAndDeleteWebContentsAt(index);
+  MarkDirty();
 }
 
 void CluWindowState::DropRestoredCopy(content::WebContents* copy,
@@ -328,7 +586,7 @@ void CluWindowState::NoteActivation(content::WebContents* old_contents,
   }
   const int64_t now = m->NowMs();
   CluTabTree& tree = m->mutable_tree();
-  // F6: the idle clock of the row being left starts now.
+  // The idle clock of the row being left starts now.
   if (old_contents && !CluPlaceholder::Is(old_contents) &&
       CluTabId::Has(old_contents)) {
     if (TabNode* node = tree.Mutable(CluTabId::Get(old_contents))) {
@@ -374,7 +632,7 @@ void CluWindowState::SyncRowFromPage(content::WebContents* contents,
   std::optional<std::string> nav;
   bool nav_changed = false;
   if (with_history && node->section == Section::kToday) {
-    // Anchored rows restore at their pinned URL without history, so only Today rows keep it (F2).
+    // Anchored rows restore at their pinned URL without history, so only Today rows keep it.
     nav = CaptureNavState(contents);
     nav_changed = nav != node->nav_state;
   }
@@ -398,6 +656,7 @@ void CluWindowState::OnTabStripModelChanged(
     TabStripModel* tab_strip_model,
     const TabStripModelChange& change,
     const TabStripSelectionChange& selection) {
+  thumbnails_->OnTabStripModelChanged(change);
   switch (change.type()) {
     case TabStripModelChange::kInserted:
       for (const auto& inserted : change.GetInsert()->contents) {
@@ -492,7 +751,11 @@ void CluWindowState::OnTabStripModelChanged(
       if (replace->old_contents && replace->new_contents) {
         if (CluPlaceholder::Is(replace->old_contents)) {
           CluPlaceholder::Mark(replace->new_contents);
-        } else if (CluTabId::Has(replace->old_contents)) {
+        } else if (CluExtensionTab::Is(replace->old_contents)) {
+          CluExtensionTab::Mark(replace->new_contents);
+        }
+        if (!CluPlaceholder::Is(replace->old_contents) &&
+            CluTabId::Has(replace->old_contents)) {
           const std::string id = CluTabId::Get(replace->old_contents);
           CluTabId::Set(replace->new_contents, id);
           // The new page does not carry the old one's mute; the row's mute holds.
@@ -551,7 +814,7 @@ void CluWindowState::HandleClosedPages(std::vector<ClosedPage> pages) {
     return;
   }
   for (ClosedPage& page : pages) {
-    // The strip already showed its neighbor; F9 picks the row that takes the closed row's place.
+    // The strip already showed its neighbor; the close rules pick the row that takes the closed row's place.
     std::optional<std::string> next;
     const bool shown_now_by_strip = page.was_active;
     if (shown_now_by_strip) {
@@ -566,7 +829,11 @@ void CluWindowState::HandleClosedPages(std::vector<ClosedPage> pages) {
 
 // Pages --------------------------------------------------------------------------------------------------------------
 
-void CluWindowState::LoadRowPage(const TabNode& row) {
+void CluWindowState::LoadRowPage(const TabNode& row, bool background) {
+  // Browser CHECKs that nothing is inserted once its delete is scheduled (a task posted before the window closed).
+  if (browser_->IsDeleteScheduled()) {
+    return;
+  }
   CluModelService* m = model();
   std::string url = row.url;
   std::optional<std::string> nav;
@@ -581,16 +848,16 @@ void CluWindowState::LoadRowPage(const TabNode& row) {
     }
   }
   std::unique_ptr<content::WebContents> contents =
-      content::WebContents::Create(
-          content::WebContents::CreateParams(profile()));
+      CreateRowPage(row, GURL(url), /*initially_hidden=*/background);
   const bool restored = nav && RestoreNavState(contents.get(), *nav);
   // After the history: the id goes onto every restored entry too (clu_row_stamp.h).
   CluTabId::Set(contents.get(), row.id);
   SetPageMuted(contents.get(), row.muted);
   content::WebContents* page = contents.get();
   TabStripModel* strip = browser_->GetTabStripModel();
-  strip->InsertWebContentsAt(strip->count(), std::move(contents),
-                             AddTabTypes::ADD_ACTIVE);
+  strip->InsertWebContentsAt(
+      strip->count(), std::move(contents),
+      background ? AddTabTypes::ADD_NONE : AddTabTypes::ADD_ACTIVE);
   if (restored) {
     page->GetController().LoadIfNecessary();
     return;
@@ -604,7 +871,137 @@ void CluWindowState::LoadRowPage(const TabNode& row) {
   page->GetController().LoadURLWithParams(params);
 }
 
+std::unique_ptr<content::WebContents> CluWindowState::CreateRowPage(
+    const TabNode& row,
+    const GURL& url,
+    bool initially_hidden) {
+  std::unique_ptr<content::WebContents> page = CreatePageInContainer(
+      profile(), UsesContainer(url) ? row.container_id : std::string(),
+      initially_hidden);
+  if (!url.is_empty() && !url.IsAboutBlank()) {
+    CluChosenContainer::Set(page.get(), row.container_id);
+  }
+  return page;
+}
+
+void CluWindowState::ReplaceRowPage(
+    const std::string& row_id,
+    const content::NavigationController::LoadURLParams* load) {
+  CluModelService* m = model();
+  tabs::TabInterface* tab = FindTab(row_id);
+  const TabNode* row = m ? m->tree().Get(row_id) : nullptr;
+  if (!tab || !row || browser_->IsDeleteScheduled()) {
+    return;
+  }
+  content::WebContents* old = tab->GetContents();
+  const GURL url = load ? load->url : GURL(row->url);
+  // With a load the row stays in its container, so the tab keeps its history. Without one the row says what is left.
+  std::optional<std::string> nav;
+  if (load) {
+    nav = CaptureNavState(old);
+  } else if (row->section == Section::kToday) {
+    nav = row->nav_state;
+  }
+  std::unique_ptr<content::WebContents> page = CreateRowPage(
+      *row, url, old->GetVisibility() == content::Visibility::HIDDEN);
+  const bool restored = nav && RestoreNavState(page.get(), *nav);
+  CluTabId::Set(page.get(), row_id);
+  content::WebContents* shown = page.get();
+  const bool active = ActiveTab() == tab;
+  // As a discard does: the tab, its place, its split and its selection stay (OnTabStripModelChanged(), kReplaced).
+  std::unique_ptr<content::WebContents> gone =
+      browser_->GetTabStripModel()->DiscardWebContents(old, std::move(page));
+  const content::NavigationEntry* entry =
+      restored ? shown->GetController().GetLastCommittedEntry() : nullptr;
+  if (restored && (!load || (entry && entry->GetURL() == url))) {
+    shown->GetController().LoadIfNecessary();
+  } else if (load) {
+    shown->GetController().LoadURLWithParams(*load);
+  } else if (IsRestorableTabUrl(url.spec()) && !url.IsAboutBlank()) {
+    content::NavigationController::LoadURLParams params(url);
+    params.transition_type = ui::PAGE_TRANSITION_AUTO_BOOKMARK;
+    shown->GetController().LoadURLWithParams(params);
+  }
+  gone.reset();
+  if (active) {
+    UpdatePageShown();
+  }
+  MarkDirty();
+}
+
+void CluWindowState::ReloadRowIn(
+    const std::string& row_id,
+    const std::string& container,
+    const content::NavigationController::LoadURLParams& load) {
+  CluModelService* m = model();
+  const TabNode* row = m ? m->tree().Get(row_id) : nullptr;
+  if (!row || m->containers().Known(container) != container) {
+    return;
+  }
+  if (row->container_id != container) {
+    TabNode* node = m->mutable_tree().Mutable(row_id);
+    node->container_id = container;
+    node->nav_state.reset();
+    if (IsRestorableTabUrl(load.url.spec())) {
+      node->url = load.url.spec();
+    }
+    m->Commit();
+  }
+  ReplaceRowPage(row_id, &load);
+}
+
+void CluWindowState::OpenBesideIn(const std::string& row_id,
+                                  const std::string& container,
+                                  const GURL& url) {
+  CluModelService* m = model();
+  const TabNode* row = m ? m->tree().Get(row_id) : nullptr;
+  if (!row || m->containers().Known(container) != container) {
+    return;
+  }
+  const bool beside = row->section == Section::kToday;
+  NewTab init;
+  init.url = url.spec();
+  init.container_id = container;
+  const bool active = ActiveRowId() == row_id;
+  base::expected<std::string, TreeError> id = m->mutable_tree().InsertTab(
+      init,
+      DropTarget::Today(beside ? row->space_id : space_id_,
+                        beside ? row->position + 1 : 0),
+      m->NowMs());
+  if (!id.has_value()) {
+    return;
+  }
+  m->Commit();
+  if (active) {
+    ActivateRow(id.value());
+  }
+}
+
+void CluWindowState::ReloadMiniPageIn(
+    content::WebContents* page,
+    const std::string& container,
+    const content::NavigationController::LoadURLParams& load) {
+  TabStripModel* strip = browser_->GetTabStripModel();
+  if (browser_->IsDeleteScheduled() ||
+      strip->GetIndexOfWebContents(page) == TabStripModel::kNoTab) {
+    return;
+  }
+  std::unique_ptr<content::WebContents> fresh =
+      CreatePageInContainer(profile(), container);
+  CluChosenContainer::Set(fresh.get(), container);
+  content::WebContents* shown = fresh.get();
+  std::unique_ptr<content::WebContents> gone =
+      strip->DiscardWebContents(page, std::move(fresh));
+  shown->GetController().LoadURLWithParams(load);
+  gone.reset();
+  MarkDirty();
+}
+
 tabs::TabInterface* CluWindowState::EnsurePlaceholder() {
+  // As in LoadRowPage(): a closing window takes no page. ActivateTab(nullptr) does nothing.
+  if (browser_->IsDeleteScheduled()) {
+    return nullptr;
+  }
   TabStripModel* strip = browser_->GetTabStripModel();
   for (int i = 0; i < strip->count(); ++i) {
     if (CluPlaceholder::Is(strip->GetWebContentsAt(i))) {
@@ -651,8 +1048,16 @@ void CluWindowState::UpdatePageShown() {
   CluAppSettings* settings = CluAppSettings::Get();
   const bool onboarding = !profile()->IsOffTheRecord() && settings &&
                           settings->onboarding_show();
-  shell_->SetPageShown(!onboarding &&
-                       (!rows_ready() || ActiveTab() != nullptr));
+  // A space swipe no longer hides the page view; it fades it (SetPageOpacity()), so the pages
+  // stay visible to themselves and a spring back shows the same frame again.
+  shell_->SetPageShown(!onboarding && (!rows_ready() || ActiveTab() != nullptr));
+  // A held page that another took the place of (a row clicked meanwhile): the hold waits for that one's paint.
+  if (page_held_ && !swipe_cover_ && held_contents_ &&
+      held_contents_.get() !=
+          browser_->GetTabStripModel()->GetActiveWebContents()) {
+    page_hold_cap_.Stop();
+    RevealPageWhenPainted();
+  }
 }
 
 std::optional<std::string> CluWindowState::NextRowAfter(
@@ -707,7 +1112,7 @@ bool CluWindowState::TakePageFrom(content::WebContents* contents) {
     return false;
   }
   const std::string id = CluTabId::Get(contents);
-  // A page lives in one window at a time: the window that had it falls back to its most recent row (02-tabs Model).
+  // A page lives in one window at a time: the window that had it falls back to its most recent row.
   if (source->ActiveRowId() == id) {
     source->LinkActivate(source->NextRowAfter(id));
   }
@@ -756,7 +1161,7 @@ bool CluWindowState::ActivateRow(const std::string& row_id) {
   } else {
     LoadRowPage(*node);
   }
-  // A split's row brings its other pane along (docs/chromium/m6.md).
+  // A split's row brings its other pane along.
   multitask_->ShowSplitOf(row_id);
   UpdatePageShown();
   MarkDirty();
@@ -766,15 +1171,16 @@ bool CluWindowState::ActivateRow(const std::string& row_id) {
 base::expected<std::string, std::string> CluWindowState::CreateRow(
     const GURL& typed_url,
     const std::optional<std::string>& space_id,
-    bool activate) {
-  // A rio:// alias opens its chrome:// page (M8).
+    bool activate,
+    const std::optional<std::string>& container) {
+  // A rio:// alias opens its chrome:// page.
   const GURL url = ResolveCluUrl(typed_url);
   if (!IsTypedUrlAllowed(url)) {
     return base::unexpected("blocked-url");
   }
   CluModelService* m = model();
   if (!m) {
-    // A private window: a plain tab, as in M2.
+    // A private window: a plain tab.
     if (space_id && *space_id != space_id_) {
       return base::unexpected("not-found");
     }
@@ -794,6 +1200,8 @@ base::expected<std::string, std::string> CluWindowState::CreateRow(
   }
   NewTab init;
   init.url = url.spec();
+  init.container_id = container ? m->containers().Known(*container)
+                                : m->containers().ForNewTab(url, space);
   base::expected<std::string, TreeError> id = m->mutable_tree().InsertTab(
       init, DropTarget::Today(space, 0), m->NowMs());
   if (!id.has_value()) {
@@ -804,6 +1212,54 @@ base::expected<std::string, std::string> CluWindowState::CreateRow(
     ActivateRow(id.value());
   }
   return base::ok(id.value());
+}
+
+bool CluWindowState::LoadRowInBackground(const std::string& row_id) {
+  CluModelService* m = model();
+  const TabNode* node = m ? m->tree().Get(row_id) : nullptr;
+  if (!node || !node->is_tab()) {
+    return false;
+  }
+  if (m->FindContents(row_id)) {
+    return true;
+  }
+  if (browser_->IsDeleteScheduled()) {
+    return false;
+  }
+  // The strip is never left with this page alone: it would show.
+  EnsurePlaceholder();
+  LoadRowPage(*node, /*background=*/true);
+  MarkDirty();
+  return m->FindContents(row_id) != nullptr;
+}
+
+std::optional<std::string> CluWindowState::AdoptBackgroundPage(
+    std::unique_ptr<content::WebContents> contents,
+    const std::string& space_id) {
+  CluModelService* m = model();
+  if (!contents || !m || browser_->IsDeleteScheduled()) {
+    return std::nullopt;
+  }
+  // As CluWindowMultitask::AdoptContentsAsRow: the page keeps its Clu tab id as its row id.
+  NewTab init;
+  init.id = CluTabId::Get(contents.get());
+  const std::string url = contents->GetLastCommittedURL().spec();
+  init.url = IsRestorableTabUrl(url) ? url : std::string("about:blank");
+  init.title = base::UTF16ToUTF8(contents->GetTitle());
+  init.container_id = m->containers().Known(ContainerOfPage(contents.get()));
+  base::expected<std::string, TreeError> id = m->mutable_tree().InsertTab(
+      init, DropTarget::Today(space_id, 0), m->NowMs());
+  if (!id.has_value()) {
+    return std::nullopt;
+  }
+  m->Commit();
+  CluTabId::Set(contents.get(), id.value());
+  EnsurePlaceholder();
+  TabStripModel* strip = browser_->GetTabStripModel();
+  strip->InsertWebContentsAt(strip->count(), std::move(contents),
+                             AddTabTypes::ADD_NONE);
+  MarkDirty();
+  return id.value();
 }
 
 void CluWindowState::CloseRowCommand(const std::optional<std::string>& row_id) {
@@ -825,7 +1281,7 @@ void CluWindowState::CloseRowCommand(const std::optional<std::string>& row_id) {
   }
   const std::string id = row_id.value_or(ActiveRowId());
   if (id.empty()) {
-    // F9.2: no active tab closes the window.
+    // No active tab closes the window.
     if (!row_id) {
       browser_->GetWindow()->Close();
     }
@@ -837,11 +1293,11 @@ void CluWindowState::CloseRowCommand(const std::optional<std::string>& row_id) {
   }
   tabs::TabInterface* tab = FindTab(id);
   if (!tab) {
-    // No page here: a row without a page, or one another window shows, follows F9 at once.
+    // No page here: a row without a page, or one another window shows, follows the close rules at once.
     m->CloseRow(id, std::nullopt);
     return;
   }
-  // F9: the next row shows first, so the strip's own pick never flashes; then the page closes through the strip,
+  // The next row shows first, so the strip's own pick never flashes; then the page closes through the strip,
   // where a "Leave site?" prompt may keep it. The row changes once the page is gone (OnTabStripModelChanged).
   // A pinned or favorite row only unloads: nothing is selected after it, the card shows the empty page and the pill
   // its placeholder.
@@ -862,18 +1318,20 @@ void CluWindowState::CloseRowCommand(const std::optional<std::string>& row_id) {
 }
 
 std::optional<std::string> CluWindowState::DuplicateRow(
-    const std::string& row_id) {
+    const std::string& row_id,
+    bool select) {
   CluModelService* m = model();
   const TabNode* node = m ? m->tree().Get(row_id) : nullptr;
   if (!node || !node->is_tab()) {
     return std::nullopt;
   }
-  // F10: below a Today source, else at the top of the window's space; URL, title, mute and history come along.
+  // Below a Today source, else at the top of the window's space; URL, title, mute and history come along.
   const bool from_today = node->section == Section::kToday;
   const std::string space = from_today ? node->space_id : space_id_;
   NewTab init;
   init.title = node->title;
   init.muted = node->muted;
+  init.container_id = node->container_id;
   if (content::WebContents* contents = m->FindContents(row_id)) {
     init.url = PageUrl(contents);
     init.title = base::UTF16ToUTF8(contents->GetTitle());
@@ -892,13 +1350,16 @@ std::optional<std::string> CluWindowState::DuplicateRow(
     return std::nullopt;
   }
   m->Commit();
-  ActivateRow(id.value());
+  if (select) {
+    ActivateRow(id.value());
+  }
   return id.value();
 }
 
 void CluWindowState::SetRowMuted(const std::string& row_id, bool muted) {
   CluModelService* m = model();
-  if (!m) {
+  // A private window's tab and a Mini window's page are no rows.
+  if (!m || multitask_->is_mini()) {
     if (tabs::TabInterface* tab = FindTab(row_id)) {
       SetPageMuted(tab->GetContents(), muted);
       MarkDirty();
@@ -909,7 +1370,7 @@ void CluWindowState::SetRowMuted(const std::string& row_id, bool muted) {
   if (!node || !node->is_tab()) {
     return;
   }
-  // F11: the row keeps it, so every new page of the row starts muted.
+  // The row keeps it, so every new page of the row starts muted.
   node->muted = muted;
   if (content::WebContents* contents = m->FindContents(row_id)) {
     SetPageMuted(contents, muted);
@@ -977,7 +1438,7 @@ base::expected<void, TreeError> CluWindowState::MovePrivatePages(
 
 namespace {
 
-// The app settings AI tab's Tidy Tab Titles switch (docs/chromium/parity-settings.md section 1): on unless stored as
+// The app settings AI tab's Tidy Tab Titles switch: on unless stored as
 // false, and on where there are no app settings (clu_unittests).
 bool TidyTitlesOn() {
   CluAppSettings* settings = CluAppSettings::Get();
@@ -996,7 +1457,7 @@ base::expected<void, TreeError> CluWindowState::MoveRows(
   }
   const std::string active = ActiveRowId();
   CluTabTree& tree = m->mutable_tree();
-  // Tidy Tab Titles (docs/chromium/parity-command.md): Today tabs pinned without a rename get a tidier title.
+  // Tidy Tab Titles: Today tabs pinned without a rename get a tidier title.
   std::vector<std::string> pinning;
   if (target.section == Section::kPinned && TidyTitlesOn()) {
     for (const std::string& id : ids) {
@@ -1029,11 +1490,116 @@ base::expected<void, TreeError> CluWindowState::MoveRows(
                        node->title, node->url));
   }
   m->Commit();
-  // F8: the window stays in its space; if its row left the space, the next row shows.
+  // The window stays in its space; if its row left the space, the next row shows.
   if (!active.empty() && !m->IsInSpace(active, space_id_)) {
     LinkActivate(NextRowAfter(active));
   }
   return result;
+}
+
+base::expected<std::string, TreeError> CluWindowState::CreateGroup(
+    const std::vector<std::string>& ids,
+    const std::string& name,
+    const std::string& color) {
+  CluModelService* m = model();
+  if (!m) {
+    return base::unexpected(TreeError::kNotFound);
+  }
+  // The group is made in the space of the first row that can be in one.
+  std::string space_id;
+  for (const std::string& id : ids) {
+    const TabNode* node = m->tree().Get(id);
+    if (node && node->is_tab() && node->section != Section::kFavorite) {
+      space_id = node->space_id;
+      break;
+    }
+  }
+  CluModelService::MovedRows before = m->CopyLayout(space_id);
+  base::expected<std::string, TreeError> group =
+      m->mutable_tree().CreateGroup(ids, name, color, m->NowMs());
+  if (group.has_value()) {
+    m->Commit();
+    const size_t count = m->tree().GroupTabs(group.value()).size();
+    m->OfferLayoutUndo(
+        std::move(before), group.value(),
+        base::StrCat({"Grouped ", base::NumberToString(count),
+                      count == 1 ? " tab" : " tabs"}),
+        this);
+  }
+  return group;
+}
+
+base::expected<void, TreeError> CluWindowState::TidyRows(
+    const std::vector<std::string>& ids,
+    const std::string& space_id) {
+  CluModelService* m = model();
+  if (!m || !m->FindSpace(space_id)) {
+    return base::unexpected(TreeError::kNotFound);
+  }
+  CluModelService::MovedRows before = m->CopyLayout(space_id);
+  const base::expected<void, TreeError> moved =
+      MoveRows(ids, DropTarget::Today(space_id, 0), /*toast=*/false);
+  if (moved.has_value()) {
+    m->OfferLayoutUndo(std::move(before), std::string(), "Tidied Today", this);
+  }
+  return moved;
+}
+
+base::expected<void, TreeError> CluWindowState::MoveGroup(
+    const std::string& group_id,
+    const DropTarget& target) {
+  CluModelService* m = model();
+  const TabGroup* found = m ? m->tree().GetGroup(group_id) : nullptr;
+  if (!found) {
+    return base::unexpected(TreeError::kNotFound);
+  }
+  if (target.section == Section::kFavorite) {
+    return base::unexpected(TreeError::kBadTarget);
+  }
+  if (space_actions::IsCrossProfile(this, target)) {
+    // The rows keep their ids there; the group is made again around them once they have moved.
+    const std::vector<std::string> ids = m->tree().GroupTabs(group_id);
+    DropTarget to = target;
+    to.group_id.clear();
+    space_actions::MoveRows(
+        this, ids, to, /*confirmed=*/false, /*ask=*/true,
+        base::BindOnce(
+            [](TabGroup group, std::vector<std::string> ids,
+               std::string space_id,
+               base::expected<space_actions::MoveStatus, TreeError> moved) {
+              CluSpacesService* spaces = CluSpacesService::Get();
+              const SpaceEntry* space =
+                  spaces ? spaces->list().FindSpace(space_id) : nullptr;
+              CluModelService* owner =
+                  space ? spaces->LoadedModel(space->profile_id) : nullptr;
+              if (!owner || !moved.has_value() ||
+                  moved.value() != space_actions::MoveStatus::kMoved) {
+                return;
+              }
+              if (const base::expected<std::string, TreeError> made =
+                      owner->mutable_tree().CreateGroup(
+                          ids, group.name, group.color, owner->NowMs());
+                  made.has_value()) {
+                owner->mutable_tree().MutableGroup(made.value())->collapsed =
+                    group.collapsed;
+                owner->Commit();
+              }
+            },
+            *found, ids, target.space_id));
+    return base::ok();
+  }
+  const std::string active = ActiveRowId();
+  const base::expected<void, TreeError> moved =
+      m->mutable_tree().MoveGroup(group_id, target, m->NowMs());
+  if (!moved.has_value()) {
+    return moved;
+  }
+  m->Commit();
+  // As MoveRows(): the window stays in its space.
+  if (!active.empty() && !m->IsInSpace(active, space_id_)) {
+    LinkActivate(NextRowAfter(active));
+  }
+  return moved;
 }
 
 void CluWindowState::ApplyTidyTitle(const std::string& row_id,
@@ -1109,7 +1675,10 @@ void CluWindowState::LinkHovered(const GURL& url) {
             window->hover_link_timer_.Stop();
             const GURL url = std::move(window->hover_link_url_);
             window->hover_link_url_ = GURL();
-            if (!window->ActiveRowId().empty()) {
+            // A Peek already shows (the Shift+click opened it): the preview never replaces it.
+            const bool peek_open =
+                window->multitask_ && window->multitask_->has_peek();
+            if (!peek_open && !window->ActiveRowId().empty()) {
               CluPeek& peek = window->multitask().peek();
               peek.Open(window->ActiveRowId(), url, content::Referrer());
               peek.Summarize();
@@ -1124,6 +1693,8 @@ void CluWindowState::LinkHovered(const GURL& url) {
 // instead: once it moves past the link's reach from where the preview opened, a preview the hover opened closes.
 // A Peek the user clicked open stays.
 void CluWindowState::WatchHoverPreview(const gfx::Point& origin) {
+  hover_preview_on_card_ = false;
+  hover_preview_origin_ = origin;
   hover_preview_timer_.Start(
       FROM_HERE, kHoverShiftPoll,
       base::BindRepeating(
@@ -1143,12 +1714,48 @@ bool CluWindowState::CloseHoverPreviewIfLeft(const gfx::Point& origin,
       !multitask_->peek().from_hover()) {
     return true;
   }
-  const gfx::Vector2d moved = cursor - origin;
-  if (std::abs(moved.x()) <= kHoverLinkReach &&
-      std::abs(moved.y()) <= kHoverLinkReach) {
+  CluPeek& peek = multitask_->peek();
+  const bool capturing = IsCapturingScreenshotOn(peek.page());
+  // The Capture drag moved the cursor onto the card, so once a capture has selected on the preview, the watch
+  // measures from the card: after the capture ends, the preview stays while the cursor is on it.
+  hover_preview_on_card_ = hover_preview_on_card_ || capturing;
+  bool closes = HoverPreviewClosesAt(cursor - origin, capturing);
+  if (hover_preview_on_card_) {
+    views::WebView* frame = shell_->frame_view();
+    closes = !capturing && frame &&
+             HoverPreviewLeftCard(
+                 peek.card_rect(),
+                 PointerInWindow(cursor, frame->GetBoundsInScreen(),
+                                 shell_->chrome_state().fullscreen));
+  }
+  if (!closes) {
     return false;
   }
-  multitask_->peek().Close();
+  // The shrink would keep the Peek view over the page for 250 ms, and a Shift+click aimed at the link in that time
+  // would land on the closing overlay and do nothing.
+  peek.CloseNow();
+  return true;
+}
+
+void CluWindowState::StopHoverPreview() {
+  hover_link_timer_.Stop();
+  hover_link_url_ = GURL();
+  hover_shift_since_ = base::TimeTicks();
+  hover_preview_timer_.Stop();
+}
+
+bool CluWindowState::KeepHoverPreview(bool left_button,
+                                      bool shift,
+                                      bool other_keys,
+                                      const gfx::Point& cursor,
+                                      bool on_close) {
+  if (!multitask_ ||
+      !KeepsHoverPreview(multitask_->has_peek() && multitask_->peek().from_hover(),
+                         left_button, shift, other_keys, hover_preview_origin_,
+                         cursor, on_close)) {
+    return false;
+  }
+  multitask_->peek().Keep();
   return true;
 }
 
@@ -1165,7 +1772,13 @@ base::expected<void, TreeError> CluWindowState::TogglePin(
           ? DropTarget::Today(space, 0)
           : DropTarget::Pinned(space, std::string(),
                                static_cast<int>(m->tree().Pinned(space).size()));
-  return MoveRows({row_id}, target, /*toast=*/true);
+  const TabNode before = *node;
+  base::expected<void, TreeError> moved =
+      MoveRows({row_id}, target, /*toast=*/true);
+  if (moved.has_value() && before.section == Section::kFavorite) {
+    m->OfferFavoriteUndo(before, this);
+  }
+  return moved;
 }
 
 bool CluWindowState::ResetToPinned(const std::string& row_id) {
@@ -1213,8 +1826,8 @@ bool CluWindowState::MoveRowToNewWindow(const std::string& row_id) {
     // Another window shows it: it moves from there when the new window activates it.
     return false;
   } else {
-    contents = content::WebContents::Create(
-        content::WebContents::CreateParams(profile()));
+    contents = CreateRowPage(*node, GURL(node->url),
+                             /*initially_hidden=*/false);
     CluTabId::Set(contents.get(), row_id);
     SetPageMuted(contents.get(), node->muted);
     content::NavigationController::LoadURLParams params((GURL(node->url)));
@@ -1235,13 +1848,30 @@ int CluWindowState::ClearToday(const std::optional<std::string>& space_id) {
 
 void CluWindowState::ReopenClosed() {
   if (CluModelService* m = model()) {
+    // A Clear still showing its Undo goes first (CluModelService::ReopenClosed), then a Peek closed after the last tab.
+    if (m->pending_clear().empty() && multitask_ && multitask_->ReopenPeek()) {
+      return;
+    }
     m->ReopenClosed(this, base::DoNothing());
   }
 }
 
 std::vector<std::string> CluWindowState::RowOrder() {
   if (CluModelService* m = model()) {
-    return m->tree().SidebarOrder(space_id_, ActiveRowId(), m->pending_clear());
+    // Advanced's folders.loadedTabs: a closed folder shows its loaded tabs, so the keys that step through rows do too.
+    std::set<std::string> loaded;
+    if (CluAppSettings* settings = CluAppSettings::Get();
+        settings && settings->GetBool(kFolderLoadedTabsKey)) {
+      TabStripModel* strip = browser_->GetTabStripModel();
+      for (int i = 0; i < strip->count(); ++i) {
+        content::WebContents* contents = strip->GetWebContentsAt(i);
+        if (!CluPlaceholder::Is(contents) && !contents->WasDiscarded()) {
+          loaded.insert(CluTabId::Get(contents));
+        }
+      }
+    }
+    return m->tree().SidebarOrder(space_id_, ActiveRowId(), m->pending_clear(),
+                                  loaded);
   }
   // A private window's rows are its pages, in strip order.
   std::vector<std::string> order;
@@ -1259,7 +1889,7 @@ bool CluWindowState::GotoRow(int number) {
     return false;
   }
   const std::vector<std::string> order = RowOrder();
-  // F12: past the last row nothing happens (Cmd+9 is the 9th row).
+  // Past the last row nothing happens (Cmd+9 is the 9th row).
   if (static_cast<size_t>(number) > order.size()) {
     return false;
   }
@@ -1277,7 +1907,7 @@ bool CluWindowState::StepRow(int direction) {
     return ActivateRow(direction > 0 ? order.front() : order.back());
   }
   const int index = static_cast<int>(it - order.begin()) + direction;
-  // No wrap (F12).
+  // No wrap.
   if (index < 0 || index >= static_cast<int>(order.size())) {
     return false;
   }
@@ -1384,9 +2014,25 @@ void CluWindowState::LinkDropPage(const std::string& node_id) {
   if (!index) {
     return;
   }
-  // No "Leave site?" wait: the row already went to the archive or back to its pinned URL (02-tabs F6, F9).
+  // No "Leave site?" wait: the row already went to the archive or back to its pinned URL.
   dropping_.insert(node_id);
   strip->DetachAndDeleteWebContentsAt(*index);
+}
+
+void CluWindowState::LinkReloadRow(const std::string& node_id) {
+  // A preview of the row's page shows its old container.
+  if (multitask_ && multitask_->has_peek() &&
+      multitask_->peek().source_row_id() == node_id) {
+    multitask_->peek().CloseNow();
+  }
+  ReplaceRowPage(node_id, nullptr);
+}
+
+void CluWindowState::LinkContainerRemoved(const std::string& container_id) {
+  if (multitask_ && multitask_->has_peek() &&
+      ContainerOfPage(multitask_->peek().page()) == container_id) {
+    multitask_->peek().CloseNow();
+  }
 }
 
 void CluWindowState::LinkRowsRemoved(const std::vector<std::string>& ids) {
@@ -1408,6 +2054,22 @@ void CluWindowState::LinkToast(const std::string& text,
                          : base::Milliseconds(1500));
 }
 
+void CluWindowState::LinkDataNotice(const std::string& text) {
+  ShowToast(text, std::nullopt, base::Seconds(10));
+}
+
+void CluWindowState::LinkShowSpace(const std::string& space_id) {
+  space_actions::SwitchWindowToSpace(this, space_id, /*close_source=*/false);
+}
+
+bool CluWindowState::LinkUserPresent() {
+  return browser_->IsActive() && ui::CalculateIdleTime() < kPresentWithin;
+}
+
+void CluWindowState::LinkNotice(const std::string& text) {
+  ShowToast(text, std::nullopt, base::Seconds(5));
+}
+
 void CluWindowState::LinkDropToasts(const std::string& command) {
   if (std::erase_if(toasts_, [&](const ToastSnapshot& toast) {
         return toast.action_command == command;
@@ -1426,7 +2088,7 @@ bool CluWindowState::OpenInternalPage(const GURL& url) {
     return false;
   }
   // A row of the same page (scheme and host) in this space: the one already shown first, then the first in sidebar
-  // order (02-tabs F12), loaded or not.
+  // order, loaded or not.
   auto same_page = [&](const std::string& spec) {
     const GURL row(spec);
     return row.SchemeIs(url.scheme()) && row.host() == url.host();
@@ -1470,26 +2132,6 @@ std::unique_ptr<ui::MenuModel> CluWindowState::NavHistoryModel(bool back) {
   return std::make_unique<BackForwardMenuModel>(
       browser_, back ? BackForwardMenuModel::ModelType::kBackward
                      : BackForwardMenuModel::ModelType::kForward);
-}
-
-std::unique_ptr<ui::MenuModel> CluWindowState::ToolbarMenuModel() {
-  return std::make_unique<CluToolbarMenuModel>(GetWeakPtr());
-}
-
-void CluWindowState::OpenToolbarMenu(const gfx::Point& anchor) {
-  views::WebView* frame = shell_->frame_view();
-  if (!frame || !frame->GetWidget() || shell_->is_mini()) {
-    return;
-  }
-  nav_menu_runner_.reset();
-  nav_menu_model_ = ToolbarMenuModel();
-  gfx::Rect bounds(anchor, gfx::Size());
-  views::View::ConvertRectToScreen(frame, &bounds);
-  nav_menu_runner_ = std::make_unique<views::MenuRunner>(
-      nav_menu_model_.get(), views::MenuRunner::CONTEXT_MENU);
-  nav_menu_runner_->RunMenuAt(frame->GetWidget(), /*button_controller=*/nullptr,
-                              bounds, views::MenuAnchorPosition::kTopLeft,
-                              ui::mojom::MenuSourceType::kMouse);
 }
 
 void CluWindowState::OpenNavHistory(bool back, const gfx::Rect& anchor) {

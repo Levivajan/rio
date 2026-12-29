@@ -17,10 +17,12 @@
 #include "clu/browser/model/clu_tab_node.h"
 #include "clu/browser/spaces/clu_space_list.h"
 #include "clu/browser/spaces/clu_space_rules.h"
+#include "ui/views/widget/widget.h"
 
 class Profile;
+class SessionID;
 
-// What moves rows, pages and windows when spaces change across profiles (docs/chromium/m4.md). Each step runs in the
+// What moves rows, pages and windows when spaces change across profiles. Each step runs in the
 // order that keeps every model and window consistent: windows leave a space before its rows go, rows leave one
 // profile's model before CluSpacesService moves the space, and the other profile's model takes them right after.
 // Profiles load lazily here: an action that needs a profile's rows loads it first.
@@ -28,17 +30,12 @@ namespace clu {
 
 class CluWindowState;
 
-// The 120 ms cross-fade of a cross-profile switch: the target window takes the source window's bounds
-// and shows at opacity 0; once its frame WebUI shows the space and has painted it, it fades in over the source, which
-// stays fully visible underneath and hides at the end. Reduced motion shows it at once. It belongs to the target window
-// and stops when either window goes.
+// The window swap of a cross-profile switch: the target window takes the source window's bounds and shows at
+// opacity 0; once its frame WebUI shows the space, has painted it and the window's compositor has presented that, it
+// shows at once over the source, which hides once the target has presented a frame at full opacity. No cross-fade (issue #3): one would show both profiles' favorites strips at once. It belongs to
+// the target window and stops when either window goes.
 class CluWindowFade {
  public:
-  static constexpr base::TimeDelta kDuration = base::Milliseconds(120);
-  // The fade steps on the target window's compositor frames, at the display's rate (120 Hz on ProMotion);
-  // a fade whose frames never come lands this long after its end.
-  static constexpr base::TimeDelta kLandSlack = base::Milliseconds(100);
-
   // `close_source` closes the source window at the end instead of hiding it (a window whose profile has no space
   // left).
   CluWindowFade(base::WeakPtr<CluWindowState> from,
@@ -53,15 +50,15 @@ class CluWindowFade {
   void Finish();
   bool finished() const { return finished_; }
 
-  // Tests: called on every frame with the target's opacity, whether the source is still visible, and whether the
-  // target's frame showed its space when it became visible.
+  // Tests: called on every step with the target's opacity, whether the source is still visible, whether the
+  // target's frame showed its space when it became visible, and how many frames the target's compositor has
+  // presented since its frame painted the space.
   using TickObserver =
       base::RepeatingCallback<void(float opacity,
                                    bool source_visible,
-                                   bool target_frame_ready)>;
+                                   bool target_frame_ready,
+                                   int presentations)>;
   static void SetTickObserverForTesting(TickObserver observer);
-  // Tests: how many fade steps came from a compositor frame since the process started.
-  static int compositor_steps_for_testing();
   // Tests: runs at the target frame's first paint with the closure that starts the rise, so a test can paint late.
   using PaintGate = base::RepeatingCallback<void(base::OnceClosure rise)>;
   static void SetPaintGateForTesting(PaintGate gate);
@@ -74,18 +71,22 @@ class CluWindowFade {
   void OnFrameReady();
   void OnFramePainted();
   void Rise();
-  void Step();
-
-  class FrameDriver;
+  void Show();
+  // Runs `next` once the target's compositor has put its next frame on screen (at once without a compositor).
+  void WhenPresented(void (CluWindowFade::*next)());
 
   base::WeakPtr<CluWindowState> from_;
   base::WeakPtr<CluWindowState> to_;
   const bool close_source_;
-  base::TimeTicks start_;
-  std::unique_ptr<FrameDriver> frame_driver_;
-  base::OneShotTimer timer_;
   base::OneShotTimer paint_cap_;
   bool finished_ = false;
+  // Frames the target's compositor presented after its frame painted the space.
+  int presentations_ = 0;
+  // The target joined the full-screen space of the window it came from (JoinFullScreenOf()).
+  bool joined_full_screen_ = false;
+  // The source keeps its key look (colored window buttons) while the target, already key,
+  // waits at opacity 0 over it; without it the buttons on screen went grey for the wait and back at the swap.
+  std::unique_ptr<views::Widget::PaintAsActiveLock> source_active_;
   base::WeakPtrFactory<CluWindowFade> weak_ptr_factory_{this};
 };
 
@@ -115,9 +116,16 @@ base::expected<std::string, SpacesError> CreateSpace(
     const std::optional<std::string>& color,
     const std::optional<std::string>& profile_id);
 
-// spaces.delete (docs/plan/03-spaces.md "Delete space"): the last space is refused. Windows showing the space switch
+// spaces.delete: the last space is refused. Windows showing the space switch
 // to the previous space (else the next), its rows go to the archive with reason delete, then it leaves the list.
 void DeleteSpace(
+    const std::string& space_id,
+    base::OnceCallback<void(base::expected<void, SpacesError>)> done,
+    bool undo = false);
+// DeleteSpace() for a user's delete: a toast in the window that is in front once it is done offers Undo, and
+// Cmd+Shift+T brings the space back too, with its folders and tabs (CluSpacesService::RestoreSpace()).
+void DeleteSpaceWithUndo(
+    CluWindowState* window,
     const std::string& space_id,
     base::OnceCallback<void(base::expected<void, SpacesError>)> done);
 // The switcher icon menu's Delete Space…: asks first with the pinned and Today counts, then deletes.
@@ -151,8 +159,61 @@ void MoveRows(
 // True when `target` is a space of another profile than `window`'s.
 bool IsCrossProfile(CluWindowState* window, const DropTarget& target);
 
+// "Move tab to <space>" in the command bar and Move Tab to Space 1 to 9: the window's active row, like a drop on the
+// space's icon: a Today row to the top of its Today, a pinned row or a favorite to the end of its Pinned.
+// Another profile asks first. CanMoveActiveRowTo() is false without a row, for its own space and for an unknown one.
+bool CanMoveActiveRowTo(CluWindowState* window, std::string_view space_id);
+void MoveActiveRowTo(CluWindowState* window, const std::string& space_id);
+// The same from a Blank Window, whose tabs are no rows: they go to the top of the space's Today in a main window, live
+// in the window's own profile, by their address in another one, which asks first.
+void MoveBlankTabs(CluWindowState* window,
+                   std::vector<std::string> tab_ids,
+                   const std::string& space_id);
+
 // window.newPrivate and Cmd+Shift+N: Chromium's incognito window of the profile, with Clu's private shell.
 void OpenPrivateWindow(Profile* profile);
+// window.newBlank and Ctrl+Cmd+N: a window of the profile whose tabs are in no space, opening on the command bar.
+void OpenBlankWindow(Profile* profile);
+
+// A quit begins (`closing`, before any window closes) or is cancelled. Beginning, Local State's last active
+// profiles keep one profile per shown window, so a group's hidden space windows never come back as windows of their
+// own, and each shown window that was in full screen (its own or another's it joined) is kept in
+// kCluRestoreFullScreenPref as its profile and its place among that profile's windows (PlanQuitSession()). The hidden
+// windows of the profiles that stay go in kCluRestoreHiddenPref the same way, so the launch closes them again. A
+// window joined to a hidden window's full screen and that host go in kCluRestoreJoinedPref, so both come back and the
+// guest rejoins the host. A cancelled quit forgets all three; ProfileManager has saved the list again.
+void PrepareSessionForQuit(bool closing);
+
+// A window took a space, or closed: Local State keeps each window's space at its place in the session
+// (kCluWindowSpacesPref). Nothing while every window closes, when PrepareSessionForQuit() has written the last one.
+void SaveWindowSpaces();
+
+// A window is being built (CluWindowState's constructor). One session restore makes keeps its place among its
+// profile's windows (CluWindowState::launch_ordinal()), which also records that session restore made it. One at the
+// place of a window the quit left hidden by a cross-profile switch (kCluRestoreHiddenPref) closes once session restore
+// has shown it, only during its profile's first restore in this process, and stays when it holds a page the launch
+// opened. The process's first window takes both lists out of Local State. A window of its profile's first restore also
+// opens on the space it showed (CluWindowState::set_launch_space()).
+void NoteLaunchWindow(CluWindowState* window);
+// True for a window the launch's session restore builds at the place of a Blank Window (kBlankWindowSpace).
+// CluWindowState's constructor asks before it takes the profile's rows.
+bool ComesBackBlank(CluWindowState* window);
+// The Recently Closed entry of the window `browser_id` of `profile` goes, for a window the launch closed
+// again (NoteLaunchWindow()), so History never reopens it. Nothing happens without one.
+void ForgetClosedWindow(Profile* profile, const SessionID& browser_id);
+
+// `window` is a window the launch's session restore brought back, at the place among its profile's windows a
+// window that quit in full screen had: the window enters full screen, once. Once both windows of a joined
+// pair are back, the guest rejoins the host's full screen as soon as the host is in it, once. A window of a profile
+// not made by session restore ends that profile's entries. CluWindowState::OnModelLoaded() never asks for a window
+// made for a space.
+void RestoreFullScreenOnce(CluWindowState* window);
+// RestoreFullScreenOnce() with `session_restore` in place of whether session restore made the window
+// (launch_ordinal()).
+void RestoreFullScreenOnceForTesting(CluWindowState* window,
+                                     bool session_restore);
+// The next RestoreFullScreenOnce() reads Local State again, as the process's first window does.
+void ResetLaunchFullScreenForTesting();
 
 }  // namespace space_actions
 

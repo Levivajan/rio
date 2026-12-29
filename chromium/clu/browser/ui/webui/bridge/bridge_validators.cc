@@ -7,6 +7,7 @@
 
 #include "base/no_destructor.h"
 #include "clu/browser/ui/webui/bridge/validation.h"
+#include "clu/common/mojom/agent.mojom.h"
 #include "clu/common/mojom/archive.mojom.h"
 #include "clu/common/mojom/bridge.mojom.h"
 #include "clu/common/mojom/capabilities.mojom.h"
@@ -15,9 +16,11 @@
 #include "clu/common/mojom/data.mojom.h"
 #include "clu/common/mojom/engine.mojom.h"
 #include "clu/common/mojom/extensions.mojom.h"
+#include "clu/common/mojom/groups.mojom.h"
 #include "clu/common/mojom/multitask.mojom.h"
 #include "clu/common/mojom/platform.mojom.h"
 #include "clu/common/mojom/quality.mojom.h"
+#include "clu/common/mojom/reading.mojom.h"
 #include "clu/common/mojom/shell.mojom.h"
 #include "clu/common/mojom/spaces.mojom.h"
 #include "clu/common/mojom/split.mojom.h"
@@ -37,12 +40,17 @@ bool MatchesPattern0(std::string_view value) {
 }
 
 bool MatchesPattern1(std::string_view value) {
-  static const base::NoDestructor<re2::RE2> kPattern(R"re(^(Default|Profile \d{1,3})$)re");
+  static const base::NoDestructor<re2::RE2> kPattern(R"re(^[^./\x00-\x1f\x7f][^/\x00-\x1f\x7f]*$)re");
   return re2::RE2::FullMatch(value, *kPattern);
 }
 
 bool MatchesPattern2(std::string_view value) {
   static const base::NoDestructor<re2::RE2> kPattern(R"re(^[a-p]{32}$)re");
+  return re2::RE2::FullMatch(value, *kPattern);
+}
+
+bool MatchesPattern3(std::string_view value) {
+  static const base::NoDestructor<re2::RE2> kPattern(R"re(^[a-z]{2,3}(-[A-Za-z0-9]{2,8}){0,3}$)re");
   return re2::RE2::FullMatch(value, *kPattern);
 }
 
@@ -109,6 +117,11 @@ bool IsValid(const mojom::DropTargetPinned& value) {
   if (!(value.index >= 0 && value.index <= 10000)) {
     return false;
   }
+  if (value.group_id) {
+    if (!IsUuidV4(*value.group_id)) {
+      return false;
+    }
+  }
   return true;
 }
 
@@ -121,6 +134,11 @@ bool IsValid(const mojom::DropTargetToday& value) {
   }
   if (!(value.index >= 0 && value.index <= 10000)) {
     return false;
+  }
+  if (value.group_id) {
+    if (!IsUuidV4(*value.group_id)) {
+      return false;
+    }
   }
   return true;
 }
@@ -199,6 +217,11 @@ bool IsValid(const mojom::SpaceTheme& value) {
   }
   if (!(std::isfinite(value.grain) && value.grain >= 0 && value.grain <= 1)) {
     return false;
+  }
+  if (value.noise) {
+    if (!(*value.noise >= 0 && *value.noise <= 3)) {
+      return false;
+    }
   }
   return true;
 }
@@ -382,6 +405,10 @@ bool IsValid(const mojom::CommandsRunInput& value) {
   return true;
 }
 
+bool IsValid(const mojom::PlatformSetOpenAtLoginInput& value) {
+  return true;
+}
+
 bool IsValid(const mojom::ExternalAppRespondInput& value) {
   if (!IsUuidV4(value.prompt_id)) {
     return false;
@@ -455,6 +482,48 @@ bool IsValid(const mojom::SettingsOpenInput& value) {
 }
 
 bool IsValid(const mojom::SettingsOpenBrowserInput& value) {
+  if (value.profile_id) {
+    if (!IsUuidV4(*value.profile_id)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool IsValid(const mojom::SettingsReadProfileInput& value) {
+  if (!IsUuidV4(value.profile_id)) {
+    return false;
+  }
+  return true;
+}
+
+bool IsValid(const mojom::SettingsAddEngineInput& value) {
+  if (!IsUuidV4(value.profile_id)) {
+    return false;
+  }
+  if (!IsUtf16LengthAtMost(value.name, 80u)) {
+    return false;
+  }
+  if (!IsUtf16LengthAtMost(value.url, 2048u)) {
+    return false;
+  }
+  return true;
+}
+
+bool IsValid(const mojom::SettingsRemoveEngineInput& value) {
+  if (!IsUuidV4(value.profile_id)) {
+    return false;
+  }
+  if (!IsUtf16LengthAtMost(value.engine_id, 64u)) {
+    return false;
+  }
+  return true;
+}
+
+bool IsValid(const mojom::SettingsReadProfileTabsInput& value) {
+  if (!IsUuidV4(value.profile_id)) {
+    return false;
+  }
   return true;
 }
 
@@ -494,11 +563,15 @@ bool IsValid(const mojom::BrowsingDataClearInput& value) {
   return true;
 }
 
+bool IsValid(const mojom::ImportDetectInput& value) {
+  return true;
+}
+
 bool IsValid(const mojom::ImportRunInputChrome& value) {
   if (!(value.source == "chrome")) {
     return false;
   }
-  if (!(IsValidUtf8(value.profile_dir) && MatchesPattern1(value.profile_dir))) {
+  if (!(IsUtf16LengthAtMost(value.profile_dir, 255u) && MatchesPattern1(value.profile_dir))) {
     return false;
   }
   if (!IsUuidV4(value.target_space_id)) {
@@ -511,6 +584,59 @@ bool IsValid(const mojom::ImportRunInputArc& value) {
   if (!(value.source == "arc")) {
     return false;
   }
+  if (value.spaces) {
+    if (!(value.spaces->size() >= 1u && value.spaces->size() <= 500u)) {
+      return false;
+    }
+    for (const auto& item2 : *value.spaces) {
+      if (!IsUtf16LengthAtMost(item2, 200u)) {
+        return false;
+      }
+    }
+  }
+  if (value.secret_profiles) {
+    if (!(value.secret_profiles->size() <= 500u)) {
+      return false;
+    }
+    for (const auto& item2 : *value.secret_profiles) {
+      if (!IsUtf16LengthAtMost(item2, 200u)) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+bool IsValid(const mojom::ImportRunInputBrowser& value) {
+  if (!(value.source == "browser")) {
+    return false;
+  }
+  if (!(IsUtf16LengthAtMost(value.profile_dir, 255u) && MatchesPattern1(value.profile_dir))) {
+    return false;
+  }
+  if (!IsUuidV4(value.target_space_id)) {
+    return false;
+  }
+  return true;
+}
+
+bool IsValid(const mojom::ImportRunInputFile& value) {
+  if (!(value.source == "file")) {
+    return false;
+  }
+  if (!IsUuidV4(value.target_space_id)) {
+    return false;
+  }
+  return true;
+}
+
+bool IsValid(const mojom::ImportRunInputSystem& value) {
+  if (!(value.source == "system")) {
+    return false;
+  }
+  if (!IsUuidV4(value.target_space_id)) {
+    return false;
+  }
   return true;
 }
 
@@ -520,6 +646,15 @@ bool IsValid(const mojom::ImportRunInput& value) {
   }
   if (value.is_arc()) {
     return value.get_arc() && IsValid(*value.get_arc());
+  }
+  if (value.is_browser()) {
+    return value.get_browser() && IsValid(*value.get_browser());
+  }
+  if (value.is_file()) {
+    return value.get_file() && IsValid(*value.get_file());
+  }
+  if (value.is_system()) {
+    return value.get_system() && IsValid(*value.get_system());
   }
   return false;
 }
@@ -552,6 +687,18 @@ bool IsValid(const mojom::SpacesUpdateInput& value) {
   }
   if (value.icon && !IsValid(*value.icon)) {
     return false;
+  }
+  return true;
+}
+
+bool IsValid(const mojom::SpacesSetPrivacyInput& value) {
+  if (!IsUuidV4(value.space_id)) {
+    return false;
+  }
+  if (value.archive_after_hours) {
+    if (!((*value.archive_after_hours == 0) || (*value.archive_after_hours == 12) || (*value.archive_after_hours == 24) || (*value.archive_after_hours == 168) || (*value.archive_after_hours == 720) || (*value.archive_after_hours == -1))) {
+      return false;
+    }
   }
   return true;
 }
@@ -649,6 +796,11 @@ bool IsValid(const mojom::SpacesSwipeInput& value) {
   }
   if (!std::isfinite(value.dy)) {
     return false;
+  }
+  if (value.space_id) {
+    if (!IsUuidV4(*value.space_id)) {
+      return false;
+    }
   }
   return true;
 }
@@ -815,33 +967,6 @@ bool IsValid(const mojom::IssueActInput& value) {
   return true;
 }
 
-bool IsValid(const mojom::PagePrintInput& value) {
-  if (value.tab_id) {
-    if (!IsUuidV4(*value.tab_id)) {
-      return false;
-    }
-  }
-  return true;
-}
-
-bool IsValid(const mojom::PageDevtoolsInput& value) {
-  if (value.tab_id) {
-    if (!IsUuidV4(*value.tab_id)) {
-      return false;
-    }
-  }
-  return true;
-}
-
-bool IsValid(const mojom::PageSavePageInput& value) {
-  if (value.tab_id) {
-    if (!IsUuidV4(*value.tab_id)) {
-      return false;
-    }
-  }
-  return true;
-}
-
 bool IsValid(const mojom::DownloadActInput& value) {
   if (!IsUuidV4(value.id)) {
     return false;
@@ -959,7 +1084,50 @@ bool IsValid(const mojom::SiteControlsSetDevModeInput& value) {
   return true;
 }
 
+bool IsValid(const mojom::SiteControlsSetIgnoreCacheInput& value) {
+  if (!IsUuidV4(value.tab_id)) {
+    return false;
+  }
+  return true;
+}
+
 bool IsValid(const mojom::SiteControlsDevToolInput& value) {
+  return true;
+}
+
+bool IsValid(const mojom::SiteControlsOpenPopupsInput& value) {
+  if (!IsUuidV4(value.tab_id)) {
+    return false;
+  }
+  if (!(value.anchor && IsValid(*value.anchor))) {
+    return false;
+  }
+  return true;
+}
+
+bool IsValid(const mojom::SiteControlsShowPopupsInput& value) {
+  if (!IsUuidV4(value.tab_id)) {
+    return false;
+  }
+  if (value.popup_id) {
+    if (!(*value.popup_id >= 0 && *value.popup_id <= 2147483647)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool IsValid(const mojom::SiteControlsAllowPopupsInput& value) {
+  if (!IsUuidV4(value.tab_id)) {
+    return false;
+  }
+  return true;
+}
+
+bool IsValid(const mojom::SiteControlsShowCertificateInput& value) {
+  if (!IsUuidV4(value.tab_id)) {
+    return false;
+  }
   return true;
 }
 
@@ -1015,6 +1183,16 @@ bool IsValid(const mojom::ExtensionsRespondInstallInput& value) {
 }
 
 bool IsValid(const mojom::ExtensionsRunActionInput& value) {
+  if (!(IsUtf16LengthAtMost(value.id, 64u) && MatchesPattern2(value.id))) {
+    return false;
+  }
+  if (!(value.anchor && IsValid(*value.anchor))) {
+    return false;
+  }
+  return true;
+}
+
+bool IsValid(const mojom::ExtensionsOpenActionMenuInput& value) {
   if (!(IsUtf16LengthAtMost(value.id, 64u) && MatchesPattern2(value.id))) {
     return false;
   }
@@ -1157,6 +1335,59 @@ bool IsValid(const mojom::TweaksDeleteForSiteInput& value) {
     return false;
   }
   if (!IsUtf16LengthAtMost(value.site, 32768u)) {
+    return false;
+  }
+  return true;
+}
+
+bool IsValid(const mojom::CapturePreviewInput& value) {
+  if (!(value.hue >= 0 && value.hue <= 359)) {
+    return false;
+  }
+  return true;
+}
+
+bool IsValid(const mojom::CaptureCopyInput& value) {
+  if (!(value.hue >= 0 && value.hue <= 359)) {
+    return false;
+  }
+  return true;
+}
+
+bool IsValid(const mojom::WatchesListInput& value) {
+  if (!IsUuidV4(value.profile_id)) {
+    return false;
+  }
+  return true;
+}
+
+bool IsValid(const mojom::WatchesUpdateInput& value) {
+  if (!IsUuidV4(value.profile_id)) {
+    return false;
+  }
+  if (!IsUtf16LengthAtMost(value.url, 32768u)) {
+    return false;
+  }
+  if (!IsUtf16LengthAtMost(value.container, 64u)) {
+    return false;
+  }
+  if (!IsUtf16LengthAtMost(value.look_for, 100u)) {
+    return false;
+  }
+  if (!(value.every >= 15 && value.every <= 1440)) {
+    return false;
+  }
+  return true;
+}
+
+bool IsValid(const mojom::WatchesRemoveInput& value) {
+  if (!IsUuidV4(value.profile_id)) {
+    return false;
+  }
+  if (!IsUtf16LengthAtMost(value.url, 32768u)) {
+    return false;
+  }
+  if (!IsUtf16LengthAtMost(value.container, 64u)) {
     return false;
   }
   return true;
@@ -1481,6 +1712,13 @@ bool IsValid(const mojom::ArchiveClearTodayInput& value) {
   return true;
 }
 
+bool IsValid(const mojom::ArchiveShareRioInput& value) {
+  if (value.anchor && !IsValid(*value.anchor)) {
+    return false;
+  }
+  return true;
+}
+
 bool IsValid(const mojom::SwitcherRespondInput& value) {
   if (value.tab_id) {
     if (!IsUuidV4(*value.tab_id)) {
@@ -1498,6 +1736,11 @@ bool IsValid(const mojom::ShellSetSidebarWidthInput& value) {
 }
 
 bool IsValid(const mojom::ShellSetSidebarPeekInput& value) {
+  if (value.instance_id) {
+    if (!IsUuidV4(*value.instance_id)) {
+      return false;
+    }
+  }
   return true;
 }
 
@@ -1512,16 +1755,19 @@ bool IsValid(const mojom::ShellOpenNavHistoryInput& value) {
   return true;
 }
 
-bool IsValid(const mojom::ShellOpenToolbarMenuInput& value) {
-  if (!(value.anchor && IsValid(*value.anchor))) {
-    return false;
-  }
-  return true;
-}
-
 bool IsValid(const mojom::ShellTooltipInput& value) {
   if (value.label) {
     if (!IsUtf16LengthAtMost(*value.label, 200u)) {
+      return false;
+    }
+  }
+  if (value.chip) {
+    if (!IsUtf16LengthAtMost(*value.chip, 200u)) {
+      return false;
+    }
+  }
+  if (value.detail) {
+    if (!IsUtf16LengthAtMost(*value.detail, 200u)) {
       return false;
     }
   }
@@ -1538,6 +1784,10 @@ bool IsValid(const mojom::ShellTooltipInput& value) {
   if (value.rect && !IsValid(*value.rect)) {
     return false;
   }
+  return true;
+}
+
+bool IsValid(const mojom::ShellSetChromeInput& value) {
   return true;
 }
 
@@ -1652,6 +1902,30 @@ bool IsValid(const mojom::CommandCopyUrlInput& value) {
     if (!IsUuidV4(*value.tab_id)) {
       return false;
     }
+  }
+  return true;
+}
+
+bool IsValid(const mojom::CommandRunSkillInput& value) {
+  if (!IsUuidV4(value.session_id)) {
+    return false;
+  }
+  if (!IsUtf16LengthAtMost(value.prompt, 500u)) {
+    return false;
+  }
+  return true;
+}
+
+bool IsValid(const mojom::CommandAskPageInput& value) {
+  if (!IsUtf16LengthAtMost(value.question, 500u)) {
+    return false;
+  }
+  return true;
+}
+
+bool IsValid(const mojom::CommandShowOnPageInput& value) {
+  if (!IsUtf16LengthAtMost(value.quote, 500u)) {
+    return false;
   }
   return true;
 }
@@ -1804,6 +2078,13 @@ bool IsValid(const mojom::MediaNextInput& value) {
   return true;
 }
 
+bool IsValid(const mojom::MediaDismissInput& value) {
+  if (!IsUuidV4(value.tab_id)) {
+    return false;
+  }
+  return true;
+}
+
 bool IsValid(const mojom::MediaFocusInput& value) {
   if (!IsUuidV4(value.tab_id)) {
     return false;
@@ -1811,7 +2092,39 @@ bool IsValid(const mojom::MediaFocusInput& value) {
   return true;
 }
 
+bool IsValid(const mojom::MediaPictureInPictureInput& value) {
+  if (!IsUuidV4(value.tab_id)) {
+    return false;
+  }
+  return true;
+}
+
+bool IsValid(const mojom::MediaSeekInput& value) {
+  if (!IsUuidV4(value.tab_id)) {
+    return false;
+  }
+  if (!(value.position_ms >= 0 && value.position_ms <= 604800000)) {
+    return false;
+  }
+  return true;
+}
+
+bool IsValid(const mojom::PeekSwipeInput& value) {
+  if (!(value.x >= 0 && value.x <= 4000)) {
+    return false;
+  }
+  return true;
+}
+
+bool IsValid(const mojom::PeekExpandInput& value) {
+  return true;
+}
+
 bool IsValid(const mojom::PeekNavInput& value) {
+  return true;
+}
+
+bool IsValid(const mojom::PeekReaderInput& value) {
   return true;
 }
 
@@ -1842,6 +2155,338 @@ bool IsValid(const mojom::MiniMoveToSpaceInput& value) {
 
 bool IsValid(const mojom::PerfMarkInput& value) {
   if (!std::isfinite(value.at)) {
+    return false;
+  }
+  return true;
+}
+
+bool IsValid(const mojom::AgentDecideInput& value) {
+  if (!IsUuidV4(value.request_id)) {
+    return false;
+  }
+  return true;
+}
+
+bool IsValid(const mojom::AgentStopInput& value) {
+  if (!IsUuidV4(value.tab_id)) {
+    return false;
+  }
+  return true;
+}
+
+bool IsValid(const mojom::AgentResumeInput& value) {
+  if (!IsUuidV4(value.tab_id)) {
+    return false;
+  }
+  if (!IsUuidV4(value.pause_id)) {
+    return false;
+  }
+  return true;
+}
+
+bool IsValid(const mojom::AgentCopyLogInput& value) {
+  if (!IsUuidV4(value.session_id)) {
+    return false;
+  }
+  return true;
+}
+
+bool IsValid(const mojom::AgentStopSessionInput& value) {
+  if (!IsUuidV4(value.session_id)) {
+    return false;
+  }
+  return true;
+}
+
+bool IsValid(const mojom::AgentRemoveAlwaysInput& value) {
+  if (!IsUtf16LengthAtMost(value.team_id, 10u)) {
+    return false;
+  }
+  if (!IsUtf16LengthAtMost(value.bundle_id, 255u)) {
+    return false;
+  }
+  if (!IsUuidV4(value.space_id)) {
+    return false;
+  }
+  return true;
+}
+
+bool IsValid(const mojom::AgentAllowSpaceInput& value) {
+  if (!IsUuidV4(value.space_id)) {
+    return false;
+  }
+  return true;
+}
+
+bool IsValid(const mojom::AgentPlanSetupInput& value) {
+  if (!IsUtf16LengthAtMost(value.agent_id, 40u)) {
+    return false;
+  }
+  return true;
+}
+
+bool IsValid(const mojom::AgentApplySetupInput& value) {
+  if (!IsUtf16LengthAtMost(value.agent_id, 40u)) {
+    return false;
+  }
+  if (!IsUtf16LengthAtMost(value.token, 64u)) {
+    return false;
+  }
+  return true;
+}
+
+bool IsValid(const mojom::AgentDeleteNoteInput& value) {
+  if (!IsUtf16LengthAtMost(value.site, 260u)) {
+    return false;
+  }
+  return true;
+}
+
+bool IsValid(const mojom::GroupsCreateInput& value) {
+  if (!(value.tab_ids.size() >= 1u && value.tab_ids.size() <= 200u)) {
+    return false;
+  }
+  for (const auto& item1 : value.tab_ids) {
+    if (!IsUuidV4(item1)) {
+      return false;
+    }
+  }
+  if (value.name) {
+    if (!IsUtf16LengthAtMost(*value.name, 200u)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool IsValid(const mojom::GroupsUpdateInput& value) {
+  if (!IsUuidV4(value.group_id)) {
+    return false;
+  }
+  if (value.name) {
+    if (!IsUtf16LengthAtMost(*value.name, 200u)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool IsValid(const mojom::GroupsAddInput& value) {
+  if (!IsUuidV4(value.group_id)) {
+    return false;
+  }
+  if (!(value.tab_ids.size() >= 1u && value.tab_ids.size() <= 200u)) {
+    return false;
+  }
+  for (const auto& item1 : value.tab_ids) {
+    if (!IsUuidV4(item1)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool IsValid(const mojom::GroupsRemoveTabsInput& value) {
+  if (!(value.tab_ids.size() >= 1u && value.tab_ids.size() <= 200u)) {
+    return false;
+  }
+  for (const auto& item1 : value.tab_ids) {
+    if (!IsUuidV4(item1)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool IsValid(const mojom::GroupsMoveInput& value) {
+  if (!IsUuidV4(value.group_id)) {
+    return false;
+  }
+  if (!(value.target && IsValid(*value.target))) {
+    return false;
+  }
+  return true;
+}
+
+bool IsValid(const mojom::GroupsUngroupInput& value) {
+  if (!IsUuidV4(value.group_id)) {
+    return false;
+  }
+  return true;
+}
+
+bool IsValid(const mojom::GroupsCloseInput& value) {
+  if (!IsUuidV4(value.group_id)) {
+    return false;
+  }
+  return true;
+}
+
+bool IsValid(const mojom::ContainersCreateInput& value) {
+  if (value.profile_id) {
+    if (!IsUuidV4(*value.profile_id)) {
+      return false;
+    }
+  }
+  if (!IsUtf16LengthAtMost(value.name, 60u)) {
+    return false;
+  }
+  return true;
+}
+
+bool IsValid(const mojom::ContainersUpdateInput& value) {
+  if (value.profile_id) {
+    if (!IsUuidV4(*value.profile_id)) {
+      return false;
+    }
+  }
+  if (!IsUuidV4(value.container_id)) {
+    return false;
+  }
+  if (value.name) {
+    if (!IsUtf16LengthAtMost(*value.name, 60u)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool IsValid(const mojom::ContainersRemoveInput& value) {
+  if (value.profile_id) {
+    if (!IsUuidV4(*value.profile_id)) {
+      return false;
+    }
+  }
+  if (!IsUuidV4(value.container_id)) {
+    return false;
+  }
+  return true;
+}
+
+bool IsValid(const mojom::ContainersClearDataInput& value) {
+  if (value.profile_id) {
+    if (!IsUuidV4(*value.profile_id)) {
+      return false;
+    }
+  }
+  if (!IsUuidV4(value.container_id)) {
+    return false;
+  }
+  return true;
+}
+
+bool IsValid(const mojom::ContainersSetTabsInput& value) {
+  if (!(value.tab_ids.size() >= 1u && value.tab_ids.size() <= 200u)) {
+    return false;
+  }
+  for (const auto& item1 : value.tab_ids) {
+    if (!IsUuidV4(item1)) {
+      return false;
+    }
+  }
+  if (value.container_id) {
+    if (!IsUuidV4(*value.container_id)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool IsValid(const mojom::ContainersSetSiteInput& value) {
+  if (value.profile_id) {
+    if (!IsUuidV4(*value.profile_id)) {
+      return false;
+    }
+  }
+  if (!IsUtf16LengthAtMost(value.site, 300u)) {
+    return false;
+  }
+  if (value.container_id) {
+    if (!IsUuidV4(*value.container_id)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool IsValid(const mojom::ContainersSetSpaceDefaultInput& value) {
+  if (!IsUuidV4(value.space_id)) {
+    return false;
+  }
+  if (value.container_id) {
+    if (!IsUuidV4(*value.container_id)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool IsValid(const mojom::ReaderToggleInput& value) {
+  if (value.tab_id) {
+    if (!IsUuidV4(*value.tab_id)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool IsValid(const mojom::ReaderOpenLookInput& value) {
+  if (!(value.anchor && IsValid(*value.anchor))) {
+    return false;
+  }
+  return true;
+}
+
+bool IsValid(const mojom::TranslateOpenInput& value) {
+  if (!(value.anchor && IsValid(*value.anchor))) {
+    return false;
+  }
+  return true;
+}
+
+bool IsValid(const mojom::TranslateStartInput& value) {
+  if (!IsUuidV4(value.tab_id)) {
+    return false;
+  }
+  if (value.source) {
+    if (!(IsUtf16LengthAtMost(*value.source, 24u) && MatchesPattern3(*value.source))) {
+      return false;
+    }
+  }
+  if (value.target) {
+    if (!(IsUtf16LengthAtMost(*value.target, 24u) && MatchesPattern3(*value.target))) {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool IsValid(const mojom::TranslateShowOriginalInput& value) {
+  if (!IsUuidV4(value.tab_id)) {
+    return false;
+  }
+  return true;
+}
+
+bool IsValid(const mojom::TranslateSetRuleInput& value) {
+  if (!IsUuidV4(value.tab_id)) {
+    return false;
+  }
+  return true;
+}
+
+bool IsValid(const mojom::TranslateRulesInput& value) {
+  if (!IsUuidV4(value.profile_id)) {
+    return false;
+  }
+  return true;
+}
+
+bool IsValid(const mojom::TranslateRemoveRuleInput& value) {
+  if (!IsUuidV4(value.profile_id)) {
+    return false;
+  }
+  if (!IsUtf16LengthAtMost(value.value, 256u)) {
     return false;
   }
   return true;

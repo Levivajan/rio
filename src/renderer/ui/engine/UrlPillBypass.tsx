@@ -1,4 +1,4 @@
-// The URL pill's insecure state for a page reached through a certificate bypass (PLAN decision 10). The pill belongs to
+// The URL pill's insecure state for a page reached through a certificate bypass. The pill belongs to
 // the shell module and judges a URL by its scheme alone, so this marks it from outside; engine.css draws "Not secure".
 import { useEffect } from 'react'
 import { useCluState, useWindowId } from '../../common/useCluState'

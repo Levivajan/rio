@@ -71,6 +71,48 @@ struct TweaksDeleteForSiteInput {
   string site;  // <= 32768 chars
 };
 
+enum CapturePreviewInputBackground {
+  kSite = 0,  // "site"
+  kColor = 1,  // "color"
+  kWallpaper = 2,  // "wallpaper"
+};
+
+struct CapturePreviewInput {
+  CapturePreviewInputBackground background;
+  int32 hue;  // [0, 359]
+  bool mark;
+};
+
+enum CaptureCopyInputBackground {
+  kSite = 0,  // "site"
+  kColor = 1,  // "color"
+  kWallpaper = 2,  // "wallpaper"
+};
+
+struct CaptureCopyInput {
+  CaptureCopyInputBackground background;
+  int32 hue;  // [0, 359]
+  bool mark;
+};
+
+struct WatchesListInput {
+  string profile_id;  // UUID v4
+};
+
+struct WatchesUpdateInput {
+  string profile_id;  // UUID v4
+  string url;  // <= 32768 chars
+  string container;  // <= 64 chars
+  string look_for;  // <= 100 chars
+  int32 every;  // [15, 1440]
+};
+
+struct WatchesRemoveInput {
+  string profile_id;  // UUID v4
+  string url;  // <= 32768 chars
+  string container;  // <= 64 chars
+};
+
 interface TweaksHandler {
   // tweaks.get; allow: ui, overlay.
   Get(TweaksGetInput input) => (CallResult result);
@@ -113,4 +155,23 @@ interface TweaksHandler {
 
   // tweaks.deleteForSite; allow: internal:settings.
   DeleteForSite(TweaksDeleteForSiteInput input) => (CallResult result);
+};
+
+interface CaptureHandler {
+  // capture.preview; allow: overlay.
+  Preview(CapturePreviewInput input) => (CallResult result);
+
+  // capture.copy; allow: overlay.
+  Copy(CaptureCopyInput input) => (CallResult result);
+};
+
+interface WatchesHandler {
+  // watches.list; allow: internal:settings.
+  List(WatchesListInput input) => (CallResult result);
+
+  // watches.update; allow: internal:settings.
+  Update(WatchesUpdateInput input) => (CallResult result);
+
+  // watches.remove; allow: internal:settings.
+  Remove(WatchesRemoveInput input) => (CallResult result);
 };

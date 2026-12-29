@@ -5,7 +5,7 @@
 Usage: bundle_version.py <in.plist> <out.plist> <version> [<bundle id>]. An empty version keeps Chromium's. A bundle id
 replaces the app's (out/Dev's ends in .test, so a test build never shares the installed Rio's id and macOS never
 hands it the user's links); the helpers keep theirs. The short version
-(CFBundleShortVersionString) stays Chromium's, so About still says 158.0.8127.18.
+(CFBundleShortVersionString) stays Chromium's, so About still says 160.0.8195.45.
 """
 
 import plistlib

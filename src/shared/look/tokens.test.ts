@@ -55,7 +55,7 @@ describe('css helpers', () => {
 })
 
 describe('targets', () => {
-  it('name a LOOK.json section and token, and never one INVENTORY.md marks as the owner\'s setting', () => {
+  it('name a look section and token, and never one marked as the owner\'s setting', () => {
     for (const t of LOOK_TARGETS) {
       expect(t.key).toMatch(/^(chrome|rows|spaces|command|menus|multitask|pages|motion)\.[A-Za-z]+$/)
       expect(Object.keys(NOT_TARGETS)).not.toContain(t.key)

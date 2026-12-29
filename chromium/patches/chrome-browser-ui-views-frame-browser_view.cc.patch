@@ -1,22 +1,44 @@
+diff --git a/chrome/browser/ui/views/frame/browser_view.cc b/chrome/browser/ui/views/frame/browser_view.cc
+index 12c6d09eab416c302c88c92a849fdfd3ae07145c..460f3d57eae0353cecec2e5814347eecb7df9cb2 100644
 --- a/chrome/browser/ui/views/frame/browser_view.cc
 +++ b/chrome/browser/ui/views/frame/browser_view.cc
-@@ -257,6 +257,7 @@
+@@ -250,6 +250,7 @@
  #include "chrome/grit/branded_strings.h"
  #include "chrome/grit/generated_resources.h"
  #include "chrome/grit/theme_resources.h"
 +#include "clu/browser/ui/views/frame/clu_shell_hooks.h"
  #include "components/autofill/core/common/autofill_payments_features.h"
+ #include "components/browser_apis/ui_controllers/bookmark_bar/bookmark_bar_ui_controller.h"
  #include "components/collaboration/public/messaging/message.h"
- #include "components/enterprise/buildflags/buildflags.h"
-@@ -4683,6 +4684,11 @@
-     return views::ClientView::NonClientHitTest(point);
+@@ -4500,6 +4501,8 @@ views::CloseRequestResult BrowserView::OnWindowCloseRequested() {
+   if (!UnloadController::From(browser_)->HandleBeforeClose()) {
+     return views::CloseRequestResult::kCannotClose;
+   }
++  // Clu: windows showing in this window's full screen leave it before it hides.
++  clu::ReleaseFullScreenGuests(browser());
+ 
+   views::CloseRequestResult result = views::CloseRequestResult::kCanClose;
+   if (!browser_->GetTabStripModel()->empty()) {
+@@ -4572,6 +4575,11 @@ int BrowserView::NonClientHitTest(const gfx::Point& point) {
    }
  #endif  // BUILDFLAG(IS_MAC)
-+
+ 
 +  // Clu: the frame WebUI's drag areas are the window's title bar.
 +  if (clu::IsWindowDragArea(browser(), this, point)) {
 +    return HTCAPTION;
 +  }
- 
++
    // Since the TabStrip only renders in some parts of the top of the window,
    // the un-obscured area is considered to be part of the non-client caption
+   // area of the window. So we need to treat hit-tests in these regions as
+@@ -5641,6 +5649,10 @@ void BrowserView::RequestFullscreen(bool fullscreen, int64_t display_id) {
+   }
+ #else   // BUILDFLAG(IS_LINUX)
+   // Request target display fullscreen from lower layers on other platforms.
++  // Clu: a window showing in another window's full screen hands the request on.
++  if (clu::RouteFullscreenRequest(browser(), fullscreen)) {
++    return;
++  }
+   browser_widget_->SetFullscreen(fullscreen, display_id);
+ #endif  // BUILDFLAG(IS_LINUX)
+ }

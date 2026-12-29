@@ -4,11 +4,13 @@
 #define CLU_BROWSER_UI_VIEWS_FRAME_CLU_PANE_BAR_H_
 
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
 #include "base/callback_list.h"
 #include "base/memory/raw_ptr.h"
+#include "components/split_tabs/split_tab_id.h"
 #include "content/public/browser/web_contents_observer.h"
 #include "ui/menus/simple_menu_model.h"
 #include "ui/base/metadata/metadata_header_macros.h"
@@ -60,6 +62,9 @@ class CluPaneBar : public views::View,
   gfx::Rect back_bounds() const;
   gfx::Rect close_bounds() const;
 
+  // The split menu's rows now, for the button and for tests.
+  std::unique_ptr<ui::SimpleMenuModel> BuildSplitMenu();
+
   // views::View:
   gfx::Size CalculatePreferredSize(
       const views::SizeBounds& available_size) const override;
@@ -90,6 +95,8 @@ class CluPaneBar : public views::View,
   void Focus();
   void SiteControls();
   void SplitMenu();
+  // The strip's split this pane is in, or nullopt.
+  std::optional<split_tabs::SplitTabId> Split() const;
 
   raw_ptr<BrowserWindowInterface> browser_;
   raw_ptr<views::ImageButton> back_ = nullptr;

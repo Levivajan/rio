@@ -11,7 +11,7 @@
 
 #include "clu/browser/model/clu_tab_node.h"
 
-// The sidebar menus tabs owns (PLAN 8.2, src/main/tabs/rowMenu.ts): the row, folder, multi-select, empty-area and +
+// The sidebar menus tabs owns (src/main/tabs/rowMenu.ts): the row, folder, multi-select, empty-area and +
 // menus, as a tree of items with string ids. Pure; CluTabMenu turns a tree into a native menu and runs the pick.
 namespace clu {
 
@@ -59,13 +59,63 @@ inline constexpr char kMenuUnreadBadge[] = "tabs.unreadBadge";
 // The + menu's New Space and New Split, and the "..." menu's two items, run the key table's commands of these ids.
 inline constexpr char kMenuNewSpace[] = "spaces.newSpace";
 inline constexpr char kMenuNewSplit[] = "split.add";
+// The + menu's middle group: New Canvas and New Site Tweak hold its two rows' places, always dimmed, so neither ever
+// runs.
+inline constexpr char kMenuNewCanvas[] = "canvas.new";
+inline constexpr char kMenuNewSiteTweak[] = "tweaks.open";
 inline constexpr char kMenuReload[] = "nav.reload";
+inline constexpr char kMenuStop[] = "nav.stop";
+// The reload button's menu, key table commands too.
+inline constexpr char kMenuHardReload[] = "nav.hardReload";
+inline constexpr char kMenuNoCache[] = "devMode.toggleIgnoreCache";
+inline constexpr char kMenuClearCache[] = "page.clearCacheAndRefresh";
+inline constexpr char kMenuClearCookies[] = "page.clearCookiesAndRefresh";
+// The address menu: key table commands, and Advanced's Show full URL setting by its key.
+inline constexpr char kMenuCopyUrl[] = "edit.copyUrl";
+inline constexpr char kMenuCopyUrlMarkdown[] = "edit.copyUrlMarkdown";
+inline constexpr char kMenuCapture[] = "page.capture";
+inline constexpr char kMenuCaptureFullPage[] = "page.captureFullPage";
+inline constexpr char kMenuWatchPage[] = "page.watch";
+inline constexpr char kMenuManageExtensions[] = "extensions.open";
+inline constexpr char kMenuToolbar[] = "shell.toolbar";
+inline constexpr char kMenuFullUrl[] = "toolbar.fullUrl";
 inline constexpr char kMenuToggleSidebar[] = "sidebar.toggle";
+// The Developer Mode strip's split menu: each opens the split-add bar for that side of the page on screen.
+inline constexpr char kMenuSplitRight[] = "split.addRight";
+inline constexpr char kMenuSplitLeft[] = "split.addLeft";
+inline constexpr char kMenuSplitTop[] = "split.addTop";
+inline constexpr char kMenuSplitBottom[] = "split.addBottom";
+// MenuItem::icon values: the split menu's window glyphs.
+inline constexpr char kMenuIconSplitRight[] = "split-right";
+inline constexpr char kMenuIconSplitLeft[] = "split-left";
+inline constexpr char kMenuIconSplitTop[] = "split-top";
+inline constexpr char kMenuIconSplitBottom[] = "split-bottom";
 inline constexpr char kMenuShare[] = "tabs.share";
 // Share > one of macOS's sharing services, by its index: "tabs.share:2".
 inline constexpr char kMenuShareService[] = "tabs.share:";
 inline constexpr char kMenuMoveToNewSpace[] = "tabs.moveTo.newSpace";
-// Add to Split View takes 2 to 4 tabs (PLAN 8.2).
+// A row's Tab Group ▸ and Container ▸, a group's own menu and a space's Default Container ▸
+//. Ids that end in ":" take a group, container or color.
+inline constexpr char kMenuGroup[] = "tabs.group";
+inline constexpr char kMenuGroupNew[] = "tabs.group.new";
+inline constexpr char kMenuGroupLeave[] = "tabs.group.leave";
+inline constexpr char kMenuGroupPick[] = "tabs.group:";
+inline constexpr char kMenuBulkGroup[] = "tabs.bulk.group";
+inline constexpr char kMenuContainer[] = "tabs.container";
+inline constexpr char kMenuContainerNone[] = "tabs.container.none";
+inline constexpr char kMenuContainerNew[] = "tabs.container.new";
+inline constexpr char kMenuContainerSite[] = "tabs.container.site";
+inline constexpr char kMenuContainerPick[] = "tabs.container:";
+inline constexpr char kMenuGroupRename[] = "group.rename";
+inline constexpr char kMenuGroupColor[] = "group.color";
+inline constexpr char kMenuGroupColorPick[] = "group.color:";
+inline constexpr char kMenuGroupNewTab[] = "group.newTab";
+inline constexpr char kMenuGroupUngroup[] = "group.ungroup";
+inline constexpr char kMenuGroupClose[] = "group.close";
+inline constexpr char kMenuSpaceContainer[] = "space.container";
+inline constexpr char kMenuSpaceContainerNone[] = "space.container.none";
+inline constexpr char kMenuSpaceContainerPick[] = "space.container:";
+// Add to Split View takes 2 to 4 tabs.
 inline constexpr size_t kMaxSplitTabs = 4;
 
 struct MenuItem {
@@ -105,6 +155,9 @@ struct MenuItem {
   std::string keys;
   bool alternate = false;
   bool checked = false;
+  // The glyph the native menu draws before the label: a window outline with a + on that side
+  // (kMenuIconSplitRight and the others); empty for none.
+  std::string icon;
 };
 
 // A Move To destination: a space with its top-level folders, in sidebar order.
@@ -142,6 +195,9 @@ std::vector<MenuItem> MoveToItems(const TabNode* node,
                                   bool favorites_full,
                                   std::string_view prefix);
 
+// The id and name of a group or a container.
+using MenuChoices = std::vector<std::pair<std::string, std::string>>;
+
 struct RowMenuInput {
   RowMenuInput();
   RowMenuInput(const RowMenuInput&);
@@ -165,7 +221,26 @@ struct RowMenuInput {
   size_t above = 0;
   size_t below = 0;
   size_t others = 0;
+  // The groups of the row's space, and the containers of its profile.
+  MenuChoices groups;
+  MenuChoices containers;
+  // The page's site, the name of the container it always opens in or would, and whether that rule exists. An empty
+  // name leaves the item out.
+  std::string site;
+  std::string site_container;
+  bool site_ruled = false;
 };
+
+// Tab Group ▸ New Group, the space's groups (the row's own checked), Remove from Group.
+MenuItem GroupSubmenu(const RowMenuInput& input);
+// Container ▸ None, the profile's containers (`current` checked), New Container.
+MenuItem ContainerSubmenu(const MenuChoices& containers,
+                          const std::optional<std::string>& current);
+// A group header's menu: Rename…, Color ▸, New Tab in Group, Ungroup, Close Group.
+std::vector<MenuItem> GroupMenuItems(const TabGroup& group);
+// A space's Default Container ▸; empty while the profile has no container.
+std::vector<MenuItem> SpaceContainerItems(const MenuChoices& containers,
+                                          const std::string& current);
 
 // The row menu of a tab, in a fixed order for its kind. Favorite tiles have no Rename, anchored rows get Edit Pinned
 // Page; Today rows have no Pin item (⌘D, a drag or Move to pins them) and end with Archive Tab and Archive Tabs Below,
@@ -173,13 +248,20 @@ struct RowMenuInput {
 std::vector<MenuItem> RowMenuItems(const RowMenuInput& input);
 // The row menu of a private window's page: Copy Link, Rename, Duplicate, Mute and Close. A private window keeps no
 // rows, so it has no Pin, Favorites, Move To or Archive.
-std::vector<MenuItem> PrivateRowMenuItems(const std::string& url, bool muted);
-// Archive N Tabs, Move N Tabs To, Add to Split View (2 to 4, while split view can take them), the two copies, Close N
-// Tabs.
+// `spaces`: a Blank Window's row moves to one of them, and all of the window's `count` tabs with it.
+std::vector<MenuItem> PrivateRowMenuItems(
+    const std::string& url,
+    bool muted,
+    const std::vector<MoveToSpace>& spaces = {},
+    size_t count = 1);
+// Archive N Tabs, Move N Tabs To, Add to Split View (2 to 4, while split view can take them), New Group with N Tabs
+// (off while all are favorites), Container ▸, the two copies, Close N Tabs.
 std::vector<MenuItem> MultiMenuItems(size_t count,
                                      const std::vector<MoveToSpace>& spaces,
                                      bool favorites_full,
-                                     bool can_split);
+                                     bool can_split,
+                                     bool can_group = true,
+                                     const MenuChoices& containers = {});
 // The folder menu: Share Folder…, New Nested Folder… while below the depth cap, Turn "name" into Space,
 // the two link copies while the folder holds tabs, the icon items, Rename…, Duplicate, Move to (one item per space),
 // Delete.
@@ -189,13 +271,39 @@ std::vector<MenuItem> FolderMenuItems(const TabNode& folder,
                                       const std::vector<MoveToSpace>& spaces);
 // New Tab, New Folder, and Paste and Go while the clipboard holds text.
 std::vector<MenuItem> EmptyMenuItems(bool can_paste);
-// The bottom bar's + menu: New Space, New Folder, New Split, New Tab.
+// The bottom bar's + menu: New Space, New Folder, New Canvas and New Site Tweak (both off), New Split, New Tab.
 std::vector<MenuItem> NewMenuItems();
-// The narrow top row's "..." menu: Reload and Toggle Sidebar, the two controls it folds away.
-std::vector<MenuItem> MoreMenuItems();
+// The narrow top row's "..." menu: Reload (Stop while the page loads) and Toggle Sidebar, the two controls it folds
+// away.
+std::vector<MenuItem> MoreMenuItems(bool loading = false);
+// The reload button's right-click menu: Reload, Hard Reload, Refresh Without Cache (checked while every reload of
+// the site is a hard one), a separator, Clear Cache and Refresh, Clear Cookies and Refresh. All but the first two need a
+// site (`has_site`).
+std::vector<MenuItem> ReloadMenuItems(bool has_site, bool no_cache = false);
+// The address's right-click menu, in the sidebar's pill or the toolbar's field: Copy URL, Copy URL as Markdown (both
+// need a site), a separator, Capture…, Capture Full Page, Notify Me of Changes (Stop Notifying Me of Changes on a
+// watched page), Manage Extensions…, a separator, Show or Hide Full URL while the toolbar shows
+// (the sidebar's pill never has room for it), and Show as Toolbar or Hide Toolbar.
+std::vector<MenuItem> AddressMenuItems(bool has_site,
+                                       bool toolbar_shown,
+                                       bool full_url,
+                                       bool can_watch,
+                                       bool watched);
+// The Developer Mode strip's split button: Add Right Split, Add Left Split, a separator, Add Top Split, Add Bottom
+// Split, each with the window glyph of its side. A split on screen only grows along its own axis, so with a
+// side-by-side split shown Add Top and Add Bottom Split are dimmed, and with a stacked one Add Right and Add Left
+// Split. Without `can_add` (Add Split View refused: a window without rows, or no row shown) every item is dimmed.
+std::vector<MenuItem> SplitMenuItems(bool side_by_side_shown = false,
+                                     bool stacked_shown = false,
+                                     bool can_add = true);
 
 // Ids of the enabled leaves: only those may run.
 std::vector<std::string> EnabledLeaves(const std::vector<MenuItem>& items);
+
+// Whether focus goes back to the page once a menu has closed: not while the pick starts a rename, and not when it
+// opened the command bar (the split menu's Add Right Split and the others) or a dialog (Delete Space), which take the
+// keys at once.
+bool FocusPageAfterMenu(bool renaming, bool overlay_open);
 
 }  // namespace clu
 

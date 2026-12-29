@@ -1,12 +1,12 @@
 diff --git a/chrome/browser/renderer_host/chrome_render_widget_host_view_mac_delegate.mm b/chrome/browser/renderer_host/chrome_render_widget_host_view_mac_delegate.mm
-index 0da54369fc82c4cf5a8eb340f90b0f9e274b6bc1..3c844331cd6e881c6cc70e1e1b0ce5ad43b4b763 100644
+index 81f1af0aa8d7fcf6ff5ef66b9cd28e9401358d53..403e024e94c8f667f7298ab02f4ab7aa6ea03c39 100644
 --- a/chrome/browser/renderer_host/chrome_render_widget_host_view_mac_delegate.mm
 +++ b/chrome/browser/renderer_host/chrome_render_widget_host_view_mac_delegate.mm
-@@ -18,6 +18,7 @@
- #include "chrome/browser/ui/tabs/public/tab_features.h"
+@@ -17,6 +17,7 @@
+ #include "chrome/browser/ui/tabs/inactive_window_mouse_event_controller.h"
+ #include "chrome/browser/ui/webui/webui_url_utils.h"
  #include "chrome/common/url_constants.h"
- #include "chrome/common/webui_url_utils.h"
-+#include "clu/common/clu_urls.h"
++#include "clu/common/clu_urls.h"  // nogncheck
  #include "components/prefs/pref_service.h"
  #include "components/spellcheck/browser/pref_names.h"
  #include "components/spellcheck/browser/spellcheck_platform.h"

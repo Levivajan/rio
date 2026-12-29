@@ -1,9 +1,9 @@
 // The profile that profile-scoped settings controls edit. One choice for the whole page, so
-// the General and Archive pickers agree. Private profiles are left out. A choice that no longer exists falls back to
-// the default profile, then the first by name.
+// every tab's picker agrees. Private profiles are left out. Before a choice, and when the chosen profile is gone, it is
+// the profile of the window the settings were opened from, then the default profile, then the first by name.
 import { useCallback, useSyncExternalStore } from 'react'
 import type { CluState } from '../../../../shared/state'
-import { useCluState } from '../../../common/useCluState'
+import { useCluState, useWindowId } from '../../../common/useCluState'
 
 export interface ProfileOption { id: string; name: string }
 
@@ -21,19 +21,26 @@ export function resetProfileChoice(): void {
   listeners.forEach((fn) => fn())
 }
 
-export function profileOptions(s: CluState): { options: ProfileOption[]; defaultId: string | null } {
+/** The profile of the space `windowId` shows; a private window's is not a saved one. */
+function windowProfile(s: CluState, windowId: string | null): string | undefined {
+  const id = s.spaces[s.windows[windowId ?? '']?.activeSpaceId ?? '']?.profileId
+  return id && s.profiles[id] && !s.profiles[id].ephemeral ? id : undefined
+}
+
+export function profileOptions(s: CluState, windowId: string | null = null): { options: ProfileOption[]; defaultId: string | null } {
   const list = Object.values(s.profiles).filter((p) => p && !p.ephemeral && typeof p.id === 'string')
   const options = list
     .map((p) => ({ id: p.id, name: typeof p.name === 'string' && p.name.trim() ? p.name : 'Unnamed profile' }))
     .sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id))
-  return { options, defaultId: list.find((p) => p.isDefault)?.id ?? options[0]?.id ?? null }
+  return { options, defaultId: windowProfile(s, windowId) ?? list.find((p) => p.isDefault)?.id ?? options[0]?.id ?? null }
 }
 
 const sameOptions = (a: ReturnType<typeof profileOptions>, b: ReturnType<typeof profileOptions>) =>
   a.defaultId === b.defaultId && a.options.length === b.options.length && a.options.every((o, i) => o.id === b.options[i]?.id && o.name === b.options[i]?.name)
 
 export function useSettingsProfile(): { options: ProfileOption[]; profileId: string | null; choose(id: string): void } {
-  const { options, defaultId } = useCluState(profileOptions, sameOptions)
+  const windowId = useWindowId()
+  const { options, defaultId } = useCluState(useCallback((s: CluState) => profileOptions(s, windowId), [windowId]), sameOptions)
   const pick = useSyncExternalStore(subscribe, getChosen, getChosen)
   const profileId = pick && options.some((o) => o.id === pick) ? pick : defaultId
   const choose = useCallback((id: string) => {

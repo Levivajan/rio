@@ -1,4 +1,4 @@
-// Set Icon on a folder or pinned row (02-tabs.md F3, PLAN tabs.setIcon): a modal with one field that takes
+// Set Icon on a folder or pinned row (tabs.setIcon): a modal with one field that takes
 // exactly one emoji grapheme. Anything else ('ab', two emoji) shows an inline error; main checks it again.
 import { useId, useState } from 'react'
 import { ICON_ERROR, isOneEmoji } from '../../../shared/tabs'

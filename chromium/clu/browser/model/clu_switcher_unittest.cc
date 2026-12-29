@@ -8,7 +8,7 @@
 #include "base/test/task_environment.h"
 #include "testing/gtest/include/gtest/gtest.h"
 
-// archive-t4: the switcher state machine on mock time (src/main/archive/switcher.test.ts): a tap commits without
+// The switcher state machine on mock time (src/main/archive/switcher.test.ts): a tap commits without
 // showing, a hold shows at 180 ms, wrap, reverse, Esc and blur cancel, a key without Ctrl commits.
 namespace clu {
 namespace {
@@ -26,6 +26,17 @@ class CluSwitcherTest : public testing::Test, public CluSwitcher::Delegate {
   void CommitSwitch(const std::string& tab_id) override {
     committed_.push_back(tab_id);
   }
+  void CloseTab(const std::string& tab_id) override {
+    closed_.push_back(tab_id);
+    if (keeps_page_) {
+      return;
+    }
+    std::erase(recent_, tab_id);
+    if (active_ == tab_id) {
+      active_ = recent_.empty() ? std::string() : recent_.front();
+    }
+    switcher_.TabRemoved(tab_id);
+  }
 
   base::test::TaskEnvironment task_environment_{
       base::test::TaskEnvironment::TimeSource::MOCK_TIME};
@@ -34,6 +45,9 @@ class CluSwitcherTest : public testing::Test, public CluSwitcher::Delegate {
   bool shown_ = false;
   SwitcherView view_;
   std::vector<std::string> committed_;
+  std::vector<std::string> closed_;
+  // A page with a "Leave site?" prompt: its row stays for now.
+  bool keeps_page_ = false;
   CluSwitcher switcher_{*this, task_environment_.GetMockTickClock()};
 };
 
@@ -103,6 +117,80 @@ TEST_F(CluSwitcherTest, ACardClickCommitsThatCard) {
   switcher_.Respond(true, std::string("d"));
   EXPECT_EQ(committed_, std::vector<std::string>{"d"});
   EXPECT_FALSE(switcher_.active());
+}
+
+TEST_F(CluSwitcherTest, MoveStepsARunningSessionOnly) {
+  switcher_.Move(1);
+  EXPECT_FALSE(switcher_.active());
+  switcher_.Start(1);
+  switcher_.Move(1);
+  switcher_.Move(1);
+  switcher_.Move(-1);
+  switcher_.ControlReleased();
+  EXPECT_EQ(committed_, std::vector<std::string>{"c"});
+}
+
+TEST_F(CluSwitcherTest, ThePointerSelectsACardAndTheKeysKeepTheirPlace) {
+  switcher_.Start(1);
+  // Nothing is on screen to point at yet.
+  switcher_.Point("d");
+  task_environment_.FastForwardBy(kSwitcherHold);
+  EXPECT_EQ(view_.selected, 1);
+  switcher_.Point("e");
+  EXPECT_EQ(view_.selected, 4);
+  switcher_.Point("junk");
+  EXPECT_EQ(view_.selected, 4);
+  switcher_.Start(1);
+  EXPECT_EQ(view_.selected, 2);
+  switcher_.Point("d");
+  switcher_.ControlReleased();
+  EXPECT_EQ(committed_, std::vector<std::string>{"d"});
+}
+
+TEST_F(CluSwitcherTest, ClosingACardKeepsTheSwitcherUpAndFillsTheRow) {
+  switcher_.Start(1);
+  task_environment_.FastForwardBy(kSwitcherHold);
+  switcher_.CloseSelected();
+  EXPECT_EQ(closed_, std::vector<std::string>{"b"});
+  EXPECT_EQ(view_.tab_ids, (std::vector<std::string>{"a", "c", "d", "e", "f"}));
+  EXPECT_EQ(view_.selected, 1);
+  // The last card: the selection stays on the last place.
+  switcher_.Point("f");
+  switcher_.CloseSelected();
+  EXPECT_EQ(view_.tab_ids, (std::vector<std::string>{"a", "c", "d", "e", "g"}));
+  EXPECT_EQ(view_.selected, 4);
+  switcher_.ControlReleased();
+  EXPECT_EQ(committed_, std::vector<std::string>{"g"});
+}
+
+TEST_F(CluSwitcherTest, ClosingTheCurrentTabsCardGoesOnFromTheTabShownNext) {
+  switcher_.Start(1);
+  task_environment_.FastForwardBy(kSwitcherHold);
+  switcher_.Point("a");
+  switcher_.CloseSelected();
+  EXPECT_EQ(view_.tab_ids, (std::vector<std::string>{"b", "c", "d", "e", "f"}));
+  EXPECT_EQ(view_.selected, 0);
+  // `b` shows already.
+  switcher_.ControlReleased();
+  EXPECT_TRUE(committed_.empty());
+}
+
+TEST_F(CluSwitcherTest, AClosedPageThatStaysForItsPromptIsNotOfferedAgain) {
+  keeps_page_ = true;
+  switcher_.Start(1);
+  task_environment_.FastForwardBy(kSwitcherHold);
+  switcher_.CloseSelected();
+  EXPECT_EQ(view_.tab_ids, (std::vector<std::string>{"a", "c", "d", "e", "f"}));
+}
+
+TEST_F(CluSwitcherTest, ClosingTheOnlyOtherTabEndsTheSession) {
+  recent_ = {"a", "b"};
+  switcher_.Start(1);
+  task_environment_.FastForwardBy(kSwitcherHold);
+  switcher_.CloseSelected();
+  EXPECT_FALSE(switcher_.active());
+  EXPECT_FALSE(shown_);
+  EXPECT_TRUE(committed_.empty());
 }
 
 }  // namespace

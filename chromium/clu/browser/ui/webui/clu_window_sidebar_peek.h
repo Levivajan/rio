@@ -32,7 +32,7 @@ namespace clu {
 
 class CluWindowState;
 
-// One window's hover peek (docs/PLAN.md 12.3 third box): CluSidebarPeek's timing rules over the window's shell. The
+// One window's hover peek: CluSidebarPeek's timing rules over the window's shell. The
 // peek is the overlay's "sidebar-peek" surface in passive slot kPeekSlot, a non-activatable child widget at the
 // sidebar rect plus the bleed, so it never takes focus and covers no more of the page than that. The pointer comes
 // from the mouse events Chromium routes to the frame WebUI (the hot zone) and to the peek's WebUI, read in the
@@ -57,6 +57,12 @@ class CluWindowSidebarPeek : public CluSidebarPeek::Delegate,
 
   // shell.setSidebarPeek and shell.pointerAlive.
   void SetOpen(bool open);
+  // shell.setSidebarPeek with open false from the overlay: its slide-out is done, or Escape. A close for another peek
+  // (`instance_id` set and not this one's) changes nothing, and neither does a slide-out's close that lands while the
+  // pointer is on the panel and the peek is no longer leaving. Returns true only for that last case: the peek stays
+  // open and unchanged, so the overlay, which already slid its panel out, slides it back in.
+  bool CloseFromOverlay(const std::optional<std::string>& instance_id,
+                        bool escape);
   void Alive();
   // The window lost focus: the peek goes, unless a hold just ended with the pointer on the panel (the keyboard passing
   // back from the peek's widget after the Library's Back or Escape; CluSidebarPeek::CloseOnBlur).
@@ -113,6 +119,7 @@ class CluWindowSidebarPeek : public CluSidebarPeek::Delegate,
   void SlidePeekOut(bool leaving) override;
   bool PointerInside(const gfx::Rect& rect) override;
   bool PointerOnPeek(const gfx::Rect& rect) override;
+  bool PointerOnPanel(const gfx::Rect& rect) override;
 
   // Browser tests cannot move the system pointer: this stands in for where it is over the peek's panel.
   void set_pointer_on_peek_for_testing(std::optional<bool> on) {
@@ -136,6 +143,8 @@ class CluWindowSidebarPeek : public CluSidebarPeek::Delegate,
   class MouseTap;
 
   void UpdateChildren(bool pointer_taken);
+  // Tells the shell whether the floating sidebar shows (CluShell::SetSidebarPeeking), in the next task.
+  void SyncShellPeeking();
 
   const raw_ref<CluWindowState> window_;
   CluSidebarPeek peek_;

@@ -145,6 +145,22 @@ CluSiteService::SaveResult CluSiteService::SaveTweak(
   return result;
 }
 
+bool CluSiteService::AddImportedTweak(SiteTweak tweak) {
+  const std::string site = tweak.site;
+  if (!loaded_ || !IsSiteKey(site) || !IsTweakCodeSizeOk(tweak.css, tweak.js) || IsEmptyTweak(tweak) ||
+      tweaks_.contains(site)) {
+    return false;
+  }
+  tweak.updated_at = NowMs();
+  for (Zap& zap : tweak.zaps) {
+    zap.created_at = zap.created_at > 0 ? zap.created_at : tweak.updated_at;
+  }
+  Write(tweak);
+  tweaks_.emplace(site, std::move(tweak));
+  NotifyTweak(site);
+  return true;
+}
+
 std::optional<bool> CluSiteService::SetTweakEnabled(const std::string& site,
                                                     bool enabled) {
   if (!loaded_) {

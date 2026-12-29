@@ -1,4 +1,4 @@
-# What ships (docs/chromium/PLAN.md 3.3). Used by scripts/chromium/build.sh release -> out/Release.
+# What ships. Used by scripts/chromium/build.sh release -> out/Release.
 # API keys (Safe Browsing) live in ~/.clu/keys.gn, which build.sh appends; they are never committed.
 target_cpu = "arm64"
 is_official_build = true  # ThinLTO, no DCHECKs

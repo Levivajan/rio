@@ -1,4 +1,4 @@
-// Zap picker (docs/plan/08-extensions.md "Picker", docs/chromium/m7.md). build-webui.mjs bundles entry.ts
+// Zap picker. build-webui.mjs bundles entry.ts
 // into page/zap.js, which the browser injects into the page's isolated world (CluZapSession, with the update and pick
 // calls appended): a closed-shadow-root host at max z-index holds the highlight box and the zap bar. Capture listeners
 // on window swallow pointer input so page handlers never fire, untrusted events are ignored, and each `pick()`

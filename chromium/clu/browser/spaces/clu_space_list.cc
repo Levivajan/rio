@@ -5,7 +5,10 @@
 #include <algorithm>
 #include <utility>
 
+#include "base/i18n/break_iterator.h"
+#include "base/i18n/case_conversion.h"
 #include "base/strings/string_util.h"
+#include "base/strings/utf_string_conversions.h"
 #include "clu/browser/spaces/clu_space_rules.h"
 #include "clu/browser/ui/webui/bridge/validation.h"
 
@@ -24,6 +27,38 @@ constexpr char kKeyIconValue[] = "icon_value";
 constexpr char kKeyColor[] = "color";
 constexpr char kKeyProfileId[] = "profile_id";
 constexpr char kKeyLostProfileId[] = "lost_profile_id";
+constexpr char kKeyPrivacy[] = "privacy";
+constexpr char kKeyBlockThirdPartyCookies[] = "block_third_party_cookies";
+constexpr char kKeyKeepNoHistory[] = "keep_no_history";
+constexpr char kKeyArchiveAfterHours[] = "archive_after_hours";
+constexpr char kKeyAllowAgents[] = "allow_agents";
+// A deleted space's place in the order.
+constexpr char kKeyAt[] = "at";
+
+// A stored privacy dict: junk fields read as their defaults.
+SpacePrivacy StoredPrivacy(const base::DictValue* dict) {
+  SpacePrivacy privacy;
+  if (!dict) {
+    return privacy;
+  }
+  privacy.block_third_party_cookies =
+      dict->FindBool(kKeyBlockThirdPartyCookies).value_or(false);
+  privacy.keep_no_history = dict->FindBool(kKeyKeepNoHistory).value_or(false);
+  const std::optional<int> hours = dict->FindInt(kKeyArchiveAfterHours);
+  privacy.archive_after_hours =
+      hours && IsSpaceArchiveHours(*hours) ? *hours : 0;
+  privacy.allow_agents = dict->FindBool(kKeyAllowAgents).value_or(true);
+  return privacy;
+}
+
+}  // namespace
+
+bool IsSpaceArchiveHours(int hours) {
+  return hours == 0 || hours == 12 || hours == 24 || hours == 168 ||
+         hours == 720 || hours == -1;
+}
+
+namespace {
 
 std::string StringOr(const base::DictValue& dict, std::string_view key) {
   const std::string* value = dict.FindString(key);
@@ -57,6 +92,51 @@ SpaceIconInput StoredIcon(std::string_view kind, std::string_view value) {
           .symbol = kind == "symbol"};
 }
 
+// The color, icon and privacy of a stored space, junk repaired. Its ids and name are the caller's.
+SpaceEntry StoredSpace(const base::DictValue& dict,
+                       std::set<SpacesFix>& fixes) {
+  SpaceEntry space;
+  const std::string color = StringOr(dict, kKeyColor);
+  if (IsSpaceColor(color)) {
+    space.color = color;
+  } else {
+    space.color = "slate";
+    fixes.insert(SpacesFix::kSpaceColor);
+  }
+  const std::string icon_kind = StringOr(dict, kKeyIconKind);
+  const std::string icon_value = StringOr(dict, kKeyIconValue);
+  SetIcon(space, StoredIcon(icon_kind, icon_value));
+  if (space.icon_kind != icon_kind || space.icon_value != icon_value) {
+    fixes.insert(SpacesFix::kSpaceIcon);
+  }
+  space.privacy = StoredPrivacy(dict.FindDict(kKeyPrivacy));
+  return space;
+}
+
+base::DictValue SpaceValue(const SpaceEntry& space) {
+  base::DictValue dict = base::DictValue()
+                             .Set(kKeyId, space.id)
+                             .Set(kKeyName, space.name)
+                             .Set(kKeyIconKind, space.icon_kind)
+                             .Set(kKeyIconValue, space.icon_value)
+                             .Set(kKeyColor, space.color)
+                             .Set(kKeyProfileId, space.profile_id);
+  if (!space.lost_profile_id.empty()) {
+    dict.Set(kKeyLostProfileId, space.lost_profile_id);
+  }
+  // Only a space whose privacy differs from the defaults stores it.
+  if (!space.privacy.is_default()) {
+    dict.Set(kKeyPrivacy,
+             base::DictValue()
+                 .Set(kKeyBlockThirdPartyCookies,
+                      space.privacy.block_third_party_cookies)
+                 .Set(kKeyKeepNoHistory, space.privacy.keep_no_history)
+                 .Set(kKeyArchiveAfterHours, space.privacy.archive_after_hours)
+                 .Set(kKeyAllowAgents, space.privacy.allow_agents));
+  }
+  return dict;
+}
+
 }  // namespace
 
 ProfileEntry::ProfileEntry() = default;
@@ -68,6 +148,36 @@ SpaceEntry::SpaceEntry() = default;
 SpaceEntry::SpaceEntry(const SpaceEntry&) = default;
 SpaceEntry& SpaceEntry::operator=(const SpaceEntry&) = default;
 SpaceEntry::~SpaceEntry() = default;
+
+std::vector<SpaceEntry> LinkSpaceDestinations(
+    const std::vector<SpaceEntry>& spaces,
+    std::string_view current_space_id) {
+  std::vector<SpaceEntry> destinations;
+  for (const SpaceEntry& space : spaces) {
+    if (space.id != current_space_id) {
+      destinations.push_back(space);
+    }
+  }
+  return destinations;
+}
+
+std::u16string SpaceMenuLabel(const SpaceEntry& space) {
+  std::u16string label =
+      space.name.empty() ? u"Untitled" : base::UTF8ToUTF16(space.name);
+  base::ReplaceSubstringsAfterOffset(&label, 0, u"&", u"&&");
+  return label;
+}
+
+std::u16string SpaceMenuLetter(std::string_view name) {
+  // As spaceLetter() in src/shared/spaces.ts: the trimmed name's first grapheme, upper-cased.
+  std::u16string text;
+  base::TrimWhitespace(base::UTF8ToUTF16(name), base::TRIM_ALL, &text);
+  base::i18n::BreakIterator graphemes(text, base::i18n::BreakIterator::BREAK_CHARACTER);
+  if (text.empty() || !graphemes.Init() || !graphemes.Advance()) {
+    return u"?";
+  }
+  return base::i18n::ToUpper(graphemes.GetString());
+}
 
 std::string_view SpacesErrorReason(SpacesError error) {
   switch (error) {
@@ -85,6 +195,8 @@ std::string_view SpacesErrorReason(SpacesError error) {
       return "default-profile";
     case SpacesError::kInUse:
       return "in-use";
+    case SpacesError::kProfileLocked:
+      return "profile-locked";
   }
   return "rejected";
 }
@@ -165,7 +277,7 @@ std::set<SpacesFix> CluSpaceList::Load(const base::ListValue* profiles,
         fixes.insert(SpacesFix::kSpaceJunk);
         continue;
       }
-      SpaceEntry space;
+      SpaceEntry space = StoredSpace(*dict, fixes);
       space.id = id;
       space.profile_id = StringOr(*dict, kKeyProfileId);
       const std::string lost = StringOr(*dict, kKeyLostProfileId);
@@ -180,19 +292,6 @@ std::set<SpacesFix> CluSpaceList::Load(const base::ListValue* profiles,
         // With no profile at all the space waits for the first profile Clu adopts (AdoptProfile()).
         space.profile_id = default_profile ? default_profile->id : std::string();
         fixes.insert(SpacesFix::kSpaceProfile);
-      }
-      const std::string color = StringOr(*dict, kKeyColor);
-      if (IsSpaceColor(color)) {
-        space.color = color;
-      } else {
-        space.color = "slate";
-        fixes.insert(SpacesFix::kSpaceColor);
-      }
-      const std::string icon_kind = StringOr(*dict, kKeyIconKind);
-      const std::string icon_value = StringOr(*dict, kKeyIconValue);
-      SetIcon(space, StoredIcon(icon_kind, icon_value));
-      if (space.icon_kind != icon_kind || space.icon_value != icon_value) {
-        fixes.insert(SpacesFix::kSpaceIcon);
       }
       const std::string raw_name = StringOr(*dict, kKeyName);
       std::optional<std::string> name = NormalizeName(raw_name);
@@ -233,18 +332,44 @@ base::ListValue CluSpaceList::ProfilesValue() const {
 base::ListValue CluSpaceList::SpacesValue() const {
   base::ListValue list;
   for (const SpaceEntry& space : spaces_) {
-    list.Append(base::DictValue()
-                    .Set(kKeyId, space.id)
-                    .Set(kKeyName, space.name)
-                    .Set(kKeyIconKind, space.icon_kind)
-                    .Set(kKeyIconValue, space.icon_value)
-                    .Set(kKeyColor, space.color)
-                    .Set(kKeyProfileId, space.profile_id));
-    if (!space.lost_profile_id.empty()) {
-      list.back().GetDict().Set(kKeyLostProfileId, space.lost_profile_id);
-    }
+    list.Append(SpaceValue(space));
   }
   return list;
+}
+
+base::ListValue CluSpaceList::RestorableValue() const {
+  base::ListValue list;
+  for (const auto& [space, at] : restorable_) {
+    list.Append(SpaceValue(space).Set(kKeyAt, static_cast<int>(at)));
+  }
+  return list;
+}
+
+void CluSpaceList::LoadRestorable(const base::ListValue& restorable) {
+  restorable_.clear();
+  std::set<SpacesFix> fixes;
+  for (const base::Value& value : restorable) {
+    const base::DictValue* dict = value.GetIfDict();
+    const std::string id = dict ? StringOr(*dict, kKeyId) : std::string();
+    if (!dict || !IsUuidV4(id) || !WasDeleted(id) || FindSpace(id) ||
+        !FindProfile(StringOr(*dict, kKeyProfileId)) ||
+        std::ranges::any_of(restorable_, [&](const auto& other) {
+          return other.first.id == id;
+        })) {
+      continue;
+    }
+    SpaceEntry space = StoredSpace(*dict, fixes);
+    space.id = id;
+    space.profile_id = StringOr(*dict, kKeyProfileId);
+    space.name = NormalizeName(StringOr(*dict, kKeyName)).value_or("Space");
+    restorable_.emplace_back(
+        std::move(space),
+        static_cast<size_t>(std::max(0, dict->FindInt(kKeyAt).value_or(0))));
+  }
+  if (restorable_.size() > kMaxRestorableSpaces) {
+    restorable_.erase(restorable_.begin(),
+                      restorable_.end() - kMaxRestorableSpaces);
+  }
 }
 
 std::vector<std::string> CluSpaceList::Order() const {
@@ -362,11 +487,49 @@ std::string CluSpaceList::AdoptProfile(std::string id,
       space.lost_profile_id.clear();
     }
   }
+  AppendStored(entry.id, std::move(spaces));
+  return entry.id;
+}
+
+bool CluSpaceList::AdoptSpaces(std::string_view profile_id,
+                               std::vector<SpaceEntry> spaces) {
+  const ProfileEntry* profile = FindProfile(profile_id);
+  return profile && AppendStored(std::string(profile->id), std::move(spaces));
+}
+
+void CluSpaceList::LoadDeleted(const base::ListValue& deleted) {
+  deleted_.clear();
+  for (const base::Value& id : deleted) {
+    if (id.is_string() && IsUuidV4(id.GetString()) &&
+        !WasDeleted(id.GetString())) {
+      deleted_.push_back(id.GetString());
+    }
+  }
+  if (deleted_.size() > kMaxDeletedSpaces) {
+    deleted_.erase(deleted_.begin(), deleted_.end() - kMaxDeletedSpaces);
+  }
+}
+
+base::ListValue CluSpaceList::DeletedValue() const {
+  base::ListValue list;
+  for (const std::string& id : deleted_) {
+    list.Append(id);
+  }
+  return list;
+}
+
+bool CluSpaceList::WasDeleted(std::string_view space_id) const {
+  return std::ranges::find(deleted_, space_id) != deleted_.end();
+}
+
+bool CluSpaceList::AppendStored(const std::string& profile_id,
+                                std::vector<SpaceEntry> spaces) {
+  bool added = false;
   for (SpaceEntry& space : spaces) {
-    if (!IsUuidV4(space.id) || FindSpace(space.id)) {
+    if (!IsUuidV4(space.id) || FindSpace(space.id) || WasDeleted(space.id)) {
       continue;
     }
-    space.profile_id = entry.id;
+    space.profile_id = profile_id;
     if (!IsSpaceColor(space.color)) {
       space.color = "slate";
     }
@@ -377,8 +540,9 @@ std::string CluSpaceList::AdoptProfile(std::string id,
                                         static_cast<int>(spaces_.size()) + 1,
                                         SpaceNames());
     spaces_.push_back(std::move(space));
+    added = true;
   }
-  return entry.id;
+  return added;
 }
 
 base::expected<std::string, SpacesError> CluSpaceList::CreateSpace(
@@ -456,6 +620,31 @@ base::expected<bool, SpacesError> CluSpaceList::UpdateSpace(
   return true;
 }
 
+base::expected<bool, SpacesError> CluSpaceList::SetSpacePrivacy(
+    std::string_view space_id,
+    const SpacePrivacyPatch& patch) {
+  SpaceEntry* space = MutableSpace(space_id);
+  if (!space) {
+    return base::unexpected(SpacesError::kNotFound);
+  }
+  if (patch.archive_after_hours &&
+      !IsSpaceArchiveHours(*patch.archive_after_hours)) {
+    return base::unexpected(SpacesError::kBadPayload);
+  }
+  SpacePrivacy next = space->privacy;
+  next.block_third_party_cookies = patch.block_third_party_cookies.value_or(
+      next.block_third_party_cookies);
+  next.keep_no_history = patch.keep_no_history.value_or(next.keep_no_history);
+  next.archive_after_hours =
+      patch.archive_after_hours.value_or(next.archive_after_hours);
+  next.allow_agents = patch.allow_agents.value_or(next.allow_agents);
+  if (next == space->privacy) {
+    return false;
+  }
+  space->privacy = next;
+  return true;
+}
+
 base::expected<bool, SpacesError> CluSpaceList::ReorderSpace(
     std::string_view space_id,
     int to_index) {
@@ -486,12 +675,49 @@ base::expected<std::string, SpacesError> CluSpaceList::DeleteSpace(
   // A copy: `space_id` may point into the entry being erased.
   const std::string id(space_id);
   std::optional<std::string> fallback = FallbackSpace(Order(), id);
+  const auto at = std::ranges::find(spaces_, id, &SpaceEntry::id);
+  restorable_.emplace_back(*at, static_cast<size_t>(at - spaces_.begin()));
+  if (restorable_.size() > kMaxRestorableSpaces) {
+    restorable_.erase(restorable_.begin());
+  }
   std::erase_if(spaces_,
                 [&](const SpaceEntry& space) { return space.id == id; });
+  deleted_.push_back(id);
+  if (deleted_.size() > kMaxDeletedSpaces) {
+    deleted_.erase(deleted_.begin());
+  }
   if (last_space_ == id) {
     last_space_ = fallback.value_or(std::string());
   }
   return fallback.value_or(spaces_.front().id);
+}
+
+base::expected<void, SpacesError> CluSpaceList::RestoreSpace(
+    std::string_view space_id) {
+  const auto it =
+      std::ranges::find_if(restorable_, [&](const auto& deleted) {
+        return deleted.first.id == space_id;
+      });
+  if (it == restorable_.end() || FindSpace(space_id) ||
+      !FindProfile(it->first.profile_id)) {
+    return base::unexpected(SpacesError::kNotFound);
+  }
+  if (spaces_.size() >= kMaxSpaces) {
+    return base::unexpected(SpacesError::kMaxSpaces);
+  }
+  const size_t at = std::min(it->second, spaces_.size());
+  std::erase(deleted_, it->first.id);
+  spaces_.insert(spaces_.begin() + at, std::move(it->first));
+  restorable_.erase(it);
+  return base::ok();
+}
+
+std::vector<SpaceEntry> CluSpaceList::RestorableSpaces() const {
+  std::vector<SpaceEntry> spaces;
+  for (const auto& [space, at] : restorable_) {
+    spaces.push_back(space);
+  }
+  return spaces;
 }
 
 base::expected<bool, SpacesError> CluSpaceList::SetSpaceProfile(

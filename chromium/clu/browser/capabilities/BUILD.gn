@@ -1,14 +1,17 @@
 # Copyright 2026 The Rio Authors. All rights reserved.
 
-# The native Chrome layer's Clu side (docs/chromium/m9.md): the downloads rows of state and Clu's exemptions from
-# Memory Saver. `:core` is pure, so its unit tests need no profile; `:capabilities` watches Chromium's download
-# manager and tab strips, and only //clu/browser/ui/webui depends on it.
+# The native Chrome layer's Clu side: the downloads rows of state, Clu's exemptions from
+# Memory Saver and the tab sleep rule. `:core` is pure, so its unit tests need no
+# profile; `:capabilities` watches Chromium's download manager and tab strips, and only //clu/browser/ui/webui depends
+# on it.
 source_set("core") {
   sources = [
     "clu_download_rows.cc",
     "clu_download_rows.h",
     "clu_keep_live_rules.cc",
     "clu_keep_live_rules.h",
+    "clu_tab_sleep_rules.cc",
+    "clu_tab_sleep_rules.h",
   ]
   public_deps = [ "//base" ]
   deps = [ "//clu/browser/ui/webui:bridge" ]
@@ -60,19 +63,28 @@ source_set("capabilities") {
     "clu_keep_live.h",
     "clu_screenshot_watcher.cc",
     "clu_screenshot_watcher.h",
+    "clu_tab_sleep.cc",
+    "clu_tab_sleep.h",
   ]
   public_deps = [
     ":core",
     ":library_files",
     "//base",
+    "//chrome/browser/performance_manager/public/user_tuning",
     "//chrome/browser/ui/browser_window",
     "//chrome/browser/ui/tabs:tab_strip_model_observer",
+    "//clu/browser/settings:service",
     "//components/download/content/public",
+    "//components/performance_manager",
   ]
   deps = [
     "//chrome/browser:browser_process",
     "//chrome/browser:primitives",
+    "//chrome/browser/content_settings:content_settings_factory",
+    "//chrome/browser/devtools",
     "//chrome/browser/download",
+    "//chrome/browser/media/webrtc",
+    "//chrome/browser/performance_manager",
     "//chrome/browser/profiles:profile",
     "//chrome/browser/resource_coordinator",
     "//chrome/browser/ui:chrome_pages",
@@ -80,15 +92,20 @@ source_set("capabilities") {
     "//chrome/browser/ui/views/download",
     "//clu/browser/ai",
     "//clu/browser/model:core",
-    "//clu/browser/settings:service",
+    "//clu/browser/ui/webui:tab_hooks",
     "//clu/browser/ui/webui:url_policy",
+    "//components/content_settings/core/browser",
+    "//components/content_settings/core/common",
     "//components/download/public/common:public",
-    "//components/performance_manager",
+    "//components/javascript_dialogs",
+    "//components/permissions",
     "//components/prefs",
     "//components/sessions:session_id",
     "//components/tabs:public",
+    "//components/web_modal",
     "//content/public/browser",
     "//content/public/common",
+    "//third_party/blink/public/common",
   ]
 }
 
@@ -99,6 +116,7 @@ source_set("unit_tests") {
     "clu_keep_live_rules_unittest.cc",
     "clu_library_files_unittest.cc",
     "clu_site_permissions_unittest.cc",
+    "clu_tab_sleep_rules_unittest.cc",
   ]
   deps = [
     ":core",

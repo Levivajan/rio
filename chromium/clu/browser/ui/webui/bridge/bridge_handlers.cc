@@ -198,6 +198,7 @@ class GuardedPlatformHandler : public mojom::PlatformHandler {
 
   // mojom::PlatformHandler:
   void RequestDefaultBrowser(RequestDefaultBrowserCallback callback) override;
+  void SetOpenAtLogin(mojom::PlatformSetOpenAtLoginInputPtr input, SetOpenAtLoginCallback callback) override;
   void ShowLogs(ShowLogsCallback callback) override;
   void CopyDiagnostics(CopyDiagnosticsCallback callback) override;
   void Processes(ProcessesCallback callback) override;
@@ -205,6 +206,9 @@ class GuardedPlatformHandler : public mojom::PlatformHandler {
   void CheckForUpdates(CheckForUpdatesCallback callback) override;
   void InstallUpdate(InstallUpdateCallback callback) override;
   void DismissUpdate(DismissUpdateCallback callback) override;
+  void ReportProblem(ReportProblemCallback callback) override;
+  void ShowCrashReport(ShowCrashReportCallback callback) override;
+  void DismissCrashNotice(DismissCrashNoticeCallback callback) override;
 
  private:
   const uint32_t surface_;
@@ -217,6 +221,18 @@ void GuardedPlatformHandler::RequestDefaultBrowser(RequestDefaultBrowserCallback
     return;
   }
   impl_->RequestDefaultBrowser(std::move(callback));
+}
+
+void GuardedPlatformHandler::SetOpenAtLogin(mojom::PlatformSetOpenAtLoginInputPtr input, SetOpenAtLoginCallback callback) {
+  if (!(surface_ & (kSurfaceUi | kSurfaceInternalSettings))) {
+    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotAllowed, "platform.setOpenAtLogin"));
+    return;
+  }
+  if (!input || !IsValid(*input)) {
+    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kBadPayload, "platform.setOpenAtLogin"));
+    return;
+  }
+  impl_->SetOpenAtLogin(std::move(input), std::move(callback));
 }
 
 void GuardedPlatformHandler::ShowLogs(ShowLogsCallback callback) {
@@ -273,6 +289,30 @@ void GuardedPlatformHandler::DismissUpdate(DismissUpdateCallback callback) {
     return;
   }
   impl_->DismissUpdate(std::move(callback));
+}
+
+void GuardedPlatformHandler::ReportProblem(ReportProblemCallback callback) {
+  if (!(surface_ & (kSurfaceUi))) {
+    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotAllowed, "platform.reportProblem"));
+    return;
+  }
+  impl_->ReportProblem(std::move(callback));
+}
+
+void GuardedPlatformHandler::ShowCrashReport(ShowCrashReportCallback callback) {
+  if (!(surface_ & (kSurfaceUi))) {
+    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotAllowed, "platform.showCrashReport"));
+    return;
+  }
+  impl_->ShowCrashReport(std::move(callback));
+}
+
+void GuardedPlatformHandler::DismissCrashNotice(DismissCrashNoticeCallback callback) {
+  if (!(surface_ & (kSurfaceUi))) {
+    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotAllowed, "platform.dismissCrashNotice"));
+    return;
+  }
+  impl_->DismissCrashNotice(std::move(callback));
 }
 
 class GuardedExternalAppHandler : public mojom::ExternalAppHandler {
@@ -405,6 +445,13 @@ class GuardedSettingsHandler : public mojom::SettingsHandler {
   // mojom::SettingsHandler:
   void Open(mojom::SettingsOpenInputPtr input, OpenCallback callback) override;
   void OpenBrowser(mojom::SettingsOpenBrowserInputPtr input, OpenBrowserCallback callback) override;
+  void ResetTranslatePrompts(ResetTranslatePromptsCallback callback) override;
+  void ExportData(ExportDataCallback callback) override;
+  void OpenProfilesHelp(OpenProfilesHelpCallback callback) override;
+  void ReadProfile(mojom::SettingsReadProfileInputPtr input, ReadProfileCallback callback) override;
+  void AddEngine(mojom::SettingsAddEngineInputPtr input, AddEngineCallback callback) override;
+  void RemoveEngine(mojom::SettingsRemoveEngineInputPtr input, RemoveEngineCallback callback) override;
+  void ReadProfileTabs(mojom::SettingsReadProfileTabsInputPtr input, ReadProfileTabsCallback callback) override;
   void Set(mojom::SettingsSetInputPtr input, SetCallback callback) override;
 
  private:
@@ -434,6 +481,78 @@ void GuardedSettingsHandler::OpenBrowser(mojom::SettingsOpenBrowserInputPtr inpu
     return;
   }
   impl_->OpenBrowser(std::move(input), std::move(callback));
+}
+
+void GuardedSettingsHandler::ResetTranslatePrompts(ResetTranslatePromptsCallback callback) {
+  if (!(surface_ & (kSurfaceInternalSettings))) {
+    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotAllowed, "settings.resetTranslatePrompts"));
+    return;
+  }
+  impl_->ResetTranslatePrompts(std::move(callback));
+}
+
+void GuardedSettingsHandler::ExportData(ExportDataCallback callback) {
+  if (!(surface_ & (kSurfaceInternalSettings))) {
+    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotAllowed, "settings.exportData"));
+    return;
+  }
+  impl_->ExportData(std::move(callback));
+}
+
+void GuardedSettingsHandler::OpenProfilesHelp(OpenProfilesHelpCallback callback) {
+  if (!(surface_ & (kSurfaceInternalSettings))) {
+    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotAllowed, "settings.openProfilesHelp"));
+    return;
+  }
+  impl_->OpenProfilesHelp(std::move(callback));
+}
+
+void GuardedSettingsHandler::ReadProfile(mojom::SettingsReadProfileInputPtr input, ReadProfileCallback callback) {
+  if (!(surface_ & (kSurfaceInternalSettings))) {
+    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotAllowed, "settings.readProfile"));
+    return;
+  }
+  if (!input || !IsValid(*input)) {
+    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kBadPayload, "settings.readProfile"));
+    return;
+  }
+  impl_->ReadProfile(std::move(input), std::move(callback));
+}
+
+void GuardedSettingsHandler::AddEngine(mojom::SettingsAddEngineInputPtr input, AddEngineCallback callback) {
+  if (!(surface_ & (kSurfaceInternalSettings))) {
+    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotAllowed, "settings.addEngine"));
+    return;
+  }
+  if (!input || !IsValid(*input)) {
+    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kBadPayload, "settings.addEngine"));
+    return;
+  }
+  impl_->AddEngine(std::move(input), std::move(callback));
+}
+
+void GuardedSettingsHandler::RemoveEngine(mojom::SettingsRemoveEngineInputPtr input, RemoveEngineCallback callback) {
+  if (!(surface_ & (kSurfaceInternalSettings))) {
+    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotAllowed, "settings.removeEngine"));
+    return;
+  }
+  if (!input || !IsValid(*input)) {
+    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kBadPayload, "settings.removeEngine"));
+    return;
+  }
+  impl_->RemoveEngine(std::move(input), std::move(callback));
+}
+
+void GuardedSettingsHandler::ReadProfileTabs(mojom::SettingsReadProfileTabsInputPtr input, ReadProfileTabsCallback callback) {
+  if (!(surface_ & (kSurfaceInternalSettings))) {
+    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotAllowed, "settings.readProfileTabs"));
+    return;
+  }
+  if (!input || !IsValid(*input)) {
+    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kBadPayload, "settings.readProfileTabs"));
+    return;
+  }
+  impl_->ReadProfileTabs(std::move(input), std::move(callback));
 }
 
 void GuardedSettingsHandler::Set(mojom::SettingsSetInputPtr input, SetCallback callback) {
@@ -498,8 +617,10 @@ class GuardedImportHandler : public mojom::ImportHandler {
   ~GuardedImportHandler() override = default;
 
   // mojom::ImportHandler:
-  void Detect(DetectCallback callback) override;
+  void Detect(mojom::ImportDetectInputPtr input, DetectCallback callback) override;
   void Run(mojom::ImportRunInputPtr input, RunCallback callback) override;
+  void Preview(PreviewCallback callback) override;
+  void OpenDiskAccess(OpenDiskAccessCallback callback) override;
   void OpenPasswords(OpenPasswordsCallback callback) override;
 
  private:
@@ -507,12 +628,16 @@ class GuardedImportHandler : public mojom::ImportHandler {
   const raw_ptr<mojom::ImportHandler> impl_;
 };
 
-void GuardedImportHandler::Detect(DetectCallback callback) {
+void GuardedImportHandler::Detect(mojom::ImportDetectInputPtr input, DetectCallback callback) {
   if (!(surface_ & (kSurfaceUi | kSurfaceInternalSettings))) {
     std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotAllowed, "import.detect"));
     return;
   }
-  impl_->Detect(std::move(callback));
+  if (!input || !IsValid(*input)) {
+    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kBadPayload, "import.detect"));
+    return;
+  }
+  impl_->Detect(std::move(input), std::move(callback));
 }
 
 void GuardedImportHandler::Run(mojom::ImportRunInputPtr input, RunCallback callback) {
@@ -525,6 +650,22 @@ void GuardedImportHandler::Run(mojom::ImportRunInputPtr input, RunCallback callb
     return;
   }
   impl_->Run(std::move(input), std::move(callback));
+}
+
+void GuardedImportHandler::Preview(PreviewCallback callback) {
+  if (!(surface_ & (kSurfaceUi | kSurfaceInternalSettings))) {
+    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotAllowed, "import.preview"));
+    return;
+  }
+  impl_->Preview(std::move(callback));
+}
+
+void GuardedImportHandler::OpenDiskAccess(OpenDiskAccessCallback callback) {
+  if (!(surface_ & (kSurfaceUi | kSurfaceInternalSettings))) {
+    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotAllowed, "import.openDiskAccess"));
+    return;
+  }
+  impl_->OpenDiskAccess(std::move(callback));
 }
 
 void GuardedImportHandler::OpenPasswords(OpenPasswordsCallback callback) {
@@ -546,6 +687,7 @@ class GuardedSpacesHandler : public mojom::SpacesHandler {
   // mojom::SpacesHandler:
   void Create(mojom::SpacesCreateInputPtr input, CreateCallback callback) override;
   void Update(mojom::SpacesUpdateInputPtr input, UpdateCallback callback) override;
+  void SetPrivacy(mojom::SpacesSetPrivacyInputPtr input, SetPrivacyCallback callback) override;
   void Reorder(mojom::SpacesReorderInputPtr input, ReorderCallback callback) override;
   void Delete(mojom::SpacesDeleteInputPtr input, DeleteCallback callback) override;
   void Switch(mojom::SpacesSwitchInputPtr input, SwitchCallback callback) override;
@@ -582,6 +724,18 @@ void GuardedSpacesHandler::Update(mojom::SpacesUpdateInputPtr input, UpdateCallb
     return;
   }
   impl_->Update(std::move(input), std::move(callback));
+}
+
+void GuardedSpacesHandler::SetPrivacy(mojom::SpacesSetPrivacyInputPtr input, SetPrivacyCallback callback) {
+  if (!(surface_ & (kSurfaceOverlay))) {
+    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotAllowed, "spaces.setPrivacy"));
+    return;
+  }
+  if (!input || !IsValid(*input)) {
+    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kBadPayload, "spaces.setPrivacy"));
+    return;
+  }
+  impl_->SetPrivacy(std::move(input), std::move(callback));
 }
 
 void GuardedSpacesHandler::Reorder(mojom::SpacesReorderInputPtr input, ReorderCallback callback) {
@@ -669,7 +823,7 @@ void GuardedSpacesHandler::OpenIconMenu(mojom::SpacesOpenIconMenuInputPtr input,
 }
 
 void GuardedSpacesHandler::Swipe(mojom::SpacesSwipeInputPtr input, SwipeCallback callback) {
-  if (!(surface_ & (kSurfaceUi))) {
+  if (!(surface_ & (kSurfaceUi | kSurfaceOverlay))) {
     std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotAllowed, "spaces.swipe"));
     return;
   }
@@ -993,60 +1147,6 @@ void GuardedIssueHandler::Act(mojom::IssueActInputPtr input, ActCallback callbac
   impl_->Act(std::move(input), std::move(callback));
 }
 
-class GuardedPageHandler : public mojom::PageHandler {
- public:
-  GuardedPageHandler(uint32_t surface, mojom::PageHandler* impl)
-      : surface_(surface), impl_(impl) {}
-  GuardedPageHandler(const GuardedPageHandler&) = delete;
-  GuardedPageHandler& operator=(const GuardedPageHandler&) = delete;
-  ~GuardedPageHandler() override = default;
-
-  // mojom::PageHandler:
-  void Print(mojom::PagePrintInputPtr input, PrintCallback callback) override;
-  void Devtools(mojom::PageDevtoolsInputPtr input, DevtoolsCallback callback) override;
-  void SavePage(mojom::PageSavePageInputPtr input, SavePageCallback callback) override;
-
- private:
-  const uint32_t surface_;
-  const raw_ptr<mojom::PageHandler> impl_;
-};
-
-void GuardedPageHandler::Print(mojom::PagePrintInputPtr input, PrintCallback callback) {
-  if (!(surface_ & (kSurfaceUi | kSurfaceOverlay))) {
-    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotAllowed, "page.print"));
-    return;
-  }
-  if (!input || !IsValid(*input)) {
-    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kBadPayload, "page.print"));
-    return;
-  }
-  impl_->Print(std::move(input), std::move(callback));
-}
-
-void GuardedPageHandler::Devtools(mojom::PageDevtoolsInputPtr input, DevtoolsCallback callback) {
-  if (!(surface_ & (kSurfaceUi | kSurfaceOverlay))) {
-    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotAllowed, "page.devtools"));
-    return;
-  }
-  if (!input || !IsValid(*input)) {
-    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kBadPayload, "page.devtools"));
-    return;
-  }
-  impl_->Devtools(std::move(input), std::move(callback));
-}
-
-void GuardedPageHandler::SavePage(mojom::PageSavePageInputPtr input, SavePageCallback callback) {
-  if (!(surface_ & (kSurfaceUi | kSurfaceOverlay))) {
-    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotAllowed, "page.savePage"));
-    return;
-  }
-  if (!input || !IsValid(*input)) {
-    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kBadPayload, "page.savePage"));
-    return;
-  }
-  impl_->SavePage(std::move(input), std::move(callback));
-}
-
 class GuardedDownloadHandler : public mojom::DownloadHandler {
  public:
   GuardedDownloadHandler(uint32_t surface, mojom::DownloadHandler* impl)
@@ -1255,6 +1355,8 @@ class GuardedBlockingHandler : public mojom::BlockingHandler {
 
   // mojom::BlockingHandler:
   void SetSiteEnabled(mojom::BlockingSetSiteEnabledInputPtr input, SetSiteEnabledCallback callback) override;
+  void ListStatus(ListStatusCallback callback) override;
+  void UpdateLists(UpdateListsCallback callback) override;
 
  private:
   const uint32_t surface_;
@@ -1273,6 +1375,22 @@ void GuardedBlockingHandler::SetSiteEnabled(mojom::BlockingSetSiteEnabledInputPt
   impl_->SetSiteEnabled(std::move(input), std::move(callback));
 }
 
+void GuardedBlockingHandler::ListStatus(ListStatusCallback callback) {
+  if (!(surface_ & (kSurfaceInternalSettings))) {
+    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotAllowed, "blocking.listStatus"));
+    return;
+  }
+  impl_->ListStatus(std::move(callback));
+}
+
+void GuardedBlockingHandler::UpdateLists(UpdateListsCallback callback) {
+  if (!(surface_ & (kSurfaceInternalSettings))) {
+    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotAllowed, "blocking.updateLists"));
+    return;
+  }
+  impl_->UpdateLists(std::move(callback));
+}
+
 class GuardedSiteControlsHandler : public mojom::SiteControlsHandler {
  public:
   GuardedSiteControlsHandler(uint32_t surface, mojom::SiteControlsHandler* impl)
@@ -1286,7 +1404,12 @@ class GuardedSiteControlsHandler : public mojom::SiteControlsHandler {
   void Share(mojom::SiteControlsShareInputPtr input, ShareCallback callback) override;
   void Screenshot(ScreenshotCallback callback) override;
   void SetDevMode(mojom::SiteControlsSetDevModeInputPtr input, SetDevModeCallback callback) override;
+  void SetIgnoreCache(mojom::SiteControlsSetIgnoreCacheInputPtr input, SetIgnoreCacheCallback callback) override;
   void DevTool(mojom::SiteControlsDevToolInputPtr input, DevToolCallback callback) override;
+  void OpenPopups(mojom::SiteControlsOpenPopupsInputPtr input, OpenPopupsCallback callback) override;
+  void ShowPopups(mojom::SiteControlsShowPopupsInputPtr input, ShowPopupsCallback callback) override;
+  void AllowPopups(mojom::SiteControlsAllowPopupsInputPtr input, AllowPopupsCallback callback) override;
+  void ShowCertificate(mojom::SiteControlsShowCertificateInputPtr input, ShowCertificateCallback callback) override;
   void CaptureText(CaptureTextCallback callback) override;
 
  private:
@@ -1319,7 +1442,7 @@ void GuardedSiteControlsHandler::Share(mojom::SiteControlsShareInputPtr input, S
 }
 
 void GuardedSiteControlsHandler::Screenshot(ScreenshotCallback callback) {
-  if (!(surface_ & (kSurfaceOverlay | kSurfaceUi))) {
+  if (!(surface_ & (kSurfaceOverlay | kSurfaceUi | kSurfaceMiniUi))) {
     std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotAllowed, "siteControls.screenshot"));
     return;
   }
@@ -1338,8 +1461,20 @@ void GuardedSiteControlsHandler::SetDevMode(mojom::SiteControlsSetDevModeInputPt
   impl_->SetDevMode(std::move(input), std::move(callback));
 }
 
+void GuardedSiteControlsHandler::SetIgnoreCache(mojom::SiteControlsSetIgnoreCacheInputPtr input, SetIgnoreCacheCallback callback) {
+  if (!(surface_ & (kSurfaceOverlay))) {
+    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotAllowed, "siteControls.setIgnoreCache"));
+    return;
+  }
+  if (!input || !IsValid(*input)) {
+    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kBadPayload, "siteControls.setIgnoreCache"));
+    return;
+  }
+  impl_->SetIgnoreCache(std::move(input), std::move(callback));
+}
+
 void GuardedSiteControlsHandler::DevTool(mojom::SiteControlsDevToolInputPtr input, DevToolCallback callback) {
-  if (!(surface_ & (kSurfaceUi))) {
+  if (!(surface_ & (kSurfaceUi | kSurfaceMiniUi))) {
     std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotAllowed, "siteControls.devTool"));
     return;
   }
@@ -1348,6 +1483,54 @@ void GuardedSiteControlsHandler::DevTool(mojom::SiteControlsDevToolInputPtr inpu
     return;
   }
   impl_->DevTool(std::move(input), std::move(callback));
+}
+
+void GuardedSiteControlsHandler::OpenPopups(mojom::SiteControlsOpenPopupsInputPtr input, OpenPopupsCallback callback) {
+  if (!(surface_ & (kSurfaceUi | kSurfaceOverlay))) {
+    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotAllowed, "siteControls.openPopups"));
+    return;
+  }
+  if (!input || !IsValid(*input)) {
+    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kBadPayload, "siteControls.openPopups"));
+    return;
+  }
+  impl_->OpenPopups(std::move(input), std::move(callback));
+}
+
+void GuardedSiteControlsHandler::ShowPopups(mojom::SiteControlsShowPopupsInputPtr input, ShowPopupsCallback callback) {
+  if (!(surface_ & (kSurfaceOverlay))) {
+    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotAllowed, "siteControls.showPopups"));
+    return;
+  }
+  if (!input || !IsValid(*input)) {
+    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kBadPayload, "siteControls.showPopups"));
+    return;
+  }
+  impl_->ShowPopups(std::move(input), std::move(callback));
+}
+
+void GuardedSiteControlsHandler::AllowPopups(mojom::SiteControlsAllowPopupsInputPtr input, AllowPopupsCallback callback) {
+  if (!(surface_ & (kSurfaceOverlay))) {
+    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotAllowed, "siteControls.allowPopups"));
+    return;
+  }
+  if (!input || !IsValid(*input)) {
+    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kBadPayload, "siteControls.allowPopups"));
+    return;
+  }
+  impl_->AllowPopups(std::move(input), std::move(callback));
+}
+
+void GuardedSiteControlsHandler::ShowCertificate(mojom::SiteControlsShowCertificateInputPtr input, ShowCertificateCallback callback) {
+  if (!(surface_ & (kSurfaceOverlay))) {
+    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotAllowed, "siteControls.showCertificate"));
+    return;
+  }
+  if (!input || !IsValid(*input)) {
+    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kBadPayload, "siteControls.showCertificate"));
+    return;
+  }
+  impl_->ShowCertificate(std::move(input), std::move(callback));
 }
 
 void GuardedSiteControlsHandler::CaptureText(CaptureTextCallback callback) {
@@ -1376,6 +1559,7 @@ class GuardedExtensionsHandler : public mojom::ExtensionsHandler {
   void InstallFromStore(mojom::ExtensionsInstallFromStoreInputPtr input, InstallFromStoreCallback callback) override;
   void RespondInstall(mojom::ExtensionsRespondInstallInputPtr input, RespondInstallCallback callback) override;
   void RunAction(mojom::ExtensionsRunActionInputPtr input, RunActionCallback callback) override;
+  void OpenActionMenu(mojom::ExtensionsOpenActionMenuInputPtr input, OpenActionMenuCallback callback) override;
   void SetPinned(mojom::ExtensionsSetPinnedInputPtr input, SetPinnedCallback callback) override;
   void OpenMenu(mojom::ExtensionsOpenMenuInputPtr input, OpenMenuCallback callback) override;
 
@@ -1482,6 +1666,18 @@ void GuardedExtensionsHandler::RunAction(mojom::ExtensionsRunActionInputPtr inpu
     return;
   }
   impl_->RunAction(std::move(input), std::move(callback));
+}
+
+void GuardedExtensionsHandler::OpenActionMenu(mojom::ExtensionsOpenActionMenuInputPtr input, OpenActionMenuCallback callback) {
+  if (!(surface_ & (kSurfaceUi | kSurfaceOverlay))) {
+    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotAllowed, "extensions.openActionMenu"));
+    return;
+  }
+  if (!input || !IsValid(*input)) {
+    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kBadPayload, "extensions.openActionMenu"));
+    return;
+  }
+  impl_->OpenActionMenu(std::move(input), std::move(callback));
 }
 
 void GuardedExtensionsHandler::SetPinned(mojom::ExtensionsSetPinnedInputPtr input, SetPinnedCallback callback) {
@@ -1705,6 +1901,101 @@ void GuardedTweaksHandler::DeleteForSite(mojom::TweaksDeleteForSiteInputPtr inpu
   impl_->DeleteForSite(std::move(input), std::move(callback));
 }
 
+class GuardedCaptureHandler : public mojom::CaptureHandler {
+ public:
+  GuardedCaptureHandler(uint32_t surface, mojom::CaptureHandler* impl)
+      : surface_(surface), impl_(impl) {}
+  GuardedCaptureHandler(const GuardedCaptureHandler&) = delete;
+  GuardedCaptureHandler& operator=(const GuardedCaptureHandler&) = delete;
+  ~GuardedCaptureHandler() override = default;
+
+  // mojom::CaptureHandler:
+  void Preview(mojom::CapturePreviewInputPtr input, PreviewCallback callback) override;
+  void Copy(mojom::CaptureCopyInputPtr input, CopyCallback callback) override;
+
+ private:
+  const uint32_t surface_;
+  const raw_ptr<mojom::CaptureHandler> impl_;
+};
+
+void GuardedCaptureHandler::Preview(mojom::CapturePreviewInputPtr input, PreviewCallback callback) {
+  if (!(surface_ & (kSurfaceOverlay))) {
+    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotAllowed, "capture.preview"));
+    return;
+  }
+  if (!input || !IsValid(*input)) {
+    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kBadPayload, "capture.preview"));
+    return;
+  }
+  impl_->Preview(std::move(input), std::move(callback));
+}
+
+void GuardedCaptureHandler::Copy(mojom::CaptureCopyInputPtr input, CopyCallback callback) {
+  if (!(surface_ & (kSurfaceOverlay))) {
+    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotAllowed, "capture.copy"));
+    return;
+  }
+  if (!input || !IsValid(*input)) {
+    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kBadPayload, "capture.copy"));
+    return;
+  }
+  impl_->Copy(std::move(input), std::move(callback));
+}
+
+class GuardedWatchesHandler : public mojom::WatchesHandler {
+ public:
+  GuardedWatchesHandler(uint32_t surface, mojom::WatchesHandler* impl)
+      : surface_(surface), impl_(impl) {}
+  GuardedWatchesHandler(const GuardedWatchesHandler&) = delete;
+  GuardedWatchesHandler& operator=(const GuardedWatchesHandler&) = delete;
+  ~GuardedWatchesHandler() override = default;
+
+  // mojom::WatchesHandler:
+  void List(mojom::WatchesListInputPtr input, ListCallback callback) override;
+  void Update(mojom::WatchesUpdateInputPtr input, UpdateCallback callback) override;
+  void Remove(mojom::WatchesRemoveInputPtr input, RemoveCallback callback) override;
+
+ private:
+  const uint32_t surface_;
+  const raw_ptr<mojom::WatchesHandler> impl_;
+};
+
+void GuardedWatchesHandler::List(mojom::WatchesListInputPtr input, ListCallback callback) {
+  if (!(surface_ & (kSurfaceInternalSettings))) {
+    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotAllowed, "watches.list"));
+    return;
+  }
+  if (!input || !IsValid(*input)) {
+    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kBadPayload, "watches.list"));
+    return;
+  }
+  impl_->List(std::move(input), std::move(callback));
+}
+
+void GuardedWatchesHandler::Update(mojom::WatchesUpdateInputPtr input, UpdateCallback callback) {
+  if (!(surface_ & (kSurfaceInternalSettings))) {
+    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotAllowed, "watches.update"));
+    return;
+  }
+  if (!input || !IsValid(*input)) {
+    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kBadPayload, "watches.update"));
+    return;
+  }
+  impl_->Update(std::move(input), std::move(callback));
+}
+
+void GuardedWatchesHandler::Remove(mojom::WatchesRemoveInputPtr input, RemoveCallback callback) {
+  if (!(surface_ & (kSurfaceInternalSettings))) {
+    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotAllowed, "watches.remove"));
+    return;
+  }
+  if (!input || !IsValid(*input)) {
+    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kBadPayload, "watches.remove"));
+    return;
+  }
+  impl_->Remove(std::move(input), std::move(callback));
+}
+
 class GuardedTabsHandler : public mojom::TabsHandler {
  public:
   GuardedTabsHandler(uint32_t surface, mojom::TabsHandler* impl)
@@ -1723,6 +2014,7 @@ class GuardedTabsHandler : public mojom::TabsHandler {
   void SetIcon(mojom::TabsSetIconInputPtr input, SetIconCallback callback) override;
   void Move(mojom::TabsMoveInputPtr input, MoveCallback callback) override;
   void Bulk(mojom::TabsBulkInputPtr input, BulkCallback callback) override;
+  void DragHaptic(DragHapticCallback callback) override;
   void TidyToday(mojom::TabsTidyTodayInputPtr input, TidyTodayCallback callback) override;
   void TogglePin(mojom::TabsTogglePinInputPtr input, TogglePinCallback callback) override;
   void ResetToPinned(mojom::TabsResetToPinnedInputPtr input, ResetToPinnedCallback callback) override;
@@ -1844,6 +2136,14 @@ void GuardedTabsHandler::Bulk(mojom::TabsBulkInputPtr input, BulkCallback callba
     return;
   }
   impl_->Bulk(std::move(input), std::move(callback));
+}
+
+void GuardedTabsHandler::DragHaptic(DragHapticCallback callback) {
+  if (!(surface_ & (kSurfaceUi))) {
+    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotAllowed, "tabs.dragHaptic"));
+    return;
+  }
+  impl_->DragHaptic(std::move(callback));
 }
 
 void GuardedTabsHandler::TidyToday(mojom::TabsTidyTodayInputPtr input, TidyTodayCallback callback) {
@@ -2080,6 +2380,7 @@ class GuardedArchiveHandler : public mojom::ArchiveHandler {
   void ClearToday(mojom::ArchiveClearTodayInputPtr input, ClearTodayCallback callback) override;
   void UndoClear(UndoClearCallback callback) override;
   void ReopenClosed(ReopenClosedCallback callback) override;
+  void ShareRio(mojom::ArchiveShareRioInputPtr input, ShareRioCallback callback) override;
 
  private:
   const uint32_t surface_;
@@ -2178,6 +2479,18 @@ void GuardedArchiveHandler::ReopenClosed(ReopenClosedCallback callback) {
   impl_->ReopenClosed(std::move(callback));
 }
 
+void GuardedArchiveHandler::ShareRio(mojom::ArchiveShareRioInputPtr input, ShareRioCallback callback) {
+  if (!(surface_ & (kSurfaceUi | kSurfaceOverlay))) {
+    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotAllowed, "archive.shareRio"));
+    return;
+  }
+  if (!input || !IsValid(*input)) {
+    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kBadPayload, "archive.shareRio"));
+    return;
+  }
+  impl_->ShareRio(std::move(input), std::move(callback));
+}
+
 class GuardedSwitcherHandler : public mojom::SwitcherHandler {
  public:
   GuardedSwitcherHandler(uint32_t surface, mojom::SwitcherHandler* impl)
@@ -2223,8 +2536,8 @@ class GuardedShellHandler : public mojom::ShellHandler {
   void PointerAlive(PointerAliveCallback callback) override;
   void HoldSidebarPeek(mojom::ShellHoldSidebarPeekInputPtr input, HoldSidebarPeekCallback callback) override;
   void OpenNavHistory(mojom::ShellOpenNavHistoryInputPtr input, OpenNavHistoryCallback callback) override;
-  void OpenToolbarMenu(mojom::ShellOpenToolbarMenuInputPtr input, OpenToolbarMenuCallback callback) override;
   void Tooltip(mojom::ShellTooltipInputPtr input, TooltipCallback callback) override;
+  void SetChrome(mojom::ShellSetChromeInputPtr input, SetChromeCallback callback) override;
 
  private:
   const uint32_t surface_;
@@ -2311,18 +2624,6 @@ void GuardedShellHandler::OpenNavHistory(mojom::ShellOpenNavHistoryInputPtr inpu
   impl_->OpenNavHistory(std::move(input), std::move(callback));
 }
 
-void GuardedShellHandler::OpenToolbarMenu(mojom::ShellOpenToolbarMenuInputPtr input, OpenToolbarMenuCallback callback) {
-  if (!(surface_ & (kSurfaceUi | kSurfaceOverlay))) {
-    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotAllowed, "shell.openToolbarMenu"));
-    return;
-  }
-  if (!input || !IsValid(*input)) {
-    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kBadPayload, "shell.openToolbarMenu"));
-    return;
-  }
-  impl_->OpenToolbarMenu(std::move(input), std::move(callback));
-}
-
 void GuardedShellHandler::Tooltip(mojom::ShellTooltipInputPtr input, TooltipCallback callback) {
   if (!(surface_ & (kSurfaceUi))) {
     std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotAllowed, "shell.tooltip"));
@@ -2333,6 +2634,18 @@ void GuardedShellHandler::Tooltip(mojom::ShellTooltipInputPtr input, TooltipCall
     return;
   }
   impl_->Tooltip(std::move(input), std::move(callback));
+}
+
+void GuardedShellHandler::SetChrome(mojom::ShellSetChromeInputPtr input, SetChromeCallback callback) {
+  if (!(surface_ & (kSurfaceUi))) {
+    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotAllowed, "shell.setChrome"));
+    return;
+  }
+  if (!input || !IsValid(*input)) {
+    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kBadPayload, "shell.setChrome"));
+    return;
+  }
+  impl_->SetChrome(std::move(input), std::move(callback));
 }
 
 class GuardedThemeHandler : public mojom::ThemeHandler {
@@ -2460,6 +2773,9 @@ class GuardedCommandHandler : public mojom::CommandHandler {
   void Suggest(mojom::CommandSuggestInputPtr input, SuggestCallback callback) override;
   void DeleteEntry(mojom::CommandDeleteEntryInputPtr input, DeleteEntryCallback callback) override;
   void CopyUrl(mojom::CommandCopyUrlInputPtr input, CopyUrlCallback callback) override;
+  void RunSkill(mojom::CommandRunSkillInputPtr input, RunSkillCallback callback) override;
+  void AskPage(mojom::CommandAskPageInputPtr input, AskPageCallback callback) override;
+  void ShowOnPage(mojom::CommandShowOnPageInputPtr input, ShowOnPageCallback callback) override;
 
  private:
   const uint32_t surface_;
@@ -2560,6 +2876,42 @@ void GuardedCommandHandler::CopyUrl(mojom::CommandCopyUrlInputPtr input, CopyUrl
     return;
   }
   impl_->CopyUrl(std::move(input), std::move(callback));
+}
+
+void GuardedCommandHandler::RunSkill(mojom::CommandRunSkillInputPtr input, RunSkillCallback callback) {
+  if (!(surface_ & (kSurfaceOverlay))) {
+    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotAllowed, "command.runSkill"));
+    return;
+  }
+  if (!input || !IsValid(*input)) {
+    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kBadPayload, "command.runSkill"));
+    return;
+  }
+  impl_->RunSkill(std::move(input), std::move(callback));
+}
+
+void GuardedCommandHandler::AskPage(mojom::CommandAskPageInputPtr input, AskPageCallback callback) {
+  if (!(surface_ & (kSurfaceOverlay))) {
+    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotAllowed, "command.askPage"));
+    return;
+  }
+  if (!input || !IsValid(*input)) {
+    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kBadPayload, "command.askPage"));
+    return;
+  }
+  impl_->AskPage(std::move(input), std::move(callback));
+}
+
+void GuardedCommandHandler::ShowOnPage(mojom::CommandShowOnPageInputPtr input, ShowOnPageCallback callback) {
+  if (!(surface_ & (kSurfaceOverlay))) {
+    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotAllowed, "command.showOnPage"));
+    return;
+  }
+  if (!input || !IsValid(*input)) {
+    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kBadPayload, "command.showOnPage"));
+    return;
+  }
+  impl_->ShowOnPage(std::move(input), std::move(callback));
 }
 
 class GuardedSplitHandler : public mojom::SplitHandler {
@@ -2693,7 +3045,10 @@ class GuardedMediaHandler : public mojom::MediaHandler {
   void Toggle(mojom::MediaToggleInputPtr input, ToggleCallback callback) override;
   void Previous(mojom::MediaPreviousInputPtr input, PreviousCallback callback) override;
   void Next(mojom::MediaNextInputPtr input, NextCallback callback) override;
+  void Dismiss(mojom::MediaDismissInputPtr input, DismissCallback callback) override;
   void Focus(mojom::MediaFocusInputPtr input, FocusCallback callback) override;
+  void PictureInPicture(mojom::MediaPictureInPictureInputPtr input, PictureInPictureCallback callback) override;
+  void Seek(mojom::MediaSeekInputPtr input, SeekCallback callback) override;
 
  private:
   const uint32_t surface_;
@@ -2736,6 +3091,18 @@ void GuardedMediaHandler::Next(mojom::MediaNextInputPtr input, NextCallback call
   impl_->Next(std::move(input), std::move(callback));
 }
 
+void GuardedMediaHandler::Dismiss(mojom::MediaDismissInputPtr input, DismissCallback callback) {
+  if (!(surface_ & (kSurfaceUi | kSurfaceOverlay))) {
+    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotAllowed, "media.dismiss"));
+    return;
+  }
+  if (!input || !IsValid(*input)) {
+    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kBadPayload, "media.dismiss"));
+    return;
+  }
+  impl_->Dismiss(std::move(input), std::move(callback));
+}
+
 void GuardedMediaHandler::Focus(mojom::MediaFocusInputPtr input, FocusCallback callback) {
   if (!(surface_ & (kSurfaceUi | kSurfaceOverlay))) {
     std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotAllowed, "media.focus"));
@@ -2748,6 +3115,30 @@ void GuardedMediaHandler::Focus(mojom::MediaFocusInputPtr input, FocusCallback c
   impl_->Focus(std::move(input), std::move(callback));
 }
 
+void GuardedMediaHandler::PictureInPicture(mojom::MediaPictureInPictureInputPtr input, PictureInPictureCallback callback) {
+  if (!(surface_ & (kSurfaceUi | kSurfaceOverlay))) {
+    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotAllowed, "media.pictureInPicture"));
+    return;
+  }
+  if (!input || !IsValid(*input)) {
+    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kBadPayload, "media.pictureInPicture"));
+    return;
+  }
+  impl_->PictureInPicture(std::move(input), std::move(callback));
+}
+
+void GuardedMediaHandler::Seek(mojom::MediaSeekInputPtr input, SeekCallback callback) {
+  if (!(surface_ & (kSurfaceUi | kSurfaceOverlay))) {
+    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotAllowed, "media.seek"));
+    return;
+  }
+  if (!input || !IsValid(*input)) {
+    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kBadPayload, "media.seek"));
+    return;
+  }
+  impl_->Seek(std::move(input), std::move(callback));
+}
+
 class GuardedPeekHandler : public mojom::PeekHandler {
  public:
   GuardedPeekHandler(uint32_t surface, mojom::PeekHandler* impl)
@@ -2758,9 +3149,13 @@ class GuardedPeekHandler : public mojom::PeekHandler {
 
   // mojom::PeekHandler:
   void Close(CloseCallback callback) override;
-  void Expand(ExpandCallback callback) override;
+  void ScrimClose(ScrimCloseCallback callback) override;
+  void Swipe(mojom::PeekSwipeInputPtr input, SwipeCallback callback) override;
+  void Expand(mojom::PeekExpandInputPtr input, ExpandCallback callback) override;
   void ToSplit(ToSplitCallback callback) override;
   void Nav(mojom::PeekNavInputPtr input, NavCallback callback) override;
+  void CopyUrl(CopyUrlCallback callback) override;
+  void Reader(mojom::PeekReaderInputPtr input, ReaderCallback callback) override;
   void AnimationDone(mojom::PeekAnimationDoneInputPtr input, AnimationDoneCallback callback) override;
 
  private:
@@ -2776,12 +3171,36 @@ void GuardedPeekHandler::Close(CloseCallback callback) {
   impl_->Close(std::move(callback));
 }
 
-void GuardedPeekHandler::Expand(ExpandCallback callback) {
+void GuardedPeekHandler::ScrimClose(ScrimCloseCallback callback) {
+  if (!(surface_ & (kSurfaceOverlay))) {
+    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotAllowed, "peek.scrimClose"));
+    return;
+  }
+  impl_->ScrimClose(std::move(callback));
+}
+
+void GuardedPeekHandler::Swipe(mojom::PeekSwipeInputPtr input, SwipeCallback callback) {
+  if (!(surface_ & (kSurfaceOverlay))) {
+    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotAllowed, "peek.swipe"));
+    return;
+  }
+  if (!input || !IsValid(*input)) {
+    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kBadPayload, "peek.swipe"));
+    return;
+  }
+  impl_->Swipe(std::move(input), std::move(callback));
+}
+
+void GuardedPeekHandler::Expand(mojom::PeekExpandInputPtr input, ExpandCallback callback) {
   if (!(surface_ & (kSurfaceUi | kSurfaceOverlay))) {
     std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotAllowed, "peek.expand"));
     return;
   }
-  impl_->Expand(std::move(callback));
+  if (!input || !IsValid(*input)) {
+    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kBadPayload, "peek.expand"));
+    return;
+  }
+  impl_->Expand(std::move(input), std::move(callback));
 }
 
 void GuardedPeekHandler::ToSplit(ToSplitCallback callback) {
@@ -2802,6 +3221,26 @@ void GuardedPeekHandler::Nav(mojom::PeekNavInputPtr input, NavCallback callback)
     return;
   }
   impl_->Nav(std::move(input), std::move(callback));
+}
+
+void GuardedPeekHandler::CopyUrl(CopyUrlCallback callback) {
+  if (!(surface_ & (kSurfaceOverlay))) {
+    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotAllowed, "peek.copyUrl"));
+    return;
+  }
+  impl_->CopyUrl(std::move(callback));
+}
+
+void GuardedPeekHandler::Reader(mojom::PeekReaderInputPtr input, ReaderCallback callback) {
+  if (!(surface_ & (kSurfaceOverlay))) {
+    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotAllowed, "peek.reader"));
+    return;
+  }
+  if (!input || !IsValid(*input)) {
+    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kBadPayload, "peek.reader"));
+    return;
+  }
+  impl_->Reader(std::move(input), std::move(callback));
 }
 
 void GuardedPeekHandler::AnimationDone(mojom::PeekAnimationDoneInputPtr input, AnimationDoneCallback callback) {
@@ -2912,6 +3351,542 @@ void GuardedPerfHandler::Mark(mojom::PerfMarkInputPtr input, MarkCallback callba
   impl_->Mark(std::move(input), std::move(callback));
 }
 
+class GuardedAgentHandler : public mojom::AgentHandler {
+ public:
+  GuardedAgentHandler(uint32_t surface, mojom::AgentHandler* impl)
+      : surface_(surface), impl_(impl) {}
+  GuardedAgentHandler(const GuardedAgentHandler&) = delete;
+  GuardedAgentHandler& operator=(const GuardedAgentHandler&) = delete;
+  ~GuardedAgentHandler() override = default;
+
+  // mojom::AgentHandler:
+  void Decide(mojom::AgentDecideInputPtr input, DecideCallback callback) override;
+  void Stop(mojom::AgentStopInputPtr input, StopCallback callback) override;
+  void Resume(mojom::AgentResumeInputPtr input, ResumeCallback callback) override;
+  void CopyLog(mojom::AgentCopyLogInputPtr input, CopyLogCallback callback) override;
+  void ClearLog(ClearLogCallback callback) override;
+  void StopSession(mojom::AgentStopSessionInputPtr input, StopSessionCallback callback) override;
+  void RemoveAlways(mojom::AgentRemoveAlwaysInputPtr input, RemoveAlwaysCallback callback) override;
+  void AllowSpace(mojom::AgentAllowSpaceInputPtr input, AllowSpaceCallback callback) override;
+  void ListSetups(ListSetupsCallback callback) override;
+  void PlanSetup(mojom::AgentPlanSetupInputPtr input, PlanSetupCallback callback) override;
+  void ApplySetup(mojom::AgentApplySetupInputPtr input, ApplySetupCallback callback) override;
+  void ListNotes(ListNotesCallback callback) override;
+  void DeleteNote(mojom::AgentDeleteNoteInputPtr input, DeleteNoteCallback callback) override;
+
+ private:
+  const uint32_t surface_;
+  const raw_ptr<mojom::AgentHandler> impl_;
+};
+
+void GuardedAgentHandler::Decide(mojom::AgentDecideInputPtr input, DecideCallback callback) {
+  if (!(surface_ & (kSurfaceUi))) {
+    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotAllowed, "agent.decide"));
+    return;
+  }
+  if (!input || !IsValid(*input)) {
+    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kBadPayload, "agent.decide"));
+    return;
+  }
+  impl_->Decide(std::move(input), std::move(callback));
+}
+
+void GuardedAgentHandler::Stop(mojom::AgentStopInputPtr input, StopCallback callback) {
+  if (!(surface_ & (kSurfaceUi))) {
+    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotAllowed, "agent.stop"));
+    return;
+  }
+  if (!input || !IsValid(*input)) {
+    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kBadPayload, "agent.stop"));
+    return;
+  }
+  impl_->Stop(std::move(input), std::move(callback));
+}
+
+void GuardedAgentHandler::Resume(mojom::AgentResumeInputPtr input, ResumeCallback callback) {
+  if (!(surface_ & (kSurfaceUi))) {
+    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotAllowed, "agent.resume"));
+    return;
+  }
+  if (!input || !IsValid(*input)) {
+    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kBadPayload, "agent.resume"));
+    return;
+  }
+  impl_->Resume(std::move(input), std::move(callback));
+}
+
+void GuardedAgentHandler::CopyLog(mojom::AgentCopyLogInputPtr input, CopyLogCallback callback) {
+  if (!(surface_ & (kSurfaceUi))) {
+    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotAllowed, "agent.copyLog"));
+    return;
+  }
+  if (!input || !IsValid(*input)) {
+    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kBadPayload, "agent.copyLog"));
+    return;
+  }
+  impl_->CopyLog(std::move(input), std::move(callback));
+}
+
+void GuardedAgentHandler::ClearLog(ClearLogCallback callback) {
+  if (!(surface_ & (kSurfaceUi))) {
+    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotAllowed, "agent.clearLog"));
+    return;
+  }
+  impl_->ClearLog(std::move(callback));
+}
+
+void GuardedAgentHandler::StopSession(mojom::AgentStopSessionInputPtr input, StopSessionCallback callback) {
+  if (!(surface_ & (kSurfaceUi | kSurfaceInternalSettings))) {
+    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotAllowed, "agent.stopSession"));
+    return;
+  }
+  if (!input || !IsValid(*input)) {
+    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kBadPayload, "agent.stopSession"));
+    return;
+  }
+  impl_->StopSession(std::move(input), std::move(callback));
+}
+
+void GuardedAgentHandler::RemoveAlways(mojom::AgentRemoveAlwaysInputPtr input, RemoveAlwaysCallback callback) {
+  if (!(surface_ & (kSurfaceInternalSettings))) {
+    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotAllowed, "agent.removeAlways"));
+    return;
+  }
+  if (!input || !IsValid(*input)) {
+    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kBadPayload, "agent.removeAlways"));
+    return;
+  }
+  impl_->RemoveAlways(std::move(input), std::move(callback));
+}
+
+void GuardedAgentHandler::AllowSpace(mojom::AgentAllowSpaceInputPtr input, AllowSpaceCallback callback) {
+  if (!(surface_ & (kSurfaceInternalSettings))) {
+    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotAllowed, "agent.allowSpace"));
+    return;
+  }
+  if (!input || !IsValid(*input)) {
+    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kBadPayload, "agent.allowSpace"));
+    return;
+  }
+  impl_->AllowSpace(std::move(input), std::move(callback));
+}
+
+void GuardedAgentHandler::ListSetups(ListSetupsCallback callback) {
+  if (!(surface_ & (kSurfaceInternalSettings))) {
+    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotAllowed, "agent.listSetups"));
+    return;
+  }
+  impl_->ListSetups(std::move(callback));
+}
+
+void GuardedAgentHandler::PlanSetup(mojom::AgentPlanSetupInputPtr input, PlanSetupCallback callback) {
+  if (!(surface_ & (kSurfaceInternalSettings))) {
+    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotAllowed, "agent.planSetup"));
+    return;
+  }
+  if (!input || !IsValid(*input)) {
+    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kBadPayload, "agent.planSetup"));
+    return;
+  }
+  impl_->PlanSetup(std::move(input), std::move(callback));
+}
+
+void GuardedAgentHandler::ApplySetup(mojom::AgentApplySetupInputPtr input, ApplySetupCallback callback) {
+  if (!(surface_ & (kSurfaceInternalSettings))) {
+    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotAllowed, "agent.applySetup"));
+    return;
+  }
+  if (!input || !IsValid(*input)) {
+    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kBadPayload, "agent.applySetup"));
+    return;
+  }
+  impl_->ApplySetup(std::move(input), std::move(callback));
+}
+
+void GuardedAgentHandler::ListNotes(ListNotesCallback callback) {
+  if (!(surface_ & (kSurfaceInternalSettings))) {
+    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotAllowed, "agent.listNotes"));
+    return;
+  }
+  impl_->ListNotes(std::move(callback));
+}
+
+void GuardedAgentHandler::DeleteNote(mojom::AgentDeleteNoteInputPtr input, DeleteNoteCallback callback) {
+  if (!(surface_ & (kSurfaceInternalSettings))) {
+    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotAllowed, "agent.deleteNote"));
+    return;
+  }
+  if (!input || !IsValid(*input)) {
+    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kBadPayload, "agent.deleteNote"));
+    return;
+  }
+  impl_->DeleteNote(std::move(input), std::move(callback));
+}
+
+class GuardedGroupsHandler : public mojom::GroupsHandler {
+ public:
+  GuardedGroupsHandler(uint32_t surface, mojom::GroupsHandler* impl)
+      : surface_(surface), impl_(impl) {}
+  GuardedGroupsHandler(const GuardedGroupsHandler&) = delete;
+  GuardedGroupsHandler& operator=(const GuardedGroupsHandler&) = delete;
+  ~GuardedGroupsHandler() override = default;
+
+  // mojom::GroupsHandler:
+  void Create(mojom::GroupsCreateInputPtr input, CreateCallback callback) override;
+  void Update(mojom::GroupsUpdateInputPtr input, UpdateCallback callback) override;
+  void Add(mojom::GroupsAddInputPtr input, AddCallback callback) override;
+  void RemoveTabs(mojom::GroupsRemoveTabsInputPtr input, RemoveTabsCallback callback) override;
+  void Move(mojom::GroupsMoveInputPtr input, MoveCallback callback) override;
+  void Ungroup(mojom::GroupsUngroupInputPtr input, UngroupCallback callback) override;
+  void Close(mojom::GroupsCloseInputPtr input, CloseCallback callback) override;
+
+ private:
+  const uint32_t surface_;
+  const raw_ptr<mojom::GroupsHandler> impl_;
+};
+
+void GuardedGroupsHandler::Create(mojom::GroupsCreateInputPtr input, CreateCallback callback) {
+  if (!(surface_ & (kSurfaceUi | kSurfaceOverlay))) {
+    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotAllowed, "groups.create"));
+    return;
+  }
+  if (!input || !IsValid(*input)) {
+    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kBadPayload, "groups.create"));
+    return;
+  }
+  impl_->Create(std::move(input), std::move(callback));
+}
+
+void GuardedGroupsHandler::Update(mojom::GroupsUpdateInputPtr input, UpdateCallback callback) {
+  if (!(surface_ & (kSurfaceUi | kSurfaceOverlay))) {
+    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotAllowed, "groups.update"));
+    return;
+  }
+  if (!input || !IsValid(*input)) {
+    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kBadPayload, "groups.update"));
+    return;
+  }
+  impl_->Update(std::move(input), std::move(callback));
+}
+
+void GuardedGroupsHandler::Add(mojom::GroupsAddInputPtr input, AddCallback callback) {
+  if (!(surface_ & (kSurfaceUi | kSurfaceOverlay))) {
+    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotAllowed, "groups.add"));
+    return;
+  }
+  if (!input || !IsValid(*input)) {
+    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kBadPayload, "groups.add"));
+    return;
+  }
+  impl_->Add(std::move(input), std::move(callback));
+}
+
+void GuardedGroupsHandler::RemoveTabs(mojom::GroupsRemoveTabsInputPtr input, RemoveTabsCallback callback) {
+  if (!(surface_ & (kSurfaceUi | kSurfaceOverlay))) {
+    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotAllowed, "groups.removeTabs"));
+    return;
+  }
+  if (!input || !IsValid(*input)) {
+    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kBadPayload, "groups.removeTabs"));
+    return;
+  }
+  impl_->RemoveTabs(std::move(input), std::move(callback));
+}
+
+void GuardedGroupsHandler::Move(mojom::GroupsMoveInputPtr input, MoveCallback callback) {
+  if (!(surface_ & (kSurfaceUi | kSurfaceOverlay))) {
+    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotAllowed, "groups.move"));
+    return;
+  }
+  if (!input || !IsValid(*input)) {
+    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kBadPayload, "groups.move"));
+    return;
+  }
+  impl_->Move(std::move(input), std::move(callback));
+}
+
+void GuardedGroupsHandler::Ungroup(mojom::GroupsUngroupInputPtr input, UngroupCallback callback) {
+  if (!(surface_ & (kSurfaceUi | kSurfaceOverlay))) {
+    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotAllowed, "groups.ungroup"));
+    return;
+  }
+  if (!input || !IsValid(*input)) {
+    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kBadPayload, "groups.ungroup"));
+    return;
+  }
+  impl_->Ungroup(std::move(input), std::move(callback));
+}
+
+void GuardedGroupsHandler::Close(mojom::GroupsCloseInputPtr input, CloseCallback callback) {
+  if (!(surface_ & (kSurfaceUi | kSurfaceOverlay))) {
+    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotAllowed, "groups.close"));
+    return;
+  }
+  if (!input || !IsValid(*input)) {
+    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kBadPayload, "groups.close"));
+    return;
+  }
+  impl_->Close(std::move(input), std::move(callback));
+}
+
+class GuardedContainersHandler : public mojom::ContainersHandler {
+ public:
+  GuardedContainersHandler(uint32_t surface, mojom::ContainersHandler* impl)
+      : surface_(surface), impl_(impl) {}
+  GuardedContainersHandler(const GuardedContainersHandler&) = delete;
+  GuardedContainersHandler& operator=(const GuardedContainersHandler&) = delete;
+  ~GuardedContainersHandler() override = default;
+
+  // mojom::ContainersHandler:
+  void Create(mojom::ContainersCreateInputPtr input, CreateCallback callback) override;
+  void Update(mojom::ContainersUpdateInputPtr input, UpdateCallback callback) override;
+  void Remove(mojom::ContainersRemoveInputPtr input, RemoveCallback callback) override;
+  void ClearData(mojom::ContainersClearDataInputPtr input, ClearDataCallback callback) override;
+  void SetTabs(mojom::ContainersSetTabsInputPtr input, SetTabsCallback callback) override;
+  void SetSite(mojom::ContainersSetSiteInputPtr input, SetSiteCallback callback) override;
+  void SetSpaceDefault(mojom::ContainersSetSpaceDefaultInputPtr input, SetSpaceDefaultCallback callback) override;
+
+ private:
+  const uint32_t surface_;
+  const raw_ptr<mojom::ContainersHandler> impl_;
+};
+
+void GuardedContainersHandler::Create(mojom::ContainersCreateInputPtr input, CreateCallback callback) {
+  if (!(surface_ & (kSurfaceUi | kSurfaceOverlay | kSurfaceInternalSettings))) {
+    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotAllowed, "containers.create"));
+    return;
+  }
+  if (!input || !IsValid(*input)) {
+    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kBadPayload, "containers.create"));
+    return;
+  }
+  impl_->Create(std::move(input), std::move(callback));
+}
+
+void GuardedContainersHandler::Update(mojom::ContainersUpdateInputPtr input, UpdateCallback callback) {
+  if (!(surface_ & (kSurfaceUi | kSurfaceOverlay | kSurfaceInternalSettings))) {
+    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotAllowed, "containers.update"));
+    return;
+  }
+  if (!input || !IsValid(*input)) {
+    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kBadPayload, "containers.update"));
+    return;
+  }
+  impl_->Update(std::move(input), std::move(callback));
+}
+
+void GuardedContainersHandler::Remove(mojom::ContainersRemoveInputPtr input, RemoveCallback callback) {
+  if (!(surface_ & (kSurfaceUi | kSurfaceOverlay | kSurfaceInternalSettings))) {
+    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotAllowed, "containers.remove"));
+    return;
+  }
+  if (!input || !IsValid(*input)) {
+    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kBadPayload, "containers.remove"));
+    return;
+  }
+  impl_->Remove(std::move(input), std::move(callback));
+}
+
+void GuardedContainersHandler::ClearData(mojom::ContainersClearDataInputPtr input, ClearDataCallback callback) {
+  if (!(surface_ & (kSurfaceUi | kSurfaceOverlay | kSurfaceInternalSettings))) {
+    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotAllowed, "containers.clearData"));
+    return;
+  }
+  if (!input || !IsValid(*input)) {
+    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kBadPayload, "containers.clearData"));
+    return;
+  }
+  impl_->ClearData(std::move(input), std::move(callback));
+}
+
+void GuardedContainersHandler::SetTabs(mojom::ContainersSetTabsInputPtr input, SetTabsCallback callback) {
+  if (!(surface_ & (kSurfaceUi | kSurfaceOverlay))) {
+    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotAllowed, "containers.setTabs"));
+    return;
+  }
+  if (!input || !IsValid(*input)) {
+    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kBadPayload, "containers.setTabs"));
+    return;
+  }
+  impl_->SetTabs(std::move(input), std::move(callback));
+}
+
+void GuardedContainersHandler::SetSite(mojom::ContainersSetSiteInputPtr input, SetSiteCallback callback) {
+  if (!(surface_ & (kSurfaceUi | kSurfaceOverlay | kSurfaceInternalSettings))) {
+    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotAllowed, "containers.setSite"));
+    return;
+  }
+  if (!input || !IsValid(*input)) {
+    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kBadPayload, "containers.setSite"));
+    return;
+  }
+  impl_->SetSite(std::move(input), std::move(callback));
+}
+
+void GuardedContainersHandler::SetSpaceDefault(mojom::ContainersSetSpaceDefaultInputPtr input, SetSpaceDefaultCallback callback) {
+  if (!(surface_ & (kSurfaceUi | kSurfaceOverlay | kSurfaceInternalSettings))) {
+    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotAllowed, "containers.setSpaceDefault"));
+    return;
+  }
+  if (!input || !IsValid(*input)) {
+    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kBadPayload, "containers.setSpaceDefault"));
+    return;
+  }
+  impl_->SetSpaceDefault(std::move(input), std::move(callback));
+}
+
+class GuardedReaderHandler : public mojom::ReaderHandler {
+ public:
+  GuardedReaderHandler(uint32_t surface, mojom::ReaderHandler* impl)
+      : surface_(surface), impl_(impl) {}
+  GuardedReaderHandler(const GuardedReaderHandler&) = delete;
+  GuardedReaderHandler& operator=(const GuardedReaderHandler&) = delete;
+  ~GuardedReaderHandler() override = default;
+
+  // mojom::ReaderHandler:
+  void Toggle(mojom::ReaderToggleInputPtr input, ToggleCallback callback) override;
+  void OpenLook(mojom::ReaderOpenLookInputPtr input, OpenLookCallback callback) override;
+
+ private:
+  const uint32_t surface_;
+  const raw_ptr<mojom::ReaderHandler> impl_;
+};
+
+void GuardedReaderHandler::Toggle(mojom::ReaderToggleInputPtr input, ToggleCallback callback) {
+  if (!(surface_ & (kSurfaceUi | kSurfaceOverlay | kSurfaceMiniUi))) {
+    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotAllowed, "reader.toggle"));
+    return;
+  }
+  if (!input || !IsValid(*input)) {
+    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kBadPayload, "reader.toggle"));
+    return;
+  }
+  impl_->Toggle(std::move(input), std::move(callback));
+}
+
+void GuardedReaderHandler::OpenLook(mojom::ReaderOpenLookInputPtr input, OpenLookCallback callback) {
+  if (!(surface_ & (kSurfaceUi | kSurfaceOverlay | kSurfaceMiniUi))) {
+    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotAllowed, "reader.openLook"));
+    return;
+  }
+  if (!input || !IsValid(*input)) {
+    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kBadPayload, "reader.openLook"));
+    return;
+  }
+  impl_->OpenLook(std::move(input), std::move(callback));
+}
+
+class GuardedTranslateHandler : public mojom::TranslateHandler {
+ public:
+  GuardedTranslateHandler(uint32_t surface, mojom::TranslateHandler* impl)
+      : surface_(surface), impl_(impl) {}
+  GuardedTranslateHandler(const GuardedTranslateHandler&) = delete;
+  GuardedTranslateHandler& operator=(const GuardedTranslateHandler&) = delete;
+  ~GuardedTranslateHandler() override = default;
+
+  // mojom::TranslateHandler:
+  void Open(mojom::TranslateOpenInputPtr input, OpenCallback callback) override;
+  void Start(mojom::TranslateStartInputPtr input, StartCallback callback) override;
+  void ShowOriginal(mojom::TranslateShowOriginalInputPtr input, ShowOriginalCallback callback) override;
+  void SetRule(mojom::TranslateSetRuleInputPtr input, SetRuleCallback callback) override;
+  void Languages(LanguagesCallback callback) override;
+  void OpenLanguageSettings(OpenLanguageSettingsCallback callback) override;
+  void Rules(mojom::TranslateRulesInputPtr input, RulesCallback callback) override;
+  void RemoveRule(mojom::TranslateRemoveRuleInputPtr input, RemoveRuleCallback callback) override;
+
+ private:
+  const uint32_t surface_;
+  const raw_ptr<mojom::TranslateHandler> impl_;
+};
+
+void GuardedTranslateHandler::Open(mojom::TranslateOpenInputPtr input, OpenCallback callback) {
+  if (!(surface_ & (kSurfaceUi | kSurfaceOverlay | kSurfaceMiniUi))) {
+    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotAllowed, "translate.open"));
+    return;
+  }
+  if (!input || !IsValid(*input)) {
+    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kBadPayload, "translate.open"));
+    return;
+  }
+  impl_->Open(std::move(input), std::move(callback));
+}
+
+void GuardedTranslateHandler::Start(mojom::TranslateStartInputPtr input, StartCallback callback) {
+  if (!(surface_ & (kSurfaceOverlay))) {
+    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotAllowed, "translate.start"));
+    return;
+  }
+  if (!input || !IsValid(*input)) {
+    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kBadPayload, "translate.start"));
+    return;
+  }
+  impl_->Start(std::move(input), std::move(callback));
+}
+
+void GuardedTranslateHandler::ShowOriginal(mojom::TranslateShowOriginalInputPtr input, ShowOriginalCallback callback) {
+  if (!(surface_ & (kSurfaceOverlay))) {
+    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotAllowed, "translate.showOriginal"));
+    return;
+  }
+  if (!input || !IsValid(*input)) {
+    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kBadPayload, "translate.showOriginal"));
+    return;
+  }
+  impl_->ShowOriginal(std::move(input), std::move(callback));
+}
+
+void GuardedTranslateHandler::SetRule(mojom::TranslateSetRuleInputPtr input, SetRuleCallback callback) {
+  if (!(surface_ & (kSurfaceOverlay))) {
+    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotAllowed, "translate.setRule"));
+    return;
+  }
+  if (!input || !IsValid(*input)) {
+    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kBadPayload, "translate.setRule"));
+    return;
+  }
+  impl_->SetRule(std::move(input), std::move(callback));
+}
+
+void GuardedTranslateHandler::Languages(LanguagesCallback callback) {
+  if (!(surface_ & (kSurfaceOverlay | kSurfaceInternalSettings))) {
+    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotAllowed, "translate.languages"));
+    return;
+  }
+  impl_->Languages(std::move(callback));
+}
+
+void GuardedTranslateHandler::OpenLanguageSettings(OpenLanguageSettingsCallback callback) {
+  if (!(surface_ & (kSurfaceOverlay | kSurfaceInternalSettings))) {
+    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotAllowed, "translate.openLanguageSettings"));
+    return;
+  }
+  impl_->OpenLanguageSettings(std::move(callback));
+}
+
+void GuardedTranslateHandler::Rules(mojom::TranslateRulesInputPtr input, RulesCallback callback) {
+  if (!(surface_ & (kSurfaceInternalSettings))) {
+    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotAllowed, "translate.rules"));
+    return;
+  }
+  if (!input || !IsValid(*input)) {
+    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kBadPayload, "translate.rules"));
+    return;
+  }
+  impl_->Rules(std::move(input), std::move(callback));
+}
+
+void GuardedTranslateHandler::RemoveRule(mojom::TranslateRemoveRuleInputPtr input, RemoveRuleCallback callback) {
+  if (!(surface_ & (kSurfaceInternalSettings))) {
+    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotAllowed, "translate.removeRule"));
+    return;
+  }
+  if (!input || !IsValid(*input)) {
+    std::move(callback).Run(ErrorResult(mojom::ErrorCode::kBadPayload, "translate.removeRule"));
+    return;
+  }
+  impl_->RemoveRule(std::move(input), std::move(callback));
+}
+
 }  // namespace
 
 DefaultStateHandler::DefaultStateHandler() = default;
@@ -2982,6 +3957,10 @@ void DefaultPlatformHandler::RequestDefaultBrowser(RequestDefaultBrowserCallback
   std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotImplemented, "platform.requestDefaultBrowser"));
 }
 
+void DefaultPlatformHandler::SetOpenAtLogin(mojom::PlatformSetOpenAtLoginInputPtr input, SetOpenAtLoginCallback callback) {
+  std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotImplemented, "platform.setOpenAtLogin"));
+}
+
 void DefaultPlatformHandler::ShowLogs(ShowLogsCallback callback) {
   std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotImplemented, "platform.showLogs"));
 }
@@ -3008,6 +3987,18 @@ void DefaultPlatformHandler::InstallUpdate(InstallUpdateCallback callback) {
 
 void DefaultPlatformHandler::DismissUpdate(DismissUpdateCallback callback) {
   std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotImplemented, "platform.dismissUpdate"));
+}
+
+void DefaultPlatformHandler::ReportProblem(ReportProblemCallback callback) {
+  std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotImplemented, "platform.reportProblem"));
+}
+
+void DefaultPlatformHandler::ShowCrashReport(ShowCrashReportCallback callback) {
+  std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotImplemented, "platform.showCrashReport"));
+}
+
+void DefaultPlatformHandler::DismissCrashNotice(DismissCrashNoticeCallback callback) {
+  std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotImplemented, "platform.dismissCrashNotice"));
 }
 
 DefaultExternalAppHandler::DefaultExternalAppHandler() = default;
@@ -3058,6 +4049,34 @@ void DefaultSettingsHandler::OpenBrowser(mojom::SettingsOpenBrowserInputPtr inpu
   std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotImplemented, "settings.openBrowser"));
 }
 
+void DefaultSettingsHandler::ResetTranslatePrompts(ResetTranslatePromptsCallback callback) {
+  std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotImplemented, "settings.resetTranslatePrompts"));
+}
+
+void DefaultSettingsHandler::ExportData(ExportDataCallback callback) {
+  std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotImplemented, "settings.exportData"));
+}
+
+void DefaultSettingsHandler::OpenProfilesHelp(OpenProfilesHelpCallback callback) {
+  std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotImplemented, "settings.openProfilesHelp"));
+}
+
+void DefaultSettingsHandler::ReadProfile(mojom::SettingsReadProfileInputPtr input, ReadProfileCallback callback) {
+  std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotImplemented, "settings.readProfile"));
+}
+
+void DefaultSettingsHandler::AddEngine(mojom::SettingsAddEngineInputPtr input, AddEngineCallback callback) {
+  std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotImplemented, "settings.addEngine"));
+}
+
+void DefaultSettingsHandler::RemoveEngine(mojom::SettingsRemoveEngineInputPtr input, RemoveEngineCallback callback) {
+  std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotImplemented, "settings.removeEngine"));
+}
+
+void DefaultSettingsHandler::ReadProfileTabs(mojom::SettingsReadProfileTabsInputPtr input, ReadProfileTabsCallback callback) {
+  std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotImplemented, "settings.readProfileTabs"));
+}
+
 void DefaultSettingsHandler::Set(mojom::SettingsSetInputPtr input, SetCallback callback) {
   std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotImplemented, "settings.set"));
 }
@@ -3078,12 +4097,20 @@ DefaultImportHandler::DefaultImportHandler() = default;
 
 DefaultImportHandler::~DefaultImportHandler() = default;
 
-void DefaultImportHandler::Detect(DetectCallback callback) {
+void DefaultImportHandler::Detect(mojom::ImportDetectInputPtr input, DetectCallback callback) {
   std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotImplemented, "import.detect"));
 }
 
 void DefaultImportHandler::Run(mojom::ImportRunInputPtr input, RunCallback callback) {
   std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotImplemented, "import.run"));
+}
+
+void DefaultImportHandler::Preview(PreviewCallback callback) {
+  std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotImplemented, "import.preview"));
+}
+
+void DefaultImportHandler::OpenDiskAccess(OpenDiskAccessCallback callback) {
+  std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotImplemented, "import.openDiskAccess"));
 }
 
 void DefaultImportHandler::OpenPasswords(OpenPasswordsCallback callback) {
@@ -3100,6 +4127,10 @@ void DefaultSpacesHandler::Create(mojom::SpacesCreateInputPtr input, CreateCallb
 
 void DefaultSpacesHandler::Update(mojom::SpacesUpdateInputPtr input, UpdateCallback callback) {
   std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotImplemented, "spaces.update"));
+}
+
+void DefaultSpacesHandler::SetPrivacy(mojom::SpacesSetPrivacyInputPtr input, SetPrivacyCallback callback) {
+  std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotImplemented, "spaces.setPrivacy"));
 }
 
 void DefaultSpacesHandler::Reorder(mojom::SpacesReorderInputPtr input, ReorderCallback callback) {
@@ -3226,22 +4257,6 @@ void DefaultIssueHandler::Act(mojom::IssueActInputPtr input, ActCallback callbac
   std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotImplemented, "issue.act"));
 }
 
-DefaultPageHandler::DefaultPageHandler() = default;
-
-DefaultPageHandler::~DefaultPageHandler() = default;
-
-void DefaultPageHandler::Print(mojom::PagePrintInputPtr input, PrintCallback callback) {
-  std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotImplemented, "page.print"));
-}
-
-void DefaultPageHandler::Devtools(mojom::PageDevtoolsInputPtr input, DevtoolsCallback callback) {
-  std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotImplemented, "page.devtools"));
-}
-
-void DefaultPageHandler::SavePage(mojom::PageSavePageInputPtr input, SavePageCallback callback) {
-  std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotImplemented, "page.savePage"));
-}
-
 DefaultDownloadHandler::DefaultDownloadHandler() = default;
 
 DefaultDownloadHandler::~DefaultDownloadHandler() = default;
@@ -3314,6 +4329,14 @@ void DefaultBlockingHandler::SetSiteEnabled(mojom::BlockingSetSiteEnabledInputPt
   std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotImplemented, "blocking.setSiteEnabled"));
 }
 
+void DefaultBlockingHandler::ListStatus(ListStatusCallback callback) {
+  std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotImplemented, "blocking.listStatus"));
+}
+
+void DefaultBlockingHandler::UpdateLists(UpdateListsCallback callback) {
+  std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotImplemented, "blocking.updateLists"));
+}
+
 DefaultSiteControlsHandler::DefaultSiteControlsHandler() = default;
 
 DefaultSiteControlsHandler::~DefaultSiteControlsHandler() = default;
@@ -3334,8 +4357,28 @@ void DefaultSiteControlsHandler::SetDevMode(mojom::SiteControlsSetDevModeInputPt
   std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotImplemented, "siteControls.setDevMode"));
 }
 
+void DefaultSiteControlsHandler::SetIgnoreCache(mojom::SiteControlsSetIgnoreCacheInputPtr input, SetIgnoreCacheCallback callback) {
+  std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotImplemented, "siteControls.setIgnoreCache"));
+}
+
 void DefaultSiteControlsHandler::DevTool(mojom::SiteControlsDevToolInputPtr input, DevToolCallback callback) {
   std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotImplemented, "siteControls.devTool"));
+}
+
+void DefaultSiteControlsHandler::OpenPopups(mojom::SiteControlsOpenPopupsInputPtr input, OpenPopupsCallback callback) {
+  std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotImplemented, "siteControls.openPopups"));
+}
+
+void DefaultSiteControlsHandler::ShowPopups(mojom::SiteControlsShowPopupsInputPtr input, ShowPopupsCallback callback) {
+  std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotImplemented, "siteControls.showPopups"));
+}
+
+void DefaultSiteControlsHandler::AllowPopups(mojom::SiteControlsAllowPopupsInputPtr input, AllowPopupsCallback callback) {
+  std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotImplemented, "siteControls.allowPopups"));
+}
+
+void DefaultSiteControlsHandler::ShowCertificate(mojom::SiteControlsShowCertificateInputPtr input, ShowCertificateCallback callback) {
+  std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotImplemented, "siteControls.showCertificate"));
 }
 
 void DefaultSiteControlsHandler::CaptureText(CaptureTextCallback callback) {
@@ -3380,6 +4423,10 @@ void DefaultExtensionsHandler::RespondInstall(mojom::ExtensionsRespondInstallInp
 
 void DefaultExtensionsHandler::RunAction(mojom::ExtensionsRunActionInputPtr input, RunActionCallback callback) {
   std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotImplemented, "extensions.runAction"));
+}
+
+void DefaultExtensionsHandler::OpenActionMenu(mojom::ExtensionsOpenActionMenuInputPtr input, OpenActionMenuCallback callback) {
+  std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotImplemented, "extensions.openActionMenu"));
 }
 
 void DefaultExtensionsHandler::SetPinned(mojom::ExtensionsSetPinnedInputPtr input, SetPinnedCallback callback) {
@@ -3450,6 +4497,34 @@ void DefaultTweaksHandler::DeleteForSite(mojom::TweaksDeleteForSiteInputPtr inpu
   std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotImplemented, "tweaks.deleteForSite"));
 }
 
+DefaultCaptureHandler::DefaultCaptureHandler() = default;
+
+DefaultCaptureHandler::~DefaultCaptureHandler() = default;
+
+void DefaultCaptureHandler::Preview(mojom::CapturePreviewInputPtr input, PreviewCallback callback) {
+  std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotImplemented, "capture.preview"));
+}
+
+void DefaultCaptureHandler::Copy(mojom::CaptureCopyInputPtr input, CopyCallback callback) {
+  std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotImplemented, "capture.copy"));
+}
+
+DefaultWatchesHandler::DefaultWatchesHandler() = default;
+
+DefaultWatchesHandler::~DefaultWatchesHandler() = default;
+
+void DefaultWatchesHandler::List(mojom::WatchesListInputPtr input, ListCallback callback) {
+  std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotImplemented, "watches.list"));
+}
+
+void DefaultWatchesHandler::Update(mojom::WatchesUpdateInputPtr input, UpdateCallback callback) {
+  std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotImplemented, "watches.update"));
+}
+
+void DefaultWatchesHandler::Remove(mojom::WatchesRemoveInputPtr input, RemoveCallback callback) {
+  std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotImplemented, "watches.remove"));
+}
+
 DefaultTabsHandler::DefaultTabsHandler() = default;
 
 DefaultTabsHandler::~DefaultTabsHandler() = default;
@@ -3488,6 +4563,10 @@ void DefaultTabsHandler::Move(mojom::TabsMoveInputPtr input, MoveCallback callba
 
 void DefaultTabsHandler::Bulk(mojom::TabsBulkInputPtr input, BulkCallback callback) {
   std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotImplemented, "tabs.bulk"));
+}
+
+void DefaultTabsHandler::DragHaptic(DragHapticCallback callback) {
+  std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotImplemented, "tabs.dragHaptic"));
 }
 
 void DefaultTabsHandler::TidyToday(mojom::TabsTidyTodayInputPtr input, TidyTodayCallback callback) {
@@ -3598,6 +4677,10 @@ void DefaultArchiveHandler::ReopenClosed(ReopenClosedCallback callback) {
   std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotImplemented, "archive.reopenClosed"));
 }
 
+void DefaultArchiveHandler::ShareRio(mojom::ArchiveShareRioInputPtr input, ShareRioCallback callback) {
+  std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotImplemented, "archive.shareRio"));
+}
+
 DefaultSwitcherHandler::DefaultSwitcherHandler() = default;
 
 DefaultSwitcherHandler::~DefaultSwitcherHandler() = default;
@@ -3642,12 +4725,12 @@ void DefaultShellHandler::OpenNavHistory(mojom::ShellOpenNavHistoryInputPtr inpu
   std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotImplemented, "shell.openNavHistory"));
 }
 
-void DefaultShellHandler::OpenToolbarMenu(mojom::ShellOpenToolbarMenuInputPtr input, OpenToolbarMenuCallback callback) {
-  std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotImplemented, "shell.openToolbarMenu"));
-}
-
 void DefaultShellHandler::Tooltip(mojom::ShellTooltipInputPtr input, TooltipCallback callback) {
   std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotImplemented, "shell.tooltip"));
+}
+
+void DefaultShellHandler::SetChrome(mojom::ShellSetChromeInputPtr input, SetChromeCallback callback) {
+  std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotImplemented, "shell.setChrome"));
 }
 
 DefaultThemeHandler::DefaultThemeHandler() = default;
@@ -3718,6 +4801,18 @@ void DefaultCommandHandler::CopyUrl(mojom::CommandCopyUrlInputPtr input, CopyUrl
   std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotImplemented, "command.copyUrl"));
 }
 
+void DefaultCommandHandler::RunSkill(mojom::CommandRunSkillInputPtr input, RunSkillCallback callback) {
+  std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotImplemented, "command.runSkill"));
+}
+
+void DefaultCommandHandler::AskPage(mojom::CommandAskPageInputPtr input, AskPageCallback callback) {
+  std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotImplemented, "command.askPage"));
+}
+
+void DefaultCommandHandler::ShowOnPage(mojom::CommandShowOnPageInputPtr input, ShowOnPageCallback callback) {
+  std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotImplemented, "command.showOnPage"));
+}
+
 DefaultSplitHandler::DefaultSplitHandler() = default;
 
 DefaultSplitHandler::~DefaultSplitHandler() = default;
@@ -3770,8 +4865,20 @@ void DefaultMediaHandler::Next(mojom::MediaNextInputPtr input, NextCallback call
   std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotImplemented, "media.next"));
 }
 
+void DefaultMediaHandler::Dismiss(mojom::MediaDismissInputPtr input, DismissCallback callback) {
+  std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotImplemented, "media.dismiss"));
+}
+
 void DefaultMediaHandler::Focus(mojom::MediaFocusInputPtr input, FocusCallback callback) {
   std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotImplemented, "media.focus"));
+}
+
+void DefaultMediaHandler::PictureInPicture(mojom::MediaPictureInPictureInputPtr input, PictureInPictureCallback callback) {
+  std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotImplemented, "media.pictureInPicture"));
+}
+
+void DefaultMediaHandler::Seek(mojom::MediaSeekInputPtr input, SeekCallback callback) {
+  std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotImplemented, "media.seek"));
 }
 
 DefaultPeekHandler::DefaultPeekHandler() = default;
@@ -3782,7 +4889,15 @@ void DefaultPeekHandler::Close(CloseCallback callback) {
   std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotImplemented, "peek.close"));
 }
 
-void DefaultPeekHandler::Expand(ExpandCallback callback) {
+void DefaultPeekHandler::ScrimClose(ScrimCloseCallback callback) {
+  std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotImplemented, "peek.scrimClose"));
+}
+
+void DefaultPeekHandler::Swipe(mojom::PeekSwipeInputPtr input, SwipeCallback callback) {
+  std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotImplemented, "peek.swipe"));
+}
+
+void DefaultPeekHandler::Expand(mojom::PeekExpandInputPtr input, ExpandCallback callback) {
   std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotImplemented, "peek.expand"));
 }
 
@@ -3792,6 +4907,14 @@ void DefaultPeekHandler::ToSplit(ToSplitCallback callback) {
 
 void DefaultPeekHandler::Nav(mojom::PeekNavInputPtr input, NavCallback callback) {
   std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotImplemented, "peek.nav"));
+}
+
+void DefaultPeekHandler::CopyUrl(CopyUrlCallback callback) {
+  std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotImplemented, "peek.copyUrl"));
+}
+
+void DefaultPeekHandler::Reader(mojom::PeekReaderInputPtr input, ReaderCallback callback) {
+  std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotImplemented, "peek.reader"));
 }
 
 void DefaultPeekHandler::AnimationDone(mojom::PeekAnimationDoneInputPtr input, AnimationDoneCallback callback) {
@@ -3828,6 +4951,174 @@ DefaultPerfHandler::~DefaultPerfHandler() = default;
 
 void DefaultPerfHandler::Mark(mojom::PerfMarkInputPtr input, MarkCallback callback) {
   std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotImplemented, "perf.mark"));
+}
+
+DefaultAgentHandler::DefaultAgentHandler() = default;
+
+DefaultAgentHandler::~DefaultAgentHandler() = default;
+
+void DefaultAgentHandler::Decide(mojom::AgentDecideInputPtr input, DecideCallback callback) {
+  std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotImplemented, "agent.decide"));
+}
+
+void DefaultAgentHandler::Stop(mojom::AgentStopInputPtr input, StopCallback callback) {
+  std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotImplemented, "agent.stop"));
+}
+
+void DefaultAgentHandler::Resume(mojom::AgentResumeInputPtr input, ResumeCallback callback) {
+  std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotImplemented, "agent.resume"));
+}
+
+void DefaultAgentHandler::CopyLog(mojom::AgentCopyLogInputPtr input, CopyLogCallback callback) {
+  std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotImplemented, "agent.copyLog"));
+}
+
+void DefaultAgentHandler::ClearLog(ClearLogCallback callback) {
+  std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotImplemented, "agent.clearLog"));
+}
+
+void DefaultAgentHandler::StopSession(mojom::AgentStopSessionInputPtr input, StopSessionCallback callback) {
+  std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotImplemented, "agent.stopSession"));
+}
+
+void DefaultAgentHandler::RemoveAlways(mojom::AgentRemoveAlwaysInputPtr input, RemoveAlwaysCallback callback) {
+  std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotImplemented, "agent.removeAlways"));
+}
+
+void DefaultAgentHandler::AllowSpace(mojom::AgentAllowSpaceInputPtr input, AllowSpaceCallback callback) {
+  std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotImplemented, "agent.allowSpace"));
+}
+
+void DefaultAgentHandler::ListSetups(ListSetupsCallback callback) {
+  std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotImplemented, "agent.listSetups"));
+}
+
+void DefaultAgentHandler::PlanSetup(mojom::AgentPlanSetupInputPtr input, PlanSetupCallback callback) {
+  std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotImplemented, "agent.planSetup"));
+}
+
+void DefaultAgentHandler::ApplySetup(mojom::AgentApplySetupInputPtr input, ApplySetupCallback callback) {
+  std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotImplemented, "agent.applySetup"));
+}
+
+void DefaultAgentHandler::ListNotes(ListNotesCallback callback) {
+  std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotImplemented, "agent.listNotes"));
+}
+
+void DefaultAgentHandler::DeleteNote(mojom::AgentDeleteNoteInputPtr input, DeleteNoteCallback callback) {
+  std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotImplemented, "agent.deleteNote"));
+}
+
+DefaultGroupsHandler::DefaultGroupsHandler() = default;
+
+DefaultGroupsHandler::~DefaultGroupsHandler() = default;
+
+void DefaultGroupsHandler::Create(mojom::GroupsCreateInputPtr input, CreateCallback callback) {
+  std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotImplemented, "groups.create"));
+}
+
+void DefaultGroupsHandler::Update(mojom::GroupsUpdateInputPtr input, UpdateCallback callback) {
+  std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotImplemented, "groups.update"));
+}
+
+void DefaultGroupsHandler::Add(mojom::GroupsAddInputPtr input, AddCallback callback) {
+  std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotImplemented, "groups.add"));
+}
+
+void DefaultGroupsHandler::RemoveTabs(mojom::GroupsRemoveTabsInputPtr input, RemoveTabsCallback callback) {
+  std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotImplemented, "groups.removeTabs"));
+}
+
+void DefaultGroupsHandler::Move(mojom::GroupsMoveInputPtr input, MoveCallback callback) {
+  std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotImplemented, "groups.move"));
+}
+
+void DefaultGroupsHandler::Ungroup(mojom::GroupsUngroupInputPtr input, UngroupCallback callback) {
+  std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotImplemented, "groups.ungroup"));
+}
+
+void DefaultGroupsHandler::Close(mojom::GroupsCloseInputPtr input, CloseCallback callback) {
+  std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotImplemented, "groups.close"));
+}
+
+DefaultContainersHandler::DefaultContainersHandler() = default;
+
+DefaultContainersHandler::~DefaultContainersHandler() = default;
+
+void DefaultContainersHandler::Create(mojom::ContainersCreateInputPtr input, CreateCallback callback) {
+  std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotImplemented, "containers.create"));
+}
+
+void DefaultContainersHandler::Update(mojom::ContainersUpdateInputPtr input, UpdateCallback callback) {
+  std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotImplemented, "containers.update"));
+}
+
+void DefaultContainersHandler::Remove(mojom::ContainersRemoveInputPtr input, RemoveCallback callback) {
+  std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotImplemented, "containers.remove"));
+}
+
+void DefaultContainersHandler::ClearData(mojom::ContainersClearDataInputPtr input, ClearDataCallback callback) {
+  std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotImplemented, "containers.clearData"));
+}
+
+void DefaultContainersHandler::SetTabs(mojom::ContainersSetTabsInputPtr input, SetTabsCallback callback) {
+  std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotImplemented, "containers.setTabs"));
+}
+
+void DefaultContainersHandler::SetSite(mojom::ContainersSetSiteInputPtr input, SetSiteCallback callback) {
+  std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotImplemented, "containers.setSite"));
+}
+
+void DefaultContainersHandler::SetSpaceDefault(mojom::ContainersSetSpaceDefaultInputPtr input, SetSpaceDefaultCallback callback) {
+  std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotImplemented, "containers.setSpaceDefault"));
+}
+
+DefaultReaderHandler::DefaultReaderHandler() = default;
+
+DefaultReaderHandler::~DefaultReaderHandler() = default;
+
+void DefaultReaderHandler::Toggle(mojom::ReaderToggleInputPtr input, ToggleCallback callback) {
+  std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotImplemented, "reader.toggle"));
+}
+
+void DefaultReaderHandler::OpenLook(mojom::ReaderOpenLookInputPtr input, OpenLookCallback callback) {
+  std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotImplemented, "reader.openLook"));
+}
+
+DefaultTranslateHandler::DefaultTranslateHandler() = default;
+
+DefaultTranslateHandler::~DefaultTranslateHandler() = default;
+
+void DefaultTranslateHandler::Open(mojom::TranslateOpenInputPtr input, OpenCallback callback) {
+  std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotImplemented, "translate.open"));
+}
+
+void DefaultTranslateHandler::Start(mojom::TranslateStartInputPtr input, StartCallback callback) {
+  std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotImplemented, "translate.start"));
+}
+
+void DefaultTranslateHandler::ShowOriginal(mojom::TranslateShowOriginalInputPtr input, ShowOriginalCallback callback) {
+  std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotImplemented, "translate.showOriginal"));
+}
+
+void DefaultTranslateHandler::SetRule(mojom::TranslateSetRuleInputPtr input, SetRuleCallback callback) {
+  std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotImplemented, "translate.setRule"));
+}
+
+void DefaultTranslateHandler::Languages(LanguagesCallback callback) {
+  std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotImplemented, "translate.languages"));
+}
+
+void DefaultTranslateHandler::OpenLanguageSettings(OpenLanguageSettingsCallback callback) {
+  std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotImplemented, "translate.openLanguageSettings"));
+}
+
+void DefaultTranslateHandler::Rules(mojom::TranslateRulesInputPtr input, RulesCallback callback) {
+  std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotImplemented, "translate.rules"));
+}
+
+void DefaultTranslateHandler::RemoveRule(mojom::TranslateRemoveRuleInputPtr input, RemoveRuleCallback callback) {
+  std::move(callback).Run(ErrorResult(mojom::ErrorCode::kNotImplemented, "translate.removeRule"));
 }
 
 BridgeReceivers::Impls::Impls() = default;
@@ -3936,11 +5227,6 @@ BridgeReceivers::BridgeReceivers(uint32_t surface, const Impls& impls) {
   }
   issue_handler_guard_ = std::make_unique<GuardedIssueHandler>(
       surface, impls.issue_handler ? impls.issue_handler.get() : issue_handler_default_.get());
-  if (!impls.page_handler) {
-    page_handler_default_ = std::make_unique<DefaultPageHandler>();
-  }
-  page_handler_guard_ = std::make_unique<GuardedPageHandler>(
-      surface, impls.page_handler ? impls.page_handler.get() : page_handler_default_.get());
   if (!impls.download_handler) {
     download_handler_default_ = std::make_unique<DefaultDownloadHandler>();
   }
@@ -3976,6 +5262,16 @@ BridgeReceivers::BridgeReceivers(uint32_t surface, const Impls& impls) {
   }
   tweaks_handler_guard_ = std::make_unique<GuardedTweaksHandler>(
       surface, impls.tweaks_handler ? impls.tweaks_handler.get() : tweaks_handler_default_.get());
+  if (!impls.capture_handler) {
+    capture_handler_default_ = std::make_unique<DefaultCaptureHandler>();
+  }
+  capture_handler_guard_ = std::make_unique<GuardedCaptureHandler>(
+      surface, impls.capture_handler ? impls.capture_handler.get() : capture_handler_default_.get());
+  if (!impls.watches_handler) {
+    watches_handler_default_ = std::make_unique<DefaultWatchesHandler>();
+  }
+  watches_handler_guard_ = std::make_unique<GuardedWatchesHandler>(
+      surface, impls.watches_handler ? impls.watches_handler.get() : watches_handler_default_.get());
   if (!impls.tabs_handler) {
     tabs_handler_default_ = std::make_unique<DefaultTabsHandler>();
   }
@@ -4046,6 +5342,31 @@ BridgeReceivers::BridgeReceivers(uint32_t surface, const Impls& impls) {
   }
   perf_handler_guard_ = std::make_unique<GuardedPerfHandler>(
       surface, impls.perf_handler ? impls.perf_handler.get() : perf_handler_default_.get());
+  if (!impls.agent_handler) {
+    agent_handler_default_ = std::make_unique<DefaultAgentHandler>();
+  }
+  agent_handler_guard_ = std::make_unique<GuardedAgentHandler>(
+      surface, impls.agent_handler ? impls.agent_handler.get() : agent_handler_default_.get());
+  if (!impls.groups_handler) {
+    groups_handler_default_ = std::make_unique<DefaultGroupsHandler>();
+  }
+  groups_handler_guard_ = std::make_unique<GuardedGroupsHandler>(
+      surface, impls.groups_handler ? impls.groups_handler.get() : groups_handler_default_.get());
+  if (!impls.containers_handler) {
+    containers_handler_default_ = std::make_unique<DefaultContainersHandler>();
+  }
+  containers_handler_guard_ = std::make_unique<GuardedContainersHandler>(
+      surface, impls.containers_handler ? impls.containers_handler.get() : containers_handler_default_.get());
+  if (!impls.reader_handler) {
+    reader_handler_default_ = std::make_unique<DefaultReaderHandler>();
+  }
+  reader_handler_guard_ = std::make_unique<GuardedReaderHandler>(
+      surface, impls.reader_handler ? impls.reader_handler.get() : reader_handler_default_.get());
+  if (!impls.translate_handler) {
+    translate_handler_default_ = std::make_unique<DefaultTranslateHandler>();
+  }
+  translate_handler_guard_ = std::make_unique<GuardedTranslateHandler>(
+      surface, impls.translate_handler ? impls.translate_handler.get() : translate_handler_default_.get());
 }
 
 BridgeReceivers::~BridgeReceivers() = default;
@@ -4130,10 +5451,6 @@ void BridgeReceivers::Bind(mojo::PendingReceiver<mojom::IssueHandler> receiver) 
   issue_handler_receivers_.Add(issue_handler_guard_.get(), std::move(receiver));
 }
 
-void BridgeReceivers::Bind(mojo::PendingReceiver<mojom::PageHandler> receiver) {
-  page_handler_receivers_.Add(page_handler_guard_.get(), std::move(receiver));
-}
-
 void BridgeReceivers::Bind(mojo::PendingReceiver<mojom::DownloadHandler> receiver) {
   download_handler_receivers_.Add(download_handler_guard_.get(), std::move(receiver));
 }
@@ -4160,6 +5477,14 @@ void BridgeReceivers::Bind(mojo::PendingReceiver<mojom::ExtensionsHandler> recei
 
 void BridgeReceivers::Bind(mojo::PendingReceiver<mojom::TweaksHandler> receiver) {
   tweaks_handler_receivers_.Add(tweaks_handler_guard_.get(), std::move(receiver));
+}
+
+void BridgeReceivers::Bind(mojo::PendingReceiver<mojom::CaptureHandler> receiver) {
+  capture_handler_receivers_.Add(capture_handler_guard_.get(), std::move(receiver));
+}
+
+void BridgeReceivers::Bind(mojo::PendingReceiver<mojom::WatchesHandler> receiver) {
+  watches_handler_receivers_.Add(watches_handler_guard_.get(), std::move(receiver));
 }
 
 void BridgeReceivers::Bind(mojo::PendingReceiver<mojom::TabsHandler> receiver) {
@@ -4216,6 +5541,26 @@ void BridgeReceivers::Bind(mojo::PendingReceiver<mojom::MiniHandler> receiver) {
 
 void BridgeReceivers::Bind(mojo::PendingReceiver<mojom::PerfHandler> receiver) {
   perf_handler_receivers_.Add(perf_handler_guard_.get(), std::move(receiver));
+}
+
+void BridgeReceivers::Bind(mojo::PendingReceiver<mojom::AgentHandler> receiver) {
+  agent_handler_receivers_.Add(agent_handler_guard_.get(), std::move(receiver));
+}
+
+void BridgeReceivers::Bind(mojo::PendingReceiver<mojom::GroupsHandler> receiver) {
+  groups_handler_receivers_.Add(groups_handler_guard_.get(), std::move(receiver));
+}
+
+void BridgeReceivers::Bind(mojo::PendingReceiver<mojom::ContainersHandler> receiver) {
+  containers_handler_receivers_.Add(containers_handler_guard_.get(), std::move(receiver));
+}
+
+void BridgeReceivers::Bind(mojo::PendingReceiver<mojom::ReaderHandler> receiver) {
+  reader_handler_receivers_.Add(reader_handler_guard_.get(), std::move(receiver));
+}
+
+void BridgeReceivers::Bind(mojo::PendingReceiver<mojom::TranslateHandler> receiver) {
+  translate_handler_receivers_.Add(translate_handler_guard_.get(), std::move(receiver));
 }
 
 }  // namespace clu

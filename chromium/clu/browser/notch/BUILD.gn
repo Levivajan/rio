@@ -1,0 +1,27 @@
+# Copyright 2026 The Rio Authors. All rights reserved.
+
+# The notch (beta): the pure rules here; the Mac controller (clu_notch_controller_mac.mm) is
+# compiled into //clu/browser/ui/webui:webui, since it drives CluWindowState and the bridge binds its panels.
+source_set("rules") {
+  sources = [
+    "clu_notch_rules.cc",
+    "clu_notch_rules.h",
+  ]
+  public_deps = [
+    "//base",
+    "//clu/browser/commands",
+    "//ui/gfx/geometry",
+  ]
+}
+
+source_set("unit_tests") {
+  testonly = true
+  sources = [ "clu_notch_rules_unittest.cc" ]
+  deps = [
+    ":rules",
+    "//base",
+    "//testing/gtest",
+    "//ui/events:event_constants",
+    "//ui/events:events_base",
+  ]
+}

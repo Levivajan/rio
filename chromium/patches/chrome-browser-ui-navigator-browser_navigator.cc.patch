@@ -19,7 +19,7 @@ index d5d5691f0b7dfdb1a8cc5671537826262c96addd..cf4f7f0691cbdd13a61e15ee500b02c9
      return nullptr;
    }
  
-+  // Clu: Peek and Mini window links (docs/chromium/m6.md).
++  // Clu: Peek and Mini window links.
 +  if (clu::InterceptNavigate(params)) {
 +    return nullptr;
 +  }

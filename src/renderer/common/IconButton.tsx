@@ -6,12 +6,16 @@ export interface IconButtonProps extends Omit<ButtonHTMLAttributes<HTMLButtonEle
   'aria-label': string
   /** The command it runs, whose shortcut the tooltip shows as keycaps. */
   command?: string
+  /** The tooltip's second line. */
+  detail?: string
+  /** The tooltip while ⌥ is down: what an ⌥-click does. */
+  altLabel?: string
   children: ReactNode
 }
 
-export function IconButton({ children, className, command, ...rest }: IconButtonProps) {
+export function IconButton({ children, className, command, detail, altLabel, ...rest }: IconButtonProps) {
   return (
-    <Tooltip label={rest['aria-label']} command={command}>
+    <Tooltip label={rest['aria-label']} command={command} detail={detail} altLabel={altLabel}>
       <button type="button" className={`clu-icon-button ${className ?? ''}`} {...rest}>
         {children}
       </button>

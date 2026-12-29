@@ -66,9 +66,9 @@ TEST(CluUrlPolicyTest, HugeUrlsShowOnlyTheirScheme) {
             "data:");
 }
 
-// M8: the rio:// display alias.
+// The rio:// display alias.
 TEST(CluUrlPolicyTest, CluPagesShowAsCluUrlsAndMapBack) {
-  // docs/chromium/parity-settings.md section 5: rio://settings is Chromium's settings, shown like any row.
+  // Rio://settings is Chromium's settings, shown like any row.
   EXPECT_EQ(DisplayUrl("chrome://settings/"), "rio://settings/");
   EXPECT_EQ(DisplayUrl("chrome://settings/autofill"), "rio://settings/autofill");
   EXPECT_EQ(DisplayUrl("chrome://settings/help"), "rio://settings/help");
@@ -88,6 +88,16 @@ TEST(CluUrlPolicyTest, CluPagesShowAsCluUrlsAndMapBack) {
   EXPECT_EQ(ResolveCluUrl(GURL("rio://HISTORY/")), GURL("chrome://history/"));
   EXPECT_EQ(ResolveCluUrl(GURL("rio://about/")), GURL("chrome://settings/help"));
   EXPECT_EQ(ResolveCluUrl(GURL("https://a.test/")), GURL("https://a.test/"));
+  // A typed about: page loads its chrome:// page, as the omnibox fixes it up; about:blank stays.
+  EXPECT_EQ(ResolveCluUrl(GURL("about:flags")), GURL("chrome://flags/"));
+  EXPECT_EQ(ResolveCluUrl(GURL("ABOUT:version")), GURL("chrome://version/"));
+  EXPECT_EQ(ResolveCluUrl(GURL("about:version?x=1")), GURL("chrome://version/?x=1"));
+  EXPECT_EQ(ResolveCluUrl(GURL("about:settings/privacy")), GURL("chrome://settings/privacy"));
+  EXPECT_EQ(ResolveCluUrl(GURL("about:blank")), GURL("about:blank"));
+  EXPECT_EQ(ResolveCluUrl(GURL("about:srcdoc")), GURL("about:srcdoc"));
+  EXPECT_FALSE(ResolveCluUrl(GURL("about:")).is_valid());
+  EXPECT_TRUE(IsTypedUrlAllowed(ResolveCluUrl(GURL("about:flags"))));
+  EXPECT_FALSE(IsTypedUrlAllowed(ResolveCluUrl(GURL("about:clu-frame"))));
   // Unknown aliases and Clu's own surfaces stay unloadable.
   for (const char* blocked : {"rio://frame/", "rio://overlay/", "rio://nope/", "rio:settings",
                               // Rio's settings page shows only in its window.

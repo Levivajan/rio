@@ -15,7 +15,7 @@ namespace sessions {
 class ContentSerializedNavigationDriver;
 }  // namespace sessions
 
-// The row id a page's history carries through Chromium's own restore paths (docs/chromium/fixes.md).
+// The row id a page's history carries through Chromium's own restore paths.
 // Each entry of a row's page holds the row id; a registered sessions::ExtendedInfoHandler writes it into the
 // SerializedNavigationEntry extended info that the session file (crash restore, "Continue where you left off",
 // chrome://restart) and the tab restore file (History > Recently Closed) already keep, and puts it back on the

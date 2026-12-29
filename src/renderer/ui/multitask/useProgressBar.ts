@@ -1,4 +1,4 @@
-// The Mini toolbar's progress bar (decision 37): shown while the page loads, then filled and faded out.
+// The Mini toolbar's progress bar: shown while the page loads, then filled and faded out.
 import { useEffect, useState } from 'react'
 
 /** How long a finished bar stays at 100% while it fades (well inside the 400 ms budget). */

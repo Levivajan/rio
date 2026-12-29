@@ -1,4 +1,4 @@
-// Per-pane decorations (PLAN 3.16 slot): in split view, a card per pane with its 32 px bar, the 10 px
+// Per-pane decorations: in split view, a card per pane with its 32 px bar, the 10 px
 // dividers in the gaps and the focus ring, all at the rects main laid the page views out with (splitView). On
 // Chromium's native two-pane split (empty bars) Chromium draws those, and this slot stays empty. The
 // frame renders this slot inside a box at layout.pageRect, so window rects are drawn relative to that origin.
@@ -254,7 +254,7 @@ export function PaneDecorations(_props: { tabId: string }) {
   const pageRect = useCluState((s) => s.windows[windowId]?.shell.layout.pageRect)
   const focusedTabId = useCluState((s) => s.windows[windowId]?.focusedTabId ?? null)
   if (!view || !pageRect) return null
-  // Chromium's two-pane split draws each pane's bar, close button, divider and focus outline itself (M6):
+  // Chromium's two-pane split draws each pane's bar, close button, divider and focus outline itself:
   // its panes come with empty bars, and the frame draws nothing over them.
   if (view.panes.every((p) => p.bar.height === 0)) return <div className="clu-split-view" data-split-view={view.splitId} data-native="true" />
   const origin = { x: pageRect.x, y: pageRect.y }

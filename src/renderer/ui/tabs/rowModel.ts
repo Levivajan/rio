@@ -1,18 +1,18 @@
-// What a tab row or favorite tile shows (02-tabs.md F2, F9, F11, design.md section 2). Pure, unit tested.
+// What a tab row or favorite tile shows. Pure, unit tested.
 import type { TabState } from '../../../shared/state'
 import { unreadCount } from '../../../shared/tabs'
 import { displayHost } from '../../../shared/url'
 
 export interface RowView {
   title: string
-  /** Favorite or pinned: the close control shows a minus and keeps the row (F9.5). */
+  /** Favorite or pinned: the close control shows a minus and keeps the row. */
   anchored: boolean
   /** A loaded favorite or pinned row's control unloads it ("−"); the moment it is
    *  unloaded the same control removes the row ("×"). A Today row's always closes it ("×"). */
   close: 'unload' | 'remove' | 'close'
-  /** A "/" sits between favicon and title, and the favicon returns to the pinned URL (F2). */
+  /** A "/" sits between favicon and title, and the favicon returns to the pinned URL. */
   offPinned: boolean
-  /** F11: a speaker while audible, a crossed speaker while muted (even when silent), else nothing. */
+  /** A speaker while audible, a crossed speaker while muted (even when silent), else nothing. */
   audio: 'playing' | 'muted' | null
   audioLabel: string
   /** The page's title carries an unread count ("(3) Feed", "Inbox (12) - Mail"): a favorite shows a red dot. */

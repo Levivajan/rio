@@ -1,4 +1,4 @@
-# Sparkle 2 for Clu's updates (docs/chromium/PLAN.md, docs/chromium/m12.md). scripts/chromium/fetch-sparkle.sh
+# Sparkle 2 for Clu's updates. scripts/chromium/fetch-sparkle.sh
 # downloads this release asset from Sparkle's official GitHub repository and refuses it unless its SHA-256 matches the
 # digest GitHub publishes for the asset. To move to a newer release, change all four lines from
 # `gh api repos/sparkle-project/Sparkle/releases/tags/<tag>` (assets[].digest, and git/ref/tags/<tag> for the commit).

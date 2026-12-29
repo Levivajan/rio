@@ -1,4 +1,4 @@
-// clu://about (platform F4): versions, processes with memory, and the hibernated tabs.
+// clu://about: versions, processes with memory, and the hibernated tabs.
 import type { HibernationRow } from '../../../shared/ipc/capabilities'
 import type { ProcessRow } from '../../../shared/ipc/platform'
 import { useCluState } from '../../common/useCluState'

@@ -1,4 +1,4 @@
-// Zap selectors (docs/plan/08-extensions.md "Selector generation"). picker.ts injects `zapTarget` into
+// Zap selectors. picker.ts injects `zapTarget` into
 // the page as source text, so it must stay self-contained: every helper lives inside it and it uses only the DOM.
 
 export interface ZapTarget {

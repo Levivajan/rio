@@ -1,12 +1,18 @@
-/* Sidebar rows and favorites of the tabs module (design.md sections 1 and 2). This file loads before the scaffold's
+/* Sidebar rows and favorites of the tabs module. This file loads before the scaffold's
    styles.css, so overrides of its .clu-row rules carry one more class. */
 
 /* The row whose menu is open keeps the hover fill (an active row keeps its own). */
+/* The row in front, on a site in Developer Mode. */
+.clu-row.clu-tab-row[data-active='true'][data-dev-mode] {
+  outline: 1px dashed color-mix(in srgb, currentColor 45%, transparent);
+  outline-offset: -2px;
+}
 .clu-row.clu-tab-row[data-menu-open]:not([data-active='true']) {
   background: var(--row-hover);
 }
-/* Hover (M11): in at once, out over --t-hover-out (the base rule); the press keeps --t-press while hovered. */
+/* Hover: in at once, out over --t-hover-out (the base rule); the press keeps --t-press while hovered. */
 .clu-row.clu-tab-row:hover,
+.clu-row.clu-tab-row[data-hover-held],
 .clu-row.clu-new-tab:hover {
   transition-duration: 0ms, var(--t-press);
 }
@@ -74,7 +80,7 @@
   background: color-mix(in srgb, var(--accent) 65%, #fff);
 }
 
-/* Row controls (M11): the favicon button of an off-pinned row; the speaker in a 23 box starting 3 left of the slot
+/* Row controls: the favicon button of an off-pinned row; the speaker in a 23 box starting 3 left of the slot
    after the favicon, which moves the title 25.5 right; close in a 24 box centered 18 from the row's right edge. */
 .clu-row .clu-icon-button.clu-row-reset,
 .clu-row .clu-icon-button.clu-row-audio,
@@ -159,6 +165,14 @@
   opacity: 1;
   transform: none;
 }
+/* Measured at 2x: a Calendar row's
+   title and "Event at" line sit a point higher in the 36 tall row (glyph tops 5 and 24 points down). */
+.clu-row-title-stack[data-event] > .clu-row-title {
+  transform: translateY(-8.5px);
+}
+.clu-row-title-stack[data-event] > .clu-row-subtitle {
+  top: calc(50% + 1.5px);
+}
 .clu-row:has(.clu-row-reset:hover) .clu-row-title-stack > .clu-row-title {
   transform: translateY(-7.5px);
 }
@@ -183,6 +197,7 @@
   opacity: 0;
 }
 .clu-row.clu-tab-row:hover .clu-icon-button.clu-row-close,
+.clu-row.clu-tab-row[data-hover-held] .clu-icon-button.clu-row-close,
 .clu-row.clu-tab-row:is(:focus-visible, :has(:focus-visible)) .clu-icon-button.clu-row-close {
   width: var(--close-box);
   opacity: 1;
@@ -191,6 +206,7 @@
   margin-inline-start: calc(var(--row-gap) * -1);
 }
 .clu-row.clu-tab-row:hover > .clu-tooltip-anchor:has(> .clu-row-close),
+.clu-row.clu-tab-row[data-hover-held] > .clu-tooltip-anchor:has(> .clu-row-close),
 .clu-row.clu-tab-row:is(:focus-visible, :has(:focus-visible)) > .clu-tooltip-anchor:has(> .clu-row-close) {
   margin-inline-start: 0;
 }
@@ -211,7 +227,7 @@
   pointer-events: none;
 }
 
-/* Favorites (F1, M11): tiles 47 high filling the content width with 8 gaps; FavoritesGrid sets the columns from the
+/* Favorites: tiles 47 high filling the content width with 8 gaps; FavoritesGrid sets the columns from the
    width. */
 .clu-sidebar .clu-favorites {
   gap: var(--tile-gap);
@@ -247,14 +263,15 @@
   outline: var(--focus);
   outline-offset: 2px;
 }
-/* The selected tile takes the selected row's fill (near-white in light, the theme's in dark) and a 2 pt ring
-   in the space's accent (the theme's main color, never the site icon's) with a lighter half point inside it. */
+/* The selected tile takes the selected row's fill (near-white in light, the theme's in dark) and a 2 pt ring in
+   the site icon's own color (gold #f9cb35 on Meet; the space's accent without one) with a lighter half
+   point inside it. */
 .clu-favorite[data-active='true'] .clu-favorite-tile {
   background: var(--row-current);
   box-shadow:
     var(--shadow-row),
-    inset 0 0 0 2px var(--accent),
-    inset 0 0 0 2.5px color-mix(in srgb, var(--accent) 45%, transparent);
+    inset 0 0 0 2px var(--favorite-ring, var(--accent)),
+    inset 0 0 0 2.5px color-mix(in srgb, var(--favorite-ring, var(--accent)) 45%, transparent);
 }
 /* An unread count, a 5 pt red dot at the tile's lower right, its center 10 pt in from the tile's right and bottom
    edges, clear of the favicon. On a 59 and a 45 pt wide tile the dot keeps 10 pt from the tile's corner while its
@@ -276,7 +293,7 @@
 }
 
 
-/* F3 folders: the glyph is centered on the 16 px favicon slot and drawn in the space accent; the
+/* Folders: the glyph is centered on the 16 px favicon slot and drawn in the space accent; the
    name is semibold with tight tracking. An emoji icon sits in the same 16 px box. */
 .clu-folder-glyph {
   flex: none;
@@ -323,6 +340,20 @@
   width: var(--fav);
 }
 
+/* The first sites' icons at the end of a closed folder's row. */
+.clu-folder-icons {
+  flex: none;
+  display: inline-flex;
+  gap: 3px;
+  margin-inline-start: auto;
+}
+.clu-folder-icons > img {
+  width: 14px;
+  height: 14px;
+  border-radius: 3px;
+  opacity: 0.85;
+}
+
 /* Inline rename: the title is edited in place with the system selection, no box, at the title's own size and
    weight (a folder keeps its semibold). */
 .clu-rename-field {
@@ -349,7 +380,7 @@
 }
 
 /* The tab list scrolls and owns the empty area; the tree inside it holds only tree items. The + menu button sits
- * outside the tree, anchored to the end of the Today label (PLAN 8.2). */
+ * outside the tree, anchored to the end of the Today label. */
 .clu-tab-list {
   position: relative;
 }
@@ -449,7 +480,7 @@
   height: 22px;
 }
 
-/* Drag and drop (F8): the ghost at 0.9 opacity, a 2 px accent drop line, an accent outline for a folder or zone, the
+/* Drag and drop: the ghost at 0.9 opacity, a 2 px accent drop line, an accent outline for a folder or zone, the
    dashed zones of an empty Favorites or Pinned during a drag, and a ring on the space icon under the pointer. */
 .clu-drag-layer {
   position: fixed;

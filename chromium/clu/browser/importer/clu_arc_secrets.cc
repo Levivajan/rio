@@ -15,6 +15,8 @@
 #include "clu/browser/importer/clu_import_rules.h"
 #include "crypto/aes_cbc.h"
 #include "crypto/hash.h"
+#include "net/base/schemeful_site.h"
+#include "net/cookies/cookie_util.h"
 #include "sql/database.h"
 #include "sql/statement.h"
 #include "third_party/boringssl/src/include/openssl/evp.h"
@@ -64,14 +66,22 @@ int MetaVersion(sql::Database& db) {
 
 }  // namespace
 
+SafeStorageKey::SafeStorageKey() = default;
+SafeStorageKey::SafeStorageKey(const SafeStorageKey& other) = default;
+SafeStorageKey& SafeStorageKey::operator=(const SafeStorageKey& other) = default;
+
+SafeStorageKey::~SafeStorageKey() {
+  OPENSSL_cleanse(bytes_.data(), bytes_.size());
+}
+
 std::optional<SafeStorageKey> DeriveSafeStorageKey(std::string_view secret) {
   if (secret.empty()) {
     return std::nullopt;
   }
-  SafeStorageKey key{};
+  SafeStorageKey key;
   if (!PKCS5_PBKDF2_HMAC_SHA1(secret.data(), secret.size(),
                               reinterpret_cast<const uint8_t*>(kSalt), sizeof(kSalt) - 1, kRounds,
-                              key.size(), key.data())) {
+                              key.bytes().size(), key.bytes().data())) {
     return std::nullopt;
   }
   return key;
@@ -88,7 +98,7 @@ std::optional<std::string> DecryptSafeStorageValue(const SafeStorageKey& key,
     return std::nullopt;
   }
   static constexpr auto kIv = Iv();
-  std::optional<std::vector<uint8_t>> plain = crypto::aes_cbc::Decrypt(key, kIv, cipher);
+  std::optional<std::vector<uint8_t>> plain = crypto::aes_cbc::Decrypt(key.bytes(), kIv, cipher);
   if (!plain) {
     return std::nullopt;
   }
@@ -102,7 +112,7 @@ std::vector<uint8_t> EncryptSafeStorageValueForTesting(const SafeStorageKey& key
   static constexpr auto kIv = Iv();
   const std::string_view prefix(kPrefix);
   std::vector<uint8_t> out(prefix.begin(), prefix.end());
-  std::vector<uint8_t> cipher = crypto::aes_cbc::Encrypt(key, kIv, base::as_byte_span(plaintext));
+  std::vector<uint8_t> cipher = crypto::aes_cbc::Encrypt(key.bytes(), kIv, base::as_byte_span(plaintext));
   out.insert(out.end(), cipher.begin(), cipher.end());
   return out;
 }
@@ -172,13 +182,21 @@ std::vector<SidebarLogin> MergeSidebarLogins(std::vector<SidebarLogin> profile,
       auto [it, added] = index.try_emplace(key_of(login), out.size());
       if (added) {
         out.push_back(std::move(login));
-      } else if (login.date_created > out[it->second].date_created) {
-        out[it->second] = std::move(login);
+        continue;
+      }
+      SidebarLogin& kept = out[it->second];
+      SidebarLogin& dropped = login.date_created > kept.date_created ? kept : login;
+      OPENSSL_cleanse(dropped.password.data(), dropped.password.size());
+      if (&dropped == &kept) {
+        kept = std::move(login);
       }
     }
   }
   if (out.size() > kMaxSidebarLogins) {
     skips->over_cap += static_cast<int>(out.size() - kMaxSidebarLogins);
+    for (size_t i = kMaxSidebarLogins; i < out.size(); ++i) {
+      OPENSSL_cleanse(out[i].password.data(), out[i].password.size());
+    }
     out.resize(kMaxSidebarLogins);
   }
   return out;
@@ -194,13 +212,13 @@ std::optional<std::vector<SidebarCookie>> ReadSidebarCookies(const base::FilePat
   }
   const bool hashed = MetaVersion(db) >= kHashedCookiesVersion;
   // A partitioned cookie belongs to one top-level site only: it keeps its partition, so it never goes to every site
-  // that embeds its host. Older files have no partitions, or no ancestor bit.
+  // that embeds its host. Older files have no partitions, or no ancestor bit; the bit is then worked out per row.
   const bool partitions = db.DoesColumnExist("cookies", "top_frame_site_key");
   const bool ancestors = partitions && db.DoesColumnExist("cookies", "has_cross_site_ancestor");
   const std::string query = base::StrCat(
       {"SELECT host_key, name, value, encrypted_value, path, creation_utc, expires_utc, last_access_utc, "
        "is_secure, is_httponly, is_persistent, samesite, priority, ",
-       partitions ? "top_frame_site_key, " : "'', ", ancestors ? "has_cross_site_ancestor " : "1 ",
+       partitions ? "top_frame_site_key, " : "'', ", ancestors ? "has_cross_site_ancestor " : "0 ",
        "FROM cookies ORDER BY creation_utc"});
   sql::Statement s(db.GetUniqueStatement(query));
   if (!s.is_valid()) {
@@ -257,6 +275,12 @@ std::optional<std::vector<SidebarCookie>> ReadSidebarCookies(const base::FilePat
     c.priority = s.ColumnInt(12);
     c.top_frame_site_key = s.ColumnString(13);
     c.has_cross_site_ancestor = s.ColumnBool(14);
+    if (!ancestors && !c.top_frame_site_key.empty()) {
+      // Chrome's version 23 migration: cross-site unless the cookie's own site is the partition's.
+      c.has_cross_site_ancestor =
+          net::SchemefulSite(net::cookie_util::CookieOriginToURL(c.host_key, c.secure)).Serialize() !=
+          c.top_frame_site_key;
+    }
     out.push_back(std::move(c));
   }
   return out;
@@ -308,8 +332,27 @@ ProfileSecrets ReadProfileSecrets(const base::FilePath& profile,
     }
   }
   if (cookies) {
-    if (std::optional<base::FilePath> copy = CopyWithSideFiles(profile, "Cookies", dir)) {
-      read.cookies = ReadSidebarCookies(*copy, key, now_chrome_us, &read.skips).value_or(std::vector<SidebarCookie>());
+    // Chromium with its network sandbox keeps the file in Network, macOS builds without it right in the profile. The
+    // first one that reads as a cookie file wins; one that doesn't, or has nothing in it, leaves it to the other.
+    for (const base::FilePath& folder : {profile.Append("Network"), profile}) {
+      SidebarSecretsSkips skips;
+      std::optional<base::FilePath> copy = CopyWithSideFiles(folder, "Cookies", dir);
+      std::optional<std::vector<SidebarCookie>> rows =
+          copy ? ReadSidebarCookies(*copy, key, now_chrome_us, &skips) : std::nullopt;
+      if (copy) {
+        // The next copy has the same name; a journal left beside it would be replayed into it.
+        for (const char* ext : {"", "-journal", "-wal", "-shm"}) {
+          base::DeleteFile(base::FilePath(copy->value() + ext));
+        }
+      }
+      if (!rows || (rows->empty() && skips.undecryptable + skips.bad_rows + skips.over_cap == 0)) {
+        continue;
+      }
+      read.cookies = std::move(*rows);
+      read.skips.undecryptable += skips.undecryptable;
+      read.skips.bad_rows += skips.bad_rows;
+      read.skips.over_cap += skips.over_cap;
+      break;
     }
   }
   base::DeletePathRecursively(dir);

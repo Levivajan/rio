@@ -1,4 +1,4 @@
-// Fullscreen notice (06 2.14): passive, top center, closed by main after 3 s or when fullscreen ends.
+// Fullscreen notice: passive, top center, closed by main after 3 s or when fullscreen ends.
 import type { SurfaceProps } from '../core/types'
 
 export function FullscreenNotice({ instance }: SurfaceProps) {

@@ -10,6 +10,7 @@
 #include "ui/color/color_mixer.h"
 #include "ui/color/color_provider.h"
 #include "ui/color/color_recipe.h"
+#include "ui/gfx/color_utils.h"
 
 namespace clu {
 
@@ -31,7 +32,20 @@ CluNativeColors NativeColorsFor(ui::ColorProviderKey::ColorMode mode,
           .page = p.page_bg,
           .focus_ring = p.focus_ring,
           .separator = p.separator,
-          .split_focus = accent.value_or(p.accent_strong)};
+          .split_focus = accent.value_or(p.accent_strong),
+          .split_handle = dark ? SkColorSetA(SK_ColorWHITE, 0x61)
+                               : SkColorSetRGB(0xa9, 0xa3, 0xa8)};
+}
+
+SkColor SplitHandleColor(std::optional<ui::ColorProviderKey::ColorMode> chrome,
+                         ui::ColorProviderKey::ColorMode window_mode) {
+  return NativeColorsFor(chrome.value_or(window_mode)).split_handle;
+}
+
+ui::ColorProviderKey::ColorMode WindowColorMode(const ui::ColorProvider& provider) {
+  return color_utils::IsDark(provider.GetColor(kColorWebContentsBackground))
+             ? ui::ColorProviderKey::ColorMode::kDark
+             : ui::ColorProviderKey::ColorMode::kLight;
 }
 
 void CluColorSupplier::AddColorMixers(ui::ColorProvider* provider,
@@ -57,7 +71,7 @@ void CluColorSupplier::AddColorMixers(ui::ColorProvider* provider,
   mixer[kColorToolbarContentAreaSeparator] = {c.separator};
   // Keyboard focus: the focus blue, not the space accent.
   mixer[ui::kColorFocusableBorderFocused] = {c.focus_ring};
-  // Split view: only the focused pane is outlined, in the space's strong accent (the key's user color, M8); the
+  // Split view: only the focused pane is outlined, in the space's strong accent (the key's user color); the
   // other panes have none.
   mixer[kColorMultiContentsViewActiveContentOutline] = {c.split_focus};
   mixer[kColorMultiContentsViewInactiveContentOutline] = {SK_ColorTRANSPARENT};

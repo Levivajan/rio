@@ -1,11 +1,11 @@
-// Command bar actions (04-command F8, PLAN decision 53). There is no action list here: palette rows come from the
+// Command bar actions. There is no action list here: palette rows come from the
 // command table (every `palette: true` entry with a registered handler), dynamic rows from the providers registered
 // with services.commandBar. This module turns both into ActionRows and matches them against the query.
 import { commandTable, type CommandEntry } from '../commands'
 import type { ActionRow } from '../ipc/command'
 import { cleanTitle, matchText, queryTokens, SCORE_SUBSTRING } from './match'
 
-/** Lowest match score an action needs to be listed for a query (04-command "Result kinds"). */
+/** Lowest match score an action needs to be listed for a query. */
 export const ACTION_MIN_SCORE = SCORE_SUBSTRING
 /** Most action rows main returns for one query; the bar shows at most 10. */
 export const MAX_ACTION_RESULTS = 50
@@ -31,7 +31,8 @@ export function paletteRows(registry: PaletteRegistry, table: readonly CommandEn
   return rows
 }
 
-const folded = (s: string) => queryTokens(s).join(' ')
+// "Settings" is all of "Settings…".
+const folded = (s: string) => queryTokens(s).join(' ').replace(/(…|\.\.\.)$/, '')
 
 /** Rows matching the query (title or alias at ACTION_MIN_SCORE or better), best first and stable within a score.
  *  An empty query lists every row in order (the actions-only filter). */

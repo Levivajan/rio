@@ -8,12 +8,13 @@
 #include <utility>
 
 #include "base/strings/strcat.h"
+#include "base/strings/string_number_conversions.h"
 
 namespace clu {
 
 namespace {
 
-constexpr int kArchiveAfterChoices[] = {12, 24, 168, 720};
+constexpr int kArchiveAfterChoices[] = {12, 24, 168, 720, kArchiveNever};
 constexpr int64_t kHourMs = 60 * 60 * 1000;
 
 }  // namespace
@@ -57,8 +58,16 @@ int ArchiveAfterHours(std::optional<double> stored) {
   return kDefaultArchiveAfterHours;
 }
 
-int64_t ArchiveAfterMs(int hours) {
+std::optional<int64_t> ArchiveAfterMs(int hours) {
+  if (hours == kArchiveNever) {
+    return std::nullopt;
+  }
   return static_cast<int64_t>(ArchiveAfterHours(hours)) * kHourMs;
+}
+
+std::string AutoArchivedText(size_t count) {
+  return base::StrCat({"Auto archived ", base::NumberToString(count),
+                       count == 1 ? " tab" : " tabs"});
 }
 
 SweepTab::SweepTab() = default;
@@ -120,6 +129,11 @@ std::vector<std::string> SelectIdleTabs(
   return out;
 }
 
+ClosedGroup::ClosedGroup() = default;
+ClosedGroup::ClosedGroup(const ClosedGroup&) = default;
+ClosedGroup& ClosedGroup::operator=(const ClosedGroup&) = default;
+ClosedGroup::~ClosedGroup() = default;
+
 ClosedEntry::ClosedEntry() = default;
 ClosedEntry::ClosedEntry(const ClosedEntry&) = default;
 ClosedEntry& ClosedEntry::operator=(const ClosedEntry&) = default;
@@ -129,13 +143,15 @@ ClosedStack::ClosedStack() = default;
 ClosedStack::~ClosedStack() = default;
 
 void ClosedStack::PushRows(std::vector<std::string> archive_ids,
-                           ArchiveReason reason) {
+                           ArchiveReason reason,
+                           std::vector<ClosedGroup> groups) {
   if (reason == ArchiveReason::kAuto || archive_ids.empty()) {
     return;
   }
   ClosedEntry entry;
   entry.kind = ClosedEntry::Kind::kRows;
   entry.archive_ids = std::move(archive_ids);
+  entry.groups = std::move(groups);
   entry.seq = ++seq_;
   entries_.push_back(std::move(entry));
   while (entries_.size() > kMaxEntries) {
@@ -151,6 +167,17 @@ void ClosedStack::PushAnchored(std::string tab_id,
   entry.tab_id = std::move(tab_id);
   entry.url = std::move(url);
   entry.nav_state = std::move(nav_state);
+  entry.seq = ++seq_;
+  entries_.push_back(std::move(entry));
+  while (entries_.size() > kMaxEntries) {
+    entries_.pop_front();
+  }
+}
+
+void ClosedStack::PushSpace(std::string space_id) {
+  ClosedEntry entry;
+  entry.kind = ClosedEntry::Kind::kSpace;
+  entry.space_id = std::move(space_id);
   entry.seq = ++seq_;
   entries_.push_back(std::move(entry));
   while (entries_.size() > kMaxEntries) {

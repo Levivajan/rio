@@ -1,0 +1,82 @@
+/* Reader and Translate: the site controls button's 26 box and 28 x 26 hover square, accent-colored while Reader is on
+   or the page is translated. */
+.clu-icon-button.clu-reading-button {
+  position: relative;
+  isolation: isolate;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  flex: none;
+  background: transparent;
+  color: var(--glyph);
+}
+.clu-icon-button.clu-reading-button:hover:not(:disabled) {
+  background: transparent;
+}
+.clu-reading-button::before {
+  position: absolute;
+  inset: 0 -1px;
+  z-index: -1;
+  border-radius: 8px;
+  background: transparent;
+  transition: background-color var(--t-fast) var(--ease-out);
+  content: '';
+}
+.clu-reading-button:hover::before {
+  background: var(--hover-ink);
+}
+.clu-reading-button:is([aria-pressed='true'], [aria-expanded='true'], [data-translate-button='translated'])::before {
+  background: color-mix(in srgb, var(--ink) 12%, transparent);
+}
+.clu-reading-button:is([aria-pressed='true'], [data-translate-button='translated']) {
+  color: var(--ink);
+}
+.clu-reading-button[data-translate-button='translating'] > svg {
+  animation: clu-translating 1.2s ease-in-out infinite alternate;
+}
+:root[data-reduced-motion='true'] .clu-reading-button[data-translate-button='translating'] > svg {
+  animation: none;
+}
+@keyframes clu-translating {
+  to {
+    opacity: 0.35;
+  }
+}
+
+/* In the pill they have the right end, Copy URL and Site controls (which show only on hover) left of them: a button
+   that always shows (Reader on, a translation) never moves as the pointer comes in for it. */
+.clu-url-pill[data-shell='url-pill'] > .clu-url-reading {
+  position: absolute;
+  top: 50%;
+  right: 6px;
+  display: inline-flex;
+  gap: 2.25px;
+  margin-top: -13px;
+}
+.clu-url-pill[data-shell='url-pill'][data-reading] {
+  --reading-width: calc(28.25px * (var(--reading-rest) + var(--reading-hover)));
+}
+.clu-url-pill[data-shell='url-pill'][data-reading] > .clu-url-slot {
+  right: calc(6px + var(--reading-width));
+}
+.clu-url-pill[data-shell='url-pill'][data-reading] > .clu-tooltip-anchor {
+  right: calc(34.25px + var(--reading-width));
+}
+/* What the host gives up: the buttons that always show, plus on hover the rest. */
+.clu-url-pill[data-shell='url-pill'][data-reading] > .clu-url-host {
+  padding-inline-end: calc(28.25px * var(--reading-rest) + (var(--pill-actions) + var(--pill-pins, 0px) + 28.25px * var(--reading-hover)) * var(--revealed, 0));
+}
+/* Hung under the button and right-aligned, as site controls' tooltip: the page card covers the frame to its right. */
+.clu-url-reading .clu-tooltip-anchor > .clu-tooltip {
+  top: calc(100% + 6px) !important;
+  right: 0;
+  left: auto !important;
+  border-radius: var(--tip-r) var(--tip-corner) var(--tip-r) var(--tip-r);
+  transform: none;
+  translate: none !important;
+}
+/* Text and colors opened on a Reader button that shows only on hover: it stays while its panel is open. */
+.clu-sidebar:has([data-reader-button][aria-expanded='true']) .clu-url-pill {
+  --revealed: 1;
+  --reveal-ease: var(--ease-out);
+}

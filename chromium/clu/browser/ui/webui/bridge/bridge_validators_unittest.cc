@@ -24,8 +24,8 @@
 #include "clu/common/mojom/types.mojom.h"
 #include "testing/gtest/include/gtest/gtest.h"
 
-// Junk for every command M2 to M6 implement must fail the caps, so the guard
-// answers kBadPayload before a handler runs (docs/chromium/PLAN.md 1.3
+// Junk for every command must fail the caps, so the guard answers kBadPayload before a handler runs (a gtest per
+// command). The valid case passes, so a cap that rejects
 // "Bridge": a gtest per command). The valid case passes, so a cap that rejects
 // everything shows up too.
 namespace clu {
@@ -60,9 +60,9 @@ TEST(CluBridgeValidatorsTest, TabsActivateAndClose) {
 }
 
 TEST(CluBridgeValidatorsTest, Navigation) {
-  EXPECT_TRUE(IsValid(*mojom::NavBackInput::New(std::nullopt)));
-  EXPECT_FALSE(IsValid(*mojom::NavBackInput::New(kNotAnId)));
-  EXPECT_FALSE(IsValid(*mojom::NavForwardInput::New(kBadUtf8)));
+  EXPECT_TRUE(IsValid(*mojom::NavBackInput::New(std::nullopt, std::nullopt)));
+  EXPECT_FALSE(IsValid(*mojom::NavBackInput::New(kNotAnId, std::nullopt)));
+  EXPECT_FALSE(IsValid(*mojom::NavForwardInput::New(kBadUtf8, std::nullopt)));
   EXPECT_FALSE(IsValid(*mojom::NavStopInput::New(kNotAnId)));
   EXPECT_TRUE(IsValid(*mojom::NavReloadInput::New(kId, true)));
   EXPECT_FALSE(IsValid(*mojom::NavReloadInput::New(kNotAnId, std::nullopt)));
@@ -133,7 +133,7 @@ TEST(CluBridgeValidatorsTest, CommandExecuteChecksTheChosenRow) {
       std::string(8193, 'i'))));
 }
 
-// M5: the rest of the command bar (docs/chromium/m5.md): the history sync, actions, deleting a history row, Copy URL
+// The rest of the command bar: the history sync, actions, deleting a history row, Copy URL
 // and the palette and provider rows command.execute runs.
 TEST(CluBridgeValidatorsTest, CommandBarHistoryActionsAndCopy) {
   EXPECT_TRUE(IsValid(*mojom::CommandSyncIndexInput::New(0)));
@@ -195,11 +195,11 @@ TEST(CluBridgeValidatorsTest, CommandExecuteChecksPaletteAndProviderRows) {
       mojom::CommandResultProvided::New("provided", "spaces", kBadUtf8)))));
 }
 
-// M3: the tab, folder, section, archive, switcher and settings commands (docs/chromium/m3.md).
+// The tab, folder, section, archive, switcher and settings commands.
 
 TEST(CluBridgeValidatorsTest, TabsRowCommands) {
-  EXPECT_TRUE(IsValid(*mojom::TabsDuplicateInput::New(std::nullopt)));
-  EXPECT_FALSE(IsValid(*mojom::TabsDuplicateInput::New(kNotAnId)));
+  EXPECT_TRUE(IsValid(*mojom::TabsDuplicateInput::New(std::nullopt, std::nullopt)));
+  EXPECT_FALSE(IsValid(*mojom::TabsDuplicateInput::New(kNotAnId, std::nullopt)));
   EXPECT_TRUE(IsValid(*mojom::TabsSetMutedInput::New(kId, true)));
   EXPECT_FALSE(IsValid(*mojom::TabsSetMutedInput::New(kNotAnId, true)));
   EXPECT_TRUE(IsValid(*mojom::TabsRenameInput::New(kId, std::string(200, 'n'))));
@@ -227,9 +227,9 @@ TEST(CluBridgeValidatorsTest, TabsMoveChecksTheDropTarget) {
   EXPECT_TRUE(IsValid(*move(mojom::DropTarget::NewFavorite(
       mojom::DropTargetFavorite::New("favorite", 0)))));
   EXPECT_TRUE(IsValid(*move(mojom::DropTarget::NewPinned(
-      mojom::DropTargetPinned::New("pinned", kId, std::nullopt, 3)))));
+      mojom::DropTargetPinned::New("pinned", kId, std::nullopt, 3, kId)))));
   EXPECT_TRUE(IsValid(*move(
-      mojom::DropTarget::NewToday(mojom::DropTargetToday::New("today", kId, 0)))));
+      mojom::DropTarget::NewToday(mojom::DropTargetToday::New("today", kId, 0, std::nullopt)))));
   EXPECT_FALSE(IsValid(*move(mojom::DropTarget::NewFavorite(
       mojom::DropTargetFavorite::New("today", 0)))));
   EXPECT_FALSE(IsValid(*move(mojom::DropTarget::NewFavorite(
@@ -237,9 +237,9 @@ TEST(CluBridgeValidatorsTest, TabsMoveChecksTheDropTarget) {
   EXPECT_FALSE(IsValid(*move(mojom::DropTarget::NewFavorite(
       mojom::DropTargetFavorite::New("favorite", -1)))));
   EXPECT_FALSE(IsValid(*move(mojom::DropTarget::NewPinned(
-      mojom::DropTargetPinned::New("pinned", kId, kNotAnId, 0)))));
+      mojom::DropTargetPinned::New("pinned", kId, kNotAnId, 0, std::nullopt)))));
   EXPECT_FALSE(IsValid(*move(mojom::DropTarget::NewToday(
-      mojom::DropTargetToday::New("today", kNotAnId, 0)))));
+      mojom::DropTargetToday::New("today", kNotAnId, 0, std::nullopt)))));
   EXPECT_FALSE(IsValid(*move(mojom::DropTarget::NewFavorite(
                                  mojom::DropTargetFavorite::New("favorite", 0)),
                              kNotAnId)));
@@ -258,8 +258,8 @@ TEST(CluBridgeValidatorsTest, TabsBulkTakesOneToTwoHundredIds) {
   const auto move = [](std::string literal) {
     return mojom::TabsBulkInput::NewMove(mojom::TabsBulkInputMove::New(
         std::vector<std::string>{kId}, std::move(literal),
-        mojom::DropTarget::NewToday(mojom::DropTargetToday::New("today", kId, 0)),
-        std::nullopt, true, std::nullopt));
+        mojom::DropTarget::NewToday(mojom::DropTargetToday::New("today", kId, 0, std::nullopt)),
+        std::nullopt, true, std::nullopt, std::nullopt));
   };
   EXPECT_TRUE(IsValid(*move("move")));
   EXPECT_FALSE(IsValid(*move("archive")));
@@ -282,13 +282,16 @@ TEST(CluBridgeValidatorsTest, TabsOpenMenuAndHover) {
   EXPECT_FALSE(IsValid(*menu(
       std::nullopt, mojom::Anchor::NewPoint(mojom::Point::New(
                         std::numeric_limits<double>::quiet_NaN(), 0)))));
-  EXPECT_TRUE(IsValid(*mojom::TabsHoverInput::New(std::nullopt, nullptr, std::nullopt)));
+  EXPECT_TRUE(IsValid(*mojom::TabsHoverInput::New(std::nullopt, nullptr, std::nullopt,
+                                                  std::nullopt)));
   EXPECT_TRUE(IsValid(
-      *mojom::TabsHoverInput::New(kId, mojom::Rect::New(8, 100, 240, 30), true)));
+      *mojom::TabsHoverInput::New(kId, mojom::Rect::New(8, 100, 240, 30), true,
+                                  true)));
   EXPECT_FALSE(IsValid(*mojom::TabsHoverInput::New(
       kId, mojom::Rect::New(std::numeric_limits<double>::infinity(), 0, 1, 1),
-      std::nullopt)));
-  EXPECT_FALSE(IsValid(*mojom::TabsHoverInput::New(kNotAnId, nullptr, std::nullopt)));
+      std::nullopt, std::nullopt)));
+  EXPECT_FALSE(IsValid(*mojom::TabsHoverInput::New(kNotAnId, nullptr, std::nullopt,
+                                                   std::nullopt)));
 }
 
 TEST(CluBridgeValidatorsTest, FoldersAndSections) {
@@ -338,7 +341,7 @@ TEST(CluBridgeValidatorsTest, SettingsSet) {
       IsValid(*mojom::SettingsSetInput::New("tabs.archiveAfterHours", kId, "{")));
 }
 
-// M4: spaces, profiles, overlay.respond (window.newPrivate has no payload).
+// Spaces, profiles, overlay.respond (window.newPrivate has no payload).
 
 mojom::SpaceIconPtr Emoji(const std::string& value) {
   return mojom::SpaceIcon::NewEmoji(mojom::SpaceIconEmoji::New("emoji", value));
@@ -403,10 +406,12 @@ TEST(CluBridgeValidatorsTest, SpacesSetProfileMenusAndSwipe) {
       kNotAnId, mojom::Anchor::NewPoint(mojom::Point::New(1, 1)),
       std::nullopt)));
   EXPECT_TRUE(IsValid(*mojom::SpacesSwipeInput::New(
-      mojom::SpacesSwipeInputPhase::kUpdate, 40, 0, false)));
+      mojom::SpacesSwipeInputPhase::kUpdate, 40, 0, false, std::nullopt)));
+  EXPECT_FALSE(IsValid(*mojom::SpacesSwipeInput::New(
+      mojom::SpacesSwipeInputPhase::kEnd, 40, 0, false, kNotAnId)));
   EXPECT_FALSE(IsValid(*mojom::SpacesSwipeInput::New(
       mojom::SpacesSwipeInputPhase::kUpdate,
-      std::numeric_limits<double>::quiet_NaN(), 0, false)));
+      std::numeric_limits<double>::quiet_NaN(), 0, false, std::nullopt)));
 }
 
 TEST(CluBridgeValidatorsTest, ProfilesAndOverlayRespond) {
@@ -421,7 +426,7 @@ TEST(CluBridgeValidatorsTest, ProfilesAndOverlayRespond) {
   EXPECT_FALSE(IsValid(*mojom::OverlayRespondInput::New(kNotAnId, "true")));
 }
 
-// M9: download rows are addressed by a UUID v4 id only, never by a path.
+// Download rows are addressed by a UUID v4 id only, never by a path.
 TEST(CluBridgeValidatorsTest, DownloadActTakesOnlyARowId) {
   EXPECT_TRUE(IsValid(*mojom::DownloadActInput::New(
       kId, mojom::DownloadActInputAction::kOpen)));
@@ -435,7 +440,7 @@ TEST(CluBridgeValidatorsTest, DownloadActTakesOnlyARowId) {
       kBadUtf8, mojom::DownloadActInputAction::kPause)));
 }
 
-// M8: settings.open, browsingData.*, import.*, theme.*, shell.openNavHistory (history.open and onboarding.complete
+// settings.open, browsingData.*, import.*, theme.*, shell.openNavHistory (history.open and onboarding.complete
 // carry nothing a cap could refuse: no payload, and one bool).
 
 mojom::SpaceThemePtr Theme(std::vector<std::pair<double, double>> colors,
@@ -445,7 +450,7 @@ mojom::SpaceThemePtr Theme(std::vector<std::pair<double, double>> colors,
   for (const auto& [h, s] : colors) {
     list.push_back(mojom::ThemeColor::New(h, s));
   }
-  return mojom::SpaceTheme::New(std::move(list), intensity, grain);
+  return mojom::SpaceTheme::New(std::move(list), intensity, grain, std::nullopt);
 }
 
 TEST(CluBridgeValidatorsTest, ThemeSpaceThemesAndPicker) {
@@ -485,14 +490,24 @@ TEST(CluBridgeValidatorsTest, BrowsingDataAndImport) {
       kNotAnId, mojom::BrowsingDataClearInputRange::kHour, types())));
   EXPECT_TRUE(IsValid(*mojom::BrowsingDataOpenInput::New(std::nullopt)));
   EXPECT_FALSE(IsValid(*mojom::BrowsingDataOpenInput::New(kNotAnId)));
+  // Settings > Profiles names the profile its links open in.
+  EXPECT_TRUE(IsValid(*mojom::SettingsOpenBrowserInput::New(
+      mojom::SettingsOpenBrowserInputPage::kPasswords, kId)));
+  EXPECT_TRUE(IsValid(*mojom::SettingsOpenBrowserInput::New(std::nullopt, std::nullopt)));
+  EXPECT_FALSE(IsValid(*mojom::SettingsOpenBrowserInput::New(
+      mojom::SettingsOpenBrowserInputPage::kPasswords, kNotAnId)));
 
   auto chrome = [](const std::string& source, const std::string& dir, const std::string& space) {
     return mojom::ImportRunInput::NewChrome(
-        mojom::ImportRunInputChrome::New(source, dir, true, false, true, true, true, false, space));
+        mojom::ImportRunInputChrome::New(source, mojom::ImportRunInputChromeChannel::kBeta, dir, true, false,
+                                         std::nullopt, true, true, true, false, space));
   };
-  EXPECT_TRUE(IsValid(*chrome("chrome", "Default", kId)));
-  EXPECT_TRUE(IsValid(*chrome("chrome", "Profile 12", kId)));
-  for (const char* dir : {"../Chrome", "Profile 1/../..", "System Profile", "Profile 1234", "", kBadUtf8}) {
+  // Any folder Chrome can make passes (System Profile and Guest Profile are refused by the service).
+  for (const char* dir : {"Default", "Profile 12", "Profile 1234", "Work", "Caf\xc3\xa9"}) {
+    EXPECT_TRUE(IsValid(*chrome("chrome", dir, kId))) << dir;
+  }
+  for (const std::string& dir : std::vector<std::string>{"../Chrome", "Profile 1/../..", ".", "..", ".hidden", "", "a\x01b",
+                                std::string(kBadUtf8), std::string(256, 'a')}) {
     EXPECT_FALSE(IsValid(*chrome("chrome", dir, kId))) << dir;
   }
   EXPECT_FALSE(IsValid(*chrome("arc", "Default", kId)));
@@ -504,6 +519,27 @@ TEST(CluBridgeValidatorsTest, BrowsingDataAndImport) {
   };
   EXPECT_TRUE(IsValid(*arc("arc")));
   EXPECT_FALSE(IsValid(*arc("chrome")));
+  // The spaces to bring: at least one, short keys.
+  const auto spaces = [](std::vector<std::string> keys) {
+    auto input = mojom::ImportRunInputArc::New();
+    input->source = "arc";
+    input->spaces = std::move(keys);
+    return mojom::ImportRunInput::NewArc(std::move(input));
+  };
+  EXPECT_TRUE(IsValid(*spaces({"space:1"})));
+  EXPECT_FALSE(IsValid(*spaces({})));
+  EXPECT_FALSE(IsValid(*spaces({std::string(201, 'a')})));
+  // Another browser's profile takes the same folder names; a file or macOS's own browser only a space.
+  const auto browser = [](const std::string& dir) {
+    return mojom::ImportRunInput::NewBrowser(mojom::ImportRunInputBrowser::New(
+        "browser", mojom::ImportRunInputBrowserBrowser::kFirefox, dir, true, true, true, std::nullopt, true, true,
+        true, true, kId));
+  };
+  EXPECT_TRUE(IsValid(*browser("abcd1234.default-release")));
+  EXPECT_FALSE(IsValid(*browser("../abcd1234")));
+  EXPECT_TRUE(IsValid(*mojom::ImportRunInput::NewFile(mojom::ImportRunInputFile::New("file", false, kId))));
+  EXPECT_FALSE(IsValid(*mojom::ImportRunInput::NewFile(mojom::ImportRunInputFile::New("file", false, kNotAnId))));
+  EXPECT_TRUE(IsValid(*mojom::ImportRunInput::NewSystem(mojom::ImportRunInputSystem::New("system", kId))));
 }
 
 TEST(CluBridgeValidatorsTest, ShellWidthAndNavHistory) {
@@ -516,7 +552,7 @@ TEST(CluBridgeValidatorsTest, ShellWidthAndNavHistory) {
       mojom::ShellOpenNavHistoryInputDirection::kForward, mojom::Rect::New(1, nan, 3, 4))));
 }
 
-// M6 (docs/chromium/m6.md): split.*, media.*, peek.* and mini.*. The
+// split.*, media.*, peek.* and mini.*. The
 // cross-field rules zod refines (unique ids, no drop on itself, sizes summing
 // to 1) are the handlers' (clu_multitask_handlers.cc), tested in
 // CluSplitRulesTest.

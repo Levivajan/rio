@@ -129,7 +129,7 @@ void CluDownloadHandler::Act(mojom::DownloadActInputPtr input,
     return;
   }
   CluDownloads& downloads = window_->downloads();
-  // Rows are addressed by id only: a path never comes from the WebUI (docs/plan/06-engine.md 2.10).
+  // Rows are addressed by id only: a path never comes from the WebUI.
   const bool listed = std::ranges::any_of(
       downloads.Facts(), [&](const DownloadFacts& facts) {
         return !facts.hidden && facts.guid == input->id;

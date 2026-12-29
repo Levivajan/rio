@@ -1,8 +1,11 @@
 // Copyright 2026 The Rio Authors. All rights reserved.
 
+#include <algorithm>
 #include <cstdlib>
 #include <memory>
+#include <optional>
 #include <string>
+#include <vector>
 
 #include "base/strings/strcat.h"
 #include "base/test/run_until.h"
@@ -18,6 +21,8 @@
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/views/bubble_anchor_util_views.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
+#include "chrome/browser/ui/views/frame/contents_container_view.h"
+#include "chrome/browser/ui/views/frame/contents_web_view.h"
 #include "chrome/browser/ui/views/frame/multi_contents_view.h"
 #include "chrome/browser/ui/views/frame/toolbar_button_provider.h"
 #include "chrome/browser/ui/views/frame/top_container_view.h"
@@ -25,13 +30,18 @@
 #include "chrome/test/base/in_process_browser_test.h"
 #include "chrome/test/base/ui_test_utils.h"
 #include "clu/browser/commands/clu_command_routes.h"
+#include "clu/browser/model/clu_menu_items.h"
 #include "clu/browser/settings/clu_app_settings.h"
 #include "clu/browser/settings/clu_settings_registry.h"
+#include "clu/browser/site/clu_site_key.h"
+#include "clu/browser/ui/views/frame/clu_devtools_handle.h"
 #include "clu/browser/ui/views/frame/clu_layout.h"
 #include "clu/browser/ui/views/frame/clu_shell.h"
 #include "clu/browser/ui/views/frame/clu_shell_hooks.h"
 #include "clu/browser/ui/webui/clu_overlay_rects.h"
 #include "clu/browser/ui/webui/clu_tab_id.h"
+#include "clu/browser/ui/webui/clu_tab_menu.h"
+#include "clu/browser/ui/webui/clu_window_site.h"
 #include "clu/browser/ui/webui/clu_window_state.h"
 #include "clu/common/clu_urls.h"
 #include "components/infobars/content/content_infobar_manager.h"
@@ -59,11 +69,11 @@
 #include "ui/views/controls/webview/webview.h"
 #include "ui/views/test/views_test_utils.h"
 #include "ui/views/view.h"
+#include "ui/views/view_utils.h"
 #include "ui/views/widget/widget.h"
 #include "url/gurl.h"
 
-// The CluShell* checks of the M2 "Done when" row (docs/chromium/PLAN.md section 6), against the real frame and overlay
-// WebUIs over the real bridge.
+// The window shell, against the real frame and overlay WebUIs over the real bridge.
 namespace clu {
 namespace {
 
@@ -240,15 +250,34 @@ IN_PROC_BROWSER_TEST_F(CluShellBrowserTest, CluShellToolbarModeMovesThePageUnder
   WaitForSelector(shell().frame_contents(),
                   "[data-shell=\"toolbar\"] [data-shell=\"url-pill\"]");
 
-  std::unique_ptr<ui::MenuModel> menu = window_state().ToolbarMenuModel();
-  ASSERT_EQ(menu->GetItemCount(), 1u);
-  EXPECT_EQ(menu->GetLabelAt(0), u"Hide Toolbar");
-  menu->ActivatedAt(0);
+  // The field's right-click menu: Show Full URL, then Hide Toolbar.
+  CluTabMenu::Request address;
+  address.menu = "address";
+  auto labels = [&] {
+    std::vector<std::string> out;
+    for (const MenuItem& item :
+         window_state().tab_menu().Build(address, /*can_paste=*/false)) {
+      out.push_back(item.label);
+    }
+    return out;
+  };
+  EXPECT_EQ(labels().back(), "Hide Toolbar");
+  EXPECT_TRUE(std::ranges::contains(labels(), "Show Full URL"));
+  window_state().tab_menu().Run(address, kMenuFullUrl, std::string());
+  EXPECT_TRUE(CluAppSettings::Get()->GetBool(kToolbarFullUrlKey));
+  EXPECT_TRUE(std::ranges::contains(labels(), "Hide Full URL"));
+  window_state().tab_menu().Run(address, kMenuToolbar, std::string());
   EXPECT_FALSE(shell().chrome_state().toolbar);
   EXPECT_EQ(shell().layout().page_rect.y(), kCardInset);
   ExpectContentsAtPageRect();
-  EXPECT_EQ(window_state().ToolbarMenuModel()->GetLabelAt(0),
-            u"Show as Toolbar");
+  EXPECT_EQ(labels().back(), "Show as Toolbar");
+  EXPECT_FALSE(std::ranges::contains(labels(), "Hide Full URL"));
+
+  // The reload button's right-click menu runs only what it shows enabled: about:blank has no site to clear.
+  CluTabMenu::Request reload;
+  reload.menu = "reload";
+  EXPECT_EQ(EnabledLeaves(window_state().tab_menu().Build(reload, false)),
+            (std::vector<std::string>{kMenuReload, kMenuHardReload}));
 }
 
 // A text field in Clu's WebUIs (a rename field, the command bar input) gets the standard Cut, Copy and Paste
@@ -288,7 +317,9 @@ IN_PROC_BROWSER_TEST_F(CluShellBrowserTest,
   EXPECT_EQ(shell().layout().page_rect.x(), shell().layout().effective_width);
 
   const gfx::Size before = shell().layout().content_size;
-  browser()->GetWindow()->SetBounds(gfx::Rect(40, 40, 900, 640));
+  browser()->GetWindow()->SetBounds(
+      gfx::Rect(browser()->GetWindow()->GetBounds().origin(),
+                gfx::Size(900, 640)));
   EXPECT_TRUE(base::test::RunUntil([&] {
     views::test::RunScheduledLayout(&browser_view());
     return shell().layout().content_size != before;
@@ -303,7 +334,9 @@ IN_PROC_BROWSER_TEST_F(CluShellBrowserTest,
 
 // A toast showing through a resize moves with the window, at the rect the published state names for it.
 IN_PROC_BROWSER_TEST_F(CluShellBrowserTest, CluShellAToastFollowsAResize) {
-  browser()->GetWindow()->SetBounds(gfx::Rect(40, 40, 1100, 800));
+  browser()->GetWindow()->SetBounds(
+      gfx::Rect(browser()->GetWindow()->GetBounds().origin(),
+                gfx::Size(1100, 800)));
   ASSERT_TRUE(base::test::RunUntil([&] {
     views::test::RunScheduledLayout(&browser_view());
     return !shell().layout().content_size.IsEmpty();
@@ -315,7 +348,9 @@ IN_PROC_BROWSER_TEST_F(CluShellBrowserTest, CluShellAToastFollowsAResize) {
   EXPECT_EQ(shell().passive_rect_for_testing(0),
             ToastRect(shell().layout().page_rect, 1));
 
-  browser()->GetWindow()->SetBounds(gfx::Rect(40, 40, 1100, 500));
+  browser()->GetWindow()->SetBounds(
+      gfx::Rect(browser()->GetWindow()->GetBounds().origin(),
+                gfx::Size(1100, 500)));
   ASSERT_TRUE(base::test::RunUntil([&] {
     views::test::RunScheduledLayout(&browser_view());
     return shell().layout().content_size != before;
@@ -329,9 +364,13 @@ IN_PROC_BROWSER_TEST_F(CluShellBrowserTest, CluShellAToastFollowsAResize) {
 IN_PROC_BROWSER_TEST_F(CluShellBrowserTest,
                        CluShellTheToolbarPillShowsTheFullUrlWhenAsked) {
   const GURL url = embedded_test_server()->GetURL("/title1.html?q=1");
+  // 127.0.0.1 is a local site, so it starts in Developer Mode, whose strip takes the toolbar band's place (Toolbar.tsx).
+  const std::optional<std::string> site = SiteKey(url);
+  ASSERT_TRUE(site);
+  CluWindowSite::SetDevMode(*site, false);
   ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), url));
   const std::string host_text =
-      "document.querySelector('[data-shell=\"url-host\"]').textContent.trim()";
+      "document.querySelector('[data-shell=\"url-host\"]')?.textContent.trim() ?? ''";
   auto pill_shows = [&](const std::string& text) {
     return base::test::RunUntil([&] {
       return content::EvalJs(shell().frame_contents(), host_text)
@@ -391,6 +430,66 @@ IN_PROC_BROWSER_TEST_F(CluShellBrowserTest,
   DevToolsWindowTesting::CloseDevToolsWindowSync(devtools);
 }
 
+// Docked DevTools have a 10 pt handle beside the page, and dragging it moves
+// the frontend's own divider.
+IN_PROC_BROWSER_TEST_F(CluShellBrowserTest,
+                       CluShellDockedDevToolsHaveAHandleThatResizesThem) {
+  BrowserView* view = BrowserView::GetBrowserViewForBrowser(browser());
+  ContentsContainerView* container =
+      view->multi_contents_view()->GetActiveContentsContainerView();
+  CluDevToolsHandle* handle = nullptr;
+  for (views::View* child : container->children()) {
+    if (auto* found = views::AsViewClass<CluDevToolsHandle>(child)) {
+      handle = found;
+    }
+  }
+  ASSERT_TRUE(handle);
+  EXPECT_FALSE(handle->GetVisible());
+
+  DevToolsWindow* devtools = DevToolsWindowTesting::OpenDevToolsWindowSync(
+      tab_strip().GetActiveWebContents(), /*is_docked=*/true);
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    views::test::RunScheduledLayout(container);
+    return handle->GetVisible() && !handle->bounds().IsEmpty();
+  }));
+  const bool bottom = handle->side() == DevToolsSide::kBottom;
+  EXPECT_EQ(bottom ? handle->height() : handle->width(),
+            kDevToolsHandleThickness);
+  EXPECT_FALSE(container->contents_view()->bounds().Intersects(handle->bounds()));
+
+  // Pressed near its page edge and pulled 60 pt into the page: the page gives those 60 pt up.
+  const auto at = [&] { return bottom ? handle->y() : handle->x(); };
+  const bool left = handle->side() == DevToolsSide::kLeft;
+  const int before = at();
+  const int pull = left ? 60 : -60;
+  const gfx::Point press = bottom ? gfx::Point(handle->width() / 2, 2)
+                                  : gfx::Point(2, handle->height() / 2);
+  gfx::Point start = press;
+  views::View::ConvertPointToScreen(handle, &start);
+  const auto event = [&](ui::EventType type, int moved) {
+    // The handle moves under the pointer, so each event is placed from the screen.
+    gfx::Point point = start + (bottom ? gfx::Vector2d(0, moved)
+                                       : gfx::Vector2d(moved, 0));
+    views::View::ConvertPointFromScreen(handle, &point);
+    return ui::MouseEvent(type, point, point, base::TimeTicks::Now(),
+                          ui::EF_LEFT_MOUSE_BUTTON, ui::EF_LEFT_MOUSE_BUTTON);
+  };
+  ASSERT_TRUE(handle->OnMousePressed(event(ui::EventType::kMousePressed, 0)));
+  handle->OnMouseDragged(event(ui::EventType::kMouseDragged, pull / 2));
+  handle->OnMouseDragged(event(ui::EventType::kMouseDragged, pull));
+  handle->OnMouseReleased(event(ui::EventType::kMouseReleased, pull));
+  EXPECT_TRUE(base::test::RunUntil([&] {
+    views::test::RunScheduledLayout(container);
+    return std::abs(at() - (before + pull)) <= 1;
+  })) << before << " to " << at();
+
+  DevToolsWindowTesting::CloseDevToolsWindowSync(devtools);
+  EXPECT_TRUE(base::test::RunUntil([&] {
+    views::test::RunScheduledLayout(container);
+    return !handle->GetVisible();
+  }));
+}
+
 IN_PROC_BROWSER_TEST_F(CluShellBrowserTest,
                        CluShellNewTabOpensTheCommandBarAndEnterNavigates) {
   tab_strip().GetActiveWebContents()->Focus();
@@ -443,7 +542,7 @@ IN_PROC_BROWSER_TEST_F(CluShellBrowserTest,
 IN_PROC_BROWSER_TEST_F(CluShellBrowserTest,
                        CluShellSidebarToggleTweensThePageCard) {
   ExpectContentsAtPageRect();
-  // Cmd+S is the sidebar key; its main menu item carries sidebar.toggle's IDC_CLU_* id (docs/chromium/m5.md).
+  // Cmd+S is the sidebar key; its main menu item carries sidebar.toggle's IDC_CLU_* id.
   const int toggle = FindCommand("sidebar.toggle")->idc;
   ASSERT_TRUE(chrome::ExecuteCommand(browser(), toggle));
   EXPECT_TRUE(shell().chrome_state().sidebar_hidden);
@@ -514,6 +613,7 @@ IN_PROC_BROWSER_TEST_F(CluShellBrowserTest,
       browser(), embedded_test_server()->GetURL("/title1.html")));
   content::WebContents* page = tab_strip().GetActiveWebContents();
   CreateSimpleAlertInfoBar(
+      ConfirmInfoBarCreationAllowlist::GetPassKeyForTesting(),
       infobars::ContentInfoBarManager::FromWebContents(page),
       infobars::InfoBarDelegate::TEST_INFOBAR, /*vector_icon=*/nullptr,
       u"Clu tests", /*auto_expire=*/false, /*should_animate=*/false);

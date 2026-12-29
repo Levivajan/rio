@@ -1,4 +1,4 @@
-// clu://extensions logic (docs/plan/08-extensions.md F4): the chosen profile's extensions from state,
+// clu://extensions logic: the chosen profile's extensions from state,
 // and the actions on them. Sessions are lazy, so extensions.list wakes the chosen profile's session; its load then
 // arrives through state like every later change.
 import { useCallback, useEffect, useState } from 'react'

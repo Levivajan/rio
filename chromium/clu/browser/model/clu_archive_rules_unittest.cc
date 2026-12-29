@@ -8,7 +8,7 @@
 
 #include "testing/gtest/include/gtest/gtest.h"
 
-// archive-t1 and archive-t2 at the rule layer (src/main/archive/sweeper.test.ts, reopen.test.ts, mru.test.ts): every
+// The sweep and reopen cases at the rule layer (src/main/archive/sweeper.test.ts, reopen.test.ts, mru.test.ts): every
 // "Archive tabs after" choice on an injected clock, held tabs, negative idle, junk settings, splits, the closed stack.
 namespace clu {
 namespace {
@@ -30,7 +30,7 @@ class CluSweepTest : public testing::TestWithParam<int> {};
 
 TEST_P(CluSweepTest, JustUnderStaysAndTheThresholdArchives) {
   const int hours = GetParam();
-  const int64_t threshold = ArchiveAfterMs(hours);
+  const int64_t threshold = ArchiveAfterMs(hours).value();
   std::map<std::string, int64_t> first_seen;
   const std::vector<SweepTab> tabs = {
       Tab("under", kNow - threshold + 1), Tab("at", kNow - threshold),
@@ -88,10 +88,21 @@ TEST(CluArchiveRulesTest, ASplitArchivesAsOneUnitByItsNewestMember) {
 TEST(CluArchiveRulesTest, AnInvalidSettingReadsAsTwelveHours) {
   EXPECT_EQ(ArchiveAfterHours(std::nullopt), 12);
   EXPECT_EQ(ArchiveAfterHours(13), 12);
-  EXPECT_EQ(ArchiveAfterHours(-1), 12);
+  EXPECT_EQ(ArchiveAfterHours(-2), 12);
   EXPECT_EQ(ArchiveAfterHours(24.5), 12);
   EXPECT_EQ(ArchiveAfterHours(168), 168);
   EXPECT_EQ(ArchiveAfterMs(720), 720 * kHour);
+}
+
+TEST(CluArchiveRulesTest, AutoArchivedTextCounts) {
+  EXPECT_EQ(AutoArchivedText(1), "Auto archived 1 tab");
+  EXPECT_EQ(AutoArchivedText(12), "Auto archived 12 tabs");
+}
+
+TEST(CluArchiveRulesTest, NeverIsAChoiceWithNoThreshold) {
+  EXPECT_TRUE(IsArchiveAfterHours(kArchiveNever));
+  EXPECT_EQ(ArchiveAfterHours(kArchiveNever), kArchiveNever);
+  EXPECT_EQ(ArchiveAfterMs(kArchiveNever), std::nullopt);
 }
 
 TEST(CluArchiveRulesTest, ReasonsRoundTrip) {

@@ -36,6 +36,9 @@ class CluTabId : public content::WebContentsObserver,
   // WasRestored(), once: the page's first adoption after the restore takes it, so a later move between windows is a
   // plain move.
   static bool TakeRestored(content::WebContents* contents);
+  // True when the page's id came from its restored history, and still after TakeRestored() and a Set() that renames a
+  // restored copy. A page with no CluTabId yet answers from its history. False for a page the launch or Clu opened.
+  static bool FromHistory(content::WebContents* contents);
 
  private:
   friend class content::WebContentsUserData<CluTabId>;
@@ -51,6 +54,7 @@ class CluTabId : public content::WebContentsObserver,
 
   const std::string id_;
   bool restored_;
+  bool from_history_;
 
   WEB_CONTENTS_USER_DATA_KEY_DECL();
 };
@@ -70,6 +74,24 @@ class CluPlaceholder : public content::WebContentsUserData<CluPlaceholder> {
  private:
   friend class content::WebContentsUserData<CluPlaceholder>;
   explicit CluPlaceholder(content::WebContents* contents);
+
+  WEB_CONTENTS_USER_DATA_KEY_DECL();
+};
+
+// A page an extension made (chrome.tabs.create): never a placeholder, even as a new-tab page in a window that
+// has not read its rows yet. Only the user's own windows open placeholders.
+class CluExtensionTab : public content::WebContentsUserData<CluExtensionTab> {
+ public:
+  CluExtensionTab(const CluExtensionTab&) = delete;
+  CluExtensionTab& operator=(const CluExtensionTab&) = delete;
+  ~CluExtensionTab() override;
+
+  static void Mark(content::WebContents* contents);
+  static bool Is(content::WebContents* contents);
+
+ private:
+  friend class content::WebContentsUserData<CluExtensionTab>;
+  explicit CluExtensionTab(content::WebContents* contents);
 
   WEB_CONTENTS_USER_DATA_KEY_DECL();
 };

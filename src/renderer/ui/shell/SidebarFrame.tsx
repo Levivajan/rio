@@ -1,4 +1,4 @@
-// Sidebar wrapper slot (docs/plan/01-shell.md F3 and F11): slides the sidebar with the page card. Main
+// Sidebar wrapper slot: slides the sidebar with the page card. Main
 // tweens the page view on 16 ms ticks from windows[id].shell.sidebar.anim.startAt; this frame draws the same tick
 // (edgeAt), so the sidebar's right edge and the card's left edge move together. The card placeholder follows too.
 import { useLayoutEffect, useRef, type ReactNode } from 'react'

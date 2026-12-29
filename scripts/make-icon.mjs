@@ -1,4 +1,4 @@
-// App icon from assets/brand/clu-icon.svg (docs/plan/09-platform.md F12, docs/chromium/icons.md).
+// App icon from assets/brand/clu-icon.svg.
 // The brand SVG is the whole 1024 icon on Apple's macOS grid (an 824 pt body inset 100 with its own tile, shading and
 // shadow), so it is the master as it is; this renders the iconset sizes and build/icon.icns via iconutil. resvg draws
 // everything in it (blend modes, grain, blur) to within 1/255 of the artwork's PNG. System fonts are off.

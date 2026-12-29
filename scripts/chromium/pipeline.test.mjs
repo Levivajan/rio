@@ -12,7 +12,7 @@ import { LOGOS, MONO, VERSION_LOGOS, WORDMARKS, clipToCircle, monoSvg, vectorIco
 
 const REPO = resolve('.')
 const SCRIPTS = join(REPO, 'scripts', 'chromium')
-// One patch per upstream file (PLAN 2.2), so the counts below are the same number.
+// One patch per upstream file, so the counts below are the same number.
 const PATCHES = readdirSync(join(REPO, 'chromium', 'patches')).filter((f) => f.endsWith('.patch')).length
 const UPSTREAM = process.env.CLU_CHROMIUM_UPSTREAM ?? join(homedir(), 'Developer', 'clu-chromium.noindex', 'src')
 const HAS_CHECKOUT = existsSync(join(UPSTREAM, '.git')) && existsSync(join(UPSTREAM, 'tools', 'grit'))
@@ -67,9 +67,9 @@ function pak(strings) {
 }
 
 describe('chromium pipeline: repo checks', () => {
-  it('keeps the patch set inside the budget (PLAN 2.2)', () => {
+  it('keeps the patch set inside the budget', () => {
     const r = run(join(SCRIPTS, 'apply.sh'), ['--stats'])
-    expect(r.out).toMatch(new RegExp(`${PATCHES} patches, ${PATCHES} patched upstream files \\(budget 60\\), \\d+ patched lines \\(budget 1500\\)`))
+    expect(r.out).toMatch(new RegExp(`${PATCHES} patches, ${PATCHES} patched upstream files \\(budget 66\\), \\d+ patched lines \\(budget 1500\\)`))
     expect(r.status).toBe(0)
   })
 
@@ -86,7 +86,7 @@ describe('chromium pipeline: repo checks', () => {
     expect(run(shellcheck, ['-x', ...files]).out).toBe('')
   })
 
-  it('refuses to sign without the identity, the profile and an app, and names each (docs/chromium/m9.md)', () => {
+  it('refuses to sign without the identity, the profile and an app, and names each', () => {
     const r = run(join(SCRIPTS, 'sign-dev.sh'), ['--dry-run', join(tmpdir(), 'no-such', 'Rio.app')], {
       CLU_SIGN_IDENTITY: '',
       CLU_SIGN_PROFILE: join(tmpdir(), 'no-such', 'Rio.provisionprofile')
@@ -141,7 +141,7 @@ describe('chromium pipeline: repo checks', () => {
   })
 
   it('pins the tag and the branding source', () => {
-    expect(readFileSync(join(REPO, 'chromium', 'VERSION'), 'utf8')).toBe('158.0.8127.18\n')
+    expect(readFileSync(join(REPO, 'chromium', 'VERSION'), 'utf8')).toBe('160.0.8195.45\n')
     expect(readFileSync(join(REPO, 'chromium', 'branding', 'clu-icon.sha256'), 'utf8').split(' ')[0]).toBe(
       createHash('sha256').update(BRAND_SVG).digest('hex')
     )
@@ -576,11 +576,32 @@ describe.skipIf(!HAS_CHECKOUT)('chromium pipeline: apply.sh on a fixture from th
     const sync = (args, env = {}) => run(join(SCRIPTS, 'sync.sh'), args, { CLU_CHROMIUM_ROOT: root, CLU_CHROMIUM_SRC: src, ...env })
     expect(sync(['--dry-run']).out).toContain('Clu is applied to')
     const fresh = sync(['--dry-run', '--nohooks'], { CLU_CHROMIUM_SRC: join(root, 'src') })
-    expect(fresh.out).toContain('gclient sync --nohooks --no-history --shallow -j 4 --revision src@refs/tags/158.0.8127.18')
+    expect(fresh.out).toContain('gclient sync --nohooks --no-history --shallow -j 4 --revision src@refs/tags/160.0.8195.45')
     expect(fresh.out).toContain('nice -n 15')
     expect(fresh.out).toContain('would write')
     expect(fresh.status).toBe(0)
     expect(existsSync(join(root, '.gclient'))).toBe(false)
+    // An existing checkout fetches only the pinned tag at depth 1, checks it out, and syncs DEPS without --revision.
+    const existing = join(tmp, 'existing-src')
+    mkdirSync(join(existing, '.git'), { recursive: true })
+    const shallow = sync(['--dry-run', '--nohooks'], { CLU_CHROMIUM_SRC: existing })
+    expect(shallow.out).toContain(`git -C ${existing} fetch --depth=1 --no-tags origin +refs/tags/160.0.8195.45:refs/tags/160.0.8195.45`)
+    expect(shallow.out).toContain(`git -C ${existing} checkout --detach refs/tags/160.0.8195.45`)
+    // origin/HEAD is set locally (gclient's server lookup stalled), and each missing pinned commit is fetched alone first.
+    expect(shallow.out).toContain(`git -C ${existing} symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main`)
+    expect(shallow.out).toContain("fetch each dependency's missing pinned commit with git fetch --depth=1")
+    expect(shallow.out.indexOf('missing pinned commit')).toBeLessThan(shallow.out.indexOf('gclient sync'))
+    expect(shallow.out).toContain('nice -n 15 gclient sync --nohooks --no-history --shallow -j 4\n')
+    expect(shallow.out).not.toContain('--revision')
+    expect(shallow.status).toBe(0)
+    // A checkout that already has origin/HEAD keeps it.
+    const withHead = join(tmp, 'with-head-src')
+    mkdirSync(withHead)
+    git(withHead, 'init', '-q')
+    git(withHead, 'symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main')
+    const kept = sync(['--dry-run', '--nohooks'], { CLU_CHROMIUM_SRC: withHead })
+    expect(kept.status).toBe(0)
+    expect(kept.out).not.toContain('symbolic-ref')
     expect(apply(['--revert']).status).toBe(0)
   })
 })

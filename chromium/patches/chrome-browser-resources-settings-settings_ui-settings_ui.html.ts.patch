@@ -1,0 +1,54 @@
+diff --git a/chrome/browser/resources/settings/settings_ui/settings_ui.html.ts b/chrome/browser/resources/settings/settings_ui/settings_ui.html.ts
+index ea431500e65d875f7ecdcbf92ed36359a5518682..facff76ae8823835d8f3b3849f139abce6ed04ba 100644
+--- a/chrome/browser/resources/settings/settings_ui/settings_ui.html.ts
++++ b/chrome/browser/resources/settings/settings_ui/settings_ui.html.ts
+@@ -8,6 +8,36 @@ import type {SettingsUiElement} from './settings_ui.js';
+ 
+ export function getHtml(this: SettingsUiElement) {
+   return html`<!--_html_template_start_-->
++<!-- Clu: the header: a 45 px
++     bar, Rio's line glyph centered over the nav icons, an 18 px title at
++     x 53.5 and a 557 x 32 search. #toolbar outranks settings_ui.css. -->
++<style>
++  #toolbar {
++    --cr-toolbar-field-width: 557px;
++    --cr-toolbar-height: 45px;
++    /* cr-toolbar's title is 170% of this, 18px. */
++    font-size: calc(18px / 1.7);
++    min-height: 45px;
++  }
++  #toolbar:not([narrow])::part(search-field) {
++    height: 32px;
++  }
++  #toolbar > svg {
++    flex-shrink: 0;
++    height: 22px;
++    /* cr-toolbar pads 21px before it and 6px after: x 15.75 to 37.75. */
++    margin-inline: -5.25px 9.75px;
++    width: 22px;
++  }
++  #toolbar[narrow] > svg {
++    display: none;
++  }
++  @media (prefers-color-scheme: dark) {
++    #toolbar > svg {
++      color: white;
++    }
++  }
++</style>
+ <cr-toolbar id="toolbar" page-name="$i18n{settings}"
+     clear-label="$i18n{clearSearch}" autofocus
+     search-prompt="$i18n{searchPrompt}"
+@@ -17,6 +47,12 @@ export function getHtml(this: SettingsUiElement) {
+     @search-changed="${this.onSearchChanged_}" role="banner"
+     ?narrow="${this.narrow_}" @narrow-changed="${this.onToolbarNarrowChanged_}"
+     narrow-threshold="980" ?show-menu="${this.getLeftMenuHidden_()}">
++  <svg slot="product-logo" viewBox="0 0 24 24" aria-hidden="true"
++      fill="none" stroke="currentColor" stroke-width="1.7"
++      stroke-linecap="round" stroke-linejoin="round">
++    <circle cx="12" cy="12" r="8.6"></circle>
++    <path d="M3.6 10.7L5.0 11.2L6.5 11.3L7.9 11.0L9.4 10.4L10.8 9.6L12.2 8.8L13.7 8.2L15.1 7.9L16.6 8.0L18.0 8.5L19.4 9.2L20.2 9.6M3.6 13.6L5.0 13.5L6.5 13.7L7.9 14.3L9.4 14.9L10.8 15.7L12.2 16.2L13.7 16.5L15.1 16.4L16.6 16.0L18.0 15.4L19.4 14.7L20.2 14.3"></path>
++  </svg>
+ </cr-toolbar>
+ ${this.isSettingsSearch2026Enabled_ ? html`
+   <settings-search-dropdown .query="${this.lastSearchQuery_}">

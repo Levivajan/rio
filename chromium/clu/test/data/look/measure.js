@@ -1,6 +1,6 @@
 // Copyright 2026 The Rio Authors. All rights reserved.
 //
-// The M11 look probes (src/shared/look/targets.ts) read inside a Clu WebUI: the WebUI harness evaluates this file in
+// The look probes (src/shared/look/targets.ts) read inside a Clu WebUI: the WebUI harness evaluates this file in
 // the frame and overlay documents (e2e/chromium-webui/look.webui.ts), clu_browsertests through content::EvalJs
 // (clu_look_browsertest.cc), then call cluLookMeasure(probes). Running animations and transitions are finished
 // first, so every box is the state's resting one. Boxes are in the document's viewport, which is the window: both

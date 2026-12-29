@@ -1,0 +1,17 @@
+diff --git a/chrome/browser/sessions/session_restore.cc b/chrome/browser/sessions/session_restore.cc
+index dc66f4031d827e3f3b53fa38bd73bc37ab9f9a00..b0eb049b893c36bd5dccabfcfdb72f0c218c331d 100644
+--- a/chrome/browser/sessions/session_restore.cc
++++ b/chrome/browser/sessions/session_restore.cc
+@@ -1340,8 +1340,10 @@ class SessionRestoreImpl : public BrowserCollectionObserver {
+   void ProcessSavedGroup(Profile* profile,
+                          const tab_groups::LocalTabGroupID& local_id,
+                          std::optional<std::string> sync_id) {
+-    tab_groups::TabGroupSyncService* service =
+-        tab_groups::TabGroupSyncServiceFactory::GetForProfile(profile);
++    // Clu: its store keeps the tab groups (CluTabGroupMirror). Saving or
++    // connecting the session's copy waits for the saved groups to be read, and
++    // is a CHECK failure when the group has left the window by then.
++    tab_groups::TabGroupSyncService* service = nullptr;
+     if (!service) {
+       return;
+     }

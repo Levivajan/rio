@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Sparkle's side of Rio's updates without the Keychain (docs/chromium/m12.md). Sparkle's own generate_keys keeps the
+// Sparkle's side of Rio's updates without the Keychain. Sparkle's own generate_keys keeps the
 // private key in the login keychain; Rio keeps it in a file the release owner keeps (~/.clu/sparkle/ed25519.key), in the format
 // Sparkle's sign_update --ed-key-file reads: base64 of the 32-byte Ed25519 seed. Signatures are plain Ed25519 over
 // the archive's bytes, which is what Sparkle checks against SUPublicEDKey.
@@ -9,6 +9,8 @@
 //   node scripts/chromium/sparkle.mjs sign <file> --key <key>    prints the archive's sparkle:edSignature
 //   node scripts/chromium/sparkle.mjs appcast --out <xml> --archive <zip> --url <archive url> --version <v>
 //        --short <short version> --min-system <12.0> --key <key> [--from <existing xml>] [--keep 10]
+//   node scripts/chromium/sparkle.mjs verify <zip> --appcast <xml> --url <archive url> --pubkey <SUPublicEDKey>
+//        checks that the appcast's item for <archive url> has the archive's length and a signature the key verifies
 //   node scripts/chromium/sparkle.mjs serve --root <dir> [--port 0] [--log <file>]
 //        serves <dir> on 127.0.0.1 only (GET and HEAD, no dot files, nothing outside <dir>); prints "listening <port>"
 import { createPrivateKey, createPublicKey, generateKeyPairSync, sign, verify } from 'node:crypto'
@@ -82,20 +84,34 @@ export function isAllowedFeedUrl(text) {
 const VERSION = /^\d{1,9}(\.\d{1,9}){0,4}$/
 const escapeXml = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&apos;')
 
-/** One appcast <item>: CFBundleVersion as sparkle:version, the short version as the title. */
+/**
+ * The feed's short version: the short version with the publish time, "158.0.8127.18 from 2026-11-11 2330 UTC". Every
+ * Rio build shares Chromium's short version, and builds 1250 to 1341 show this string and remember a closed update card
+ * by it, so it differs per build. Builds 1360 and 1373 show it with " (build N)" after it, so it must not hold the
+ * build number; later builds show only its first word. Only letters, digits, dots, dashes and spaces, which all of
+ * them accept.
+ */
+export function feedShortVersion(short, date) {
+  const iso = date.toISOString()
+  return `${short} from ${iso.slice(0, 10)} ${iso.slice(11, 13)}${iso.slice(14, 16)} UTC`
+}
+
+/** One appcast <item>: CFBundleVersion as sparkle:version, feedShortVersion() as sparkle:shortVersionString and title. */
 export function appcastItem({ version, short, minSystem, url, length, signature, date = new Date() }) {
   if (!VERSION.test(version)) fail(`bad version '${version}' (CFBundleVersion, digits and dots)`)
   if (!VERSION.test(short)) fail(`bad short version '${short}' (CFBundleShortVersionString)`)
+  if (!(date instanceof Date) || Number.isNaN(date.getTime())) fail('bad publish date')
+  const shown = feedShortVersion(short, date)
   if (!VERSION.test(minSystem)) fail(`bad minimum system version '${minSystem}'`)
   if (!isAllowedFeedUrl(url)) fail(`the archive URL must be https, or http to this Mac: ${url}`)
   if (!Number.isSafeInteger(length) || length <= 0) fail(`bad archive length ${length}`)
   if (!/^[A-Za-z0-9+/]{86}==$/.test(signature)) fail('bad EdDSA signature')
   return [
     '    <item>',
-    `      <title>Rio ${escapeXml(short)}</title>`,
+    `      <title>Rio ${escapeXml(shown)}</title>`,
     `      <pubDate>${date.toUTCString()}</pubDate>`,
     `      <sparkle:version>${escapeXml(version)}</sparkle:version>`,
-    `      <sparkle:shortVersionString>${escapeXml(short)}</sparkle:shortVersionString>`,
+    `      <sparkle:shortVersionString>${escapeXml(shown)}</sparkle:shortVersionString>`,
     `      <sparkle:minimumSystemVersion>${escapeXml(minSystem)}</sparkle:minimumSystemVersion>`,
     `      <enclosure url="${escapeXml(url)}" length="${length}" type="application/octet-stream" sparkle:edSignature="${signature}"/>`,
     '    </item>'
@@ -110,6 +126,24 @@ export function appcastItems(xml) {
     if (version && VERSION.test(version)) items.push({ version, xml: m[0].replace(/^ */, '    ') })
   }
   return items
+}
+
+/** Why Sparkle would refuse the appcast's item for `url` (the archive `bytes`) under `publicKey`, or ''. */
+export function appcastArchiveProblem(xml, url, bytes, publicKey) {
+  const item = appcastItems(xml).find((i) => i.xml.includes(`url="${escapeXml(url)}"`))
+  if (!item) return `the appcast has no item for ${url}`
+  const length = /\slength="(\d{1,12})"/.exec(item.xml)?.[1]
+  if (Number(length) !== bytes.length) return `the appcast says the archive is ${length ?? 'no'} bytes, it is ${bytes.length}`
+  const signature = /sparkle:edSignature="([A-Za-z0-9+/]{86}==)"/.exec(item.xml)?.[1]
+  if (!signature) return 'the appcast item has no EdDSA signature'
+  const ok = (() => {
+    try {
+      return verifyBytes(publicKey, bytes, signature)
+    } catch {
+      return false
+    }
+  })()
+  return ok ? '' : `the archive's EdDSA signature does not verify with the key ${publicKey}`
 }
 
 /** The appcast with `item` first, an older item of the same version replaced, at most `keep` items. */
@@ -198,6 +232,13 @@ function main(argv) {
       console.log(`${basename(a.out)}: Rio ${a.short} (${a.version}), ${bytes.length} bytes, signed`)
       return
     }
+    case 'verify': {
+      for (const k of ['appcast', 'url', 'pubkey']) if (!a[k]) fail(`verify needs --${k}`)
+      const problem = appcastArchiveProblem(readFileSync(a.appcast, 'utf8'), a.url, readFileSync(a._[0] ?? fail('verify <zip>')), a.pubkey)
+      if (problem) fail(problem)
+      console.log(`${basename(a._[0])}: signed with ${a.pubkey}`)
+      return
+    }
     case 'serve': {
       const root = a.root ?? fail('serve --root <dir>')
       const log = a.log ? (line) => appendFileSync(a.log, `${line}\n`) : undefined
@@ -209,7 +250,7 @@ function main(argv) {
       return
     }
     default:
-      fail('usage: sparkle.mjs keygen|pubkey|sign|appcast|serve (see the header)')
+      fail('usage: sparkle.mjs keygen|pubkey|sign|appcast|verify|serve (see the header)')
   }
 }
 

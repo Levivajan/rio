@@ -36,10 +36,10 @@ base::FilePath HelperPath() {
 #endif
 }
 
-std::optional<std::string> RunHelper(std::vector<std::string> args) {
+AiAnswer RunHelper(std::vector<std::string> args) {
   const base::FilePath path = HelperPath();
   if (path.empty() || !base::PathExists(path)) {
-    return std::nullopt;
+    return {AiStatus::kNoModel, std::string()};
   }
   base::CommandLine command(path);
   for (const std::string& arg : args) {
@@ -48,31 +48,56 @@ std::optional<std::string> RunHelper(std::vector<std::string> args) {
   std::string out;
   int code = -1;
   // rio-ai exits on its own after 8 seconds at most.
-  if (!base::GetAppOutputWithExitCode(command, &out, &code) || code != 0) {
-    return std::nullopt;
+  if (!base::GetAppOutputWithExitCode(command, &out, &code)) {
+    return {AiStatus::kFailed, std::string()};
   }
-  if (out.size() > kMaxAnswer) {
-    out.resize(kMaxAnswer);
+  // Exit 2: no model on this Mac. Anything else but 0 (3: failed or past 8 seconds) is a one-off failure.
+  if (code != 0) {
+    return {code == 2 ? AiStatus::kNoModel : AiStatus::kFailed, std::string()};
   }
+  // A long answer is cut at a character, never inside one.
+  base::TruncateUTF8ToByteSize(out, kMaxAnswer, &out);
   if (!base::IsStringUTF8(out)) {
-    return std::nullopt;
+    return {AiStatus::kFailed, std::string()};
   }
   std::string line(base::TrimWhitespaceASCII(out, base::TRIM_ALL));
   if (line.empty()) {
+    return {AiStatus::kFailed, std::string()};
+  }
+  return {AiStatus::kAnswer, std::move(line)};
+}
+
+std::optional<std::string> AnswerText(AiAnswer answer) {
+  if (answer.status != AiStatus::kAnswer) {
     return std::nullopt;
   }
-  return line;
+  return std::move(answer.text);
 }
 
 }  // namespace
 
-void AskOnDeviceModel(std::vector<std::string> args, AiReply reply) {
+void AskOnDeviceModelWithStatus(std::vector<std::string> args,
+                                AiStatusReply reply) {
   base::ThreadPool::PostTaskAndReplyWithResult(
       FROM_HERE,
       {base::MayBlock(), base::WithBaseSyncPrimitives(),
        base::TaskPriority::USER_VISIBLE,
        base::TaskShutdownBehavior::CONTINUE_ON_SHUTDOWN},
       base::BindOnce(&RunHelper, std::move(args)), std::move(reply));
+}
+
+void ProbeOnDeviceModel(base::OnceCallback<void(bool)> reply) {
+  AskOnDeviceModelWithStatus(
+      {"probe"}, base::BindOnce(
+                     [](base::OnceCallback<void(bool)> reply, AiAnswer answer) {
+                       std::move(reply).Run(answer.status == AiStatus::kAnswer);
+                     },
+                     std::move(reply)));
+}
+
+void AskOnDeviceModel(std::vector<std::string> args, AiReply reply) {
+  AskOnDeviceModelWithStatus(std::move(args),
+                             base::BindOnce(&AnswerText).Then(std::move(reply)));
 }
 
 std::optional<std::string> CleanModelTitle(std::string_view answer,

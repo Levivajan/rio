@@ -49,6 +49,10 @@ body,
   box-shadow: 0 2px 6px var(--popover-shadow);
   animation: clu-toast-in 220ms cubic-bezier(0.2, 0.9, 0.3, 1) both;
 }
+/* The 7 px on the right are a button's; text alone keeps the left side's room. */
+.clu-toast > span:only-child {
+  margin-right: 7px;
+}
 .clu-toast > span {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -102,6 +106,10 @@ body,
 }
 .clu-toast .clu-toast-share:hover {
   background: #fff;
+}
+/* The panels' color: the space's tint over the surface. Opaque, as the overlay has no window behind it to blur. */
+:root {
+  --panel-bg: color-mix(in srgb, var(--tint) 30%, var(--surface));
 }
 .clu-command {
   position: fixed;

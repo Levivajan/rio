@@ -74,8 +74,9 @@ void CluPeekView::SetPageVisible(bool visible) {
   page_view_->SetVisible(visible);
   if (visible) {
     // Only once the view is in a widget does the native host exist to round.
-    page_view_->holder()->SetNativeViewCornerRadii(
-        gfx::RoundedCornersF(look::kPeekRadius));
+    // The bar covers the card's top corners, so the page is round at the bottom only.
+    page_view_->holder()->SetNativeViewCornerRadii(gfx::RoundedCornersF(
+        0, 0, look::kPeekRadius, look::kPeekRadius));
   }
   InvalidateLayout();
 }

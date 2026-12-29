@@ -52,6 +52,7 @@ std::optional<CluSwitcher::Session> CluSwitcher::Plan(int direction) {
   const int first = s.current.empty() ? 0 : 1;
   s.selected =
       direction >= 0 ? first : static_cast<int>(s.tab_ids.size()) - 1;
+  s.keys = s.selected;
   return s;
 }
 
@@ -66,6 +67,64 @@ void CluSwitcher::Start(int direction) {
   }
   hold_timer_.Start(FROM_HERE, kSwitcherHold,
                     base::BindOnce(&CluSwitcher::Show, base::Unretained(this)));
+}
+
+void CluSwitcher::Move(int direction) {
+  if (session_) {
+    Step(direction >= 0 ? 1 : -1);
+  }
+}
+
+void CluSwitcher::CloseSelected() {
+  if (!session_) {
+    return;
+  }
+  const int index = session_->selected;
+  const std::string id = session_->tab_ids[index];
+  session_->closed.push_back(id);
+  // The row may leave at once (TabRemoved) or after its page has unloaded; the card goes now either way.
+  delegate_->CloseTab(id);
+  TabRemoved(id);
+  if (!session_) {
+    return;
+  }
+  Session& s = *session_;
+  // Closing the tab on screen shows another one.
+  s.current = delegate_->CurrentTabId();
+  for (std::string& recent : delegate_->RecentTabs()) {
+    if (s.tab_ids.size() >= kSwitcherMax) {
+      break;
+    }
+    if (!std::ranges::contains(s.tab_ids, recent) &&
+        !std::ranges::contains(s.closed, recent)) {
+      s.tab_ids.push_back(std::move(recent));
+    }
+  }
+  if (std::ranges::all_of(s.tab_ids, [&](const std::string& tab) {
+        return tab == s.current;
+      })) {
+    End();
+    return;
+  }
+  s.selected = std::min(index, static_cast<int>(s.tab_ids.size()) - 1);
+  s.keys = s.selected;
+  if (s.shown) {
+    delegate_->ShowSwitcher(ViewOf(s));
+  }
+}
+
+void CluSwitcher::Point(std::string_view tab_id) {
+  if (!session_ || !session_->shown) {
+    return;
+  }
+  Session& s = *session_;
+  const auto it = std::ranges::find(s.tab_ids, tab_id);
+  const int index = static_cast<int>(it - s.tab_ids.begin());
+  if (it == s.tab_ids.end() || index == s.selected) {
+    return;
+  }
+  s.selected = index;
+  delegate_->ShowSwitcher(ViewOf(s));
 }
 
 void CluSwitcher::Jump(int direction) {
@@ -138,6 +197,7 @@ void CluSwitcher::TabRemoved(std::string_view tab_id) {
   if (s.tab_ids[s.selected] == s.current) {
     s.selected = (s.selected + 1) % static_cast<int>(s.tab_ids.size());
   }
+  s.keys = s.selected;
   if (s.shown) {
     delegate_->ShowSwitcher(ViewOf(s));
   }
@@ -161,7 +221,8 @@ void CluSwitcher::Show() {
 void CluSwitcher::Step(int direction) {
   Session& s = *session_;
   const int n = static_cast<int>(s.tab_ids.size());
-  s.selected = ((s.selected + direction) % n + n) % n;
+  s.keys = ((s.keys + direction) % n + n) % n;
+  s.selected = s.keys;
   if (s.shown) {
     delegate_->ShowSwitcher(ViewOf(s));
   }

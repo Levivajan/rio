@@ -2,7 +2,13 @@
 
 #include "clu/browser/site/clu_site_profile.h"
 
+#include <algorithm>
+#include <iterator>
 #include <memory>
+#include <set>
+#include <string>
+#include <utility>
+#include <vector>
 
 #include "base/memory/raw_ptr.h"
 #include "base/supports_user_data.h"
@@ -10,6 +16,7 @@
 #include "chrome/browser/profiles/profile_observer.h"
 #include "base/scoped_observation.h"
 #include "clu/browser/settings/clu_app_settings.h"
+#include "clu/browser/settings/clu_settings_registry.h"
 #include "clu/browser/site/clu_blocker.h"
 #include "clu/browser/site/clu_site_page.h"
 #include "clu/browser/site/clu_site_service.h"
@@ -40,7 +47,8 @@ class CluSiteProfileData : public base::SupportsUserData::Data,
             g_clock_for_testing)),
         blocker_(std::make_unique<CluBlocker>(profile, site_.get())),
         profile_(profile),
-        tweaks_enabled_(CluSitePage::TweaksEnabled()) {
+        tweaks_enabled_(CluSitePage::TweaksEnabled()),
+        light_sites_(CluSitePage::LightSites()) {
     observation_.Observe(profile);
     site_->AddObserver(this);
     // CluAppSettings never goes (a NoDestructor), so the observation may outlive nothing.
@@ -67,10 +75,17 @@ class CluSiteProfileData : public base::SupportsUserData::Data,
     CluSitePage::OnTweakChanged(profile_, site);
   }
 
-  // CluAppSettings::Observer: any global setting; only a flip of tweaks.enabled reaches the pages.
+  // CluAppSettings::Observer: any global setting; only a flip of tweaks.enabled reaches the pages, and the blocker takes
+  // its switches and My filters.
   void OnAppSettingsChanged() override {
+    if (shut_down_) {
+      return;
+    }
+    blocker_->SetSwitches(CluBlocker::SwitchesFromSettings());
+    blocker_->SetMyFilters(CluBlocker::MyFiltersFromSettings());
+    ReloadLightSites();
     const bool enabled = CluSitePage::TweaksEnabled();
-    if (enabled == tweaks_enabled_ || shut_down_) {
+    if (enabled == tweaks_enabled_) {
       return;
     }
     tweaks_enabled_ = enabled;
@@ -78,11 +93,30 @@ class CluSiteProfileData : public base::SupportsUserData::Data,
   }
 
  private:
+  // The pages of a site that joined or left the list of sites kept light load again. Turning Dark websites off leaves
+  // every page as it is: what keeps a page light does nothing then.
+  void ReloadLightSites() {
+    std::set<std::string> now = CluSitePage::LightSites();
+    if (now == light_sites_) {
+      return;
+    }
+    std::vector<std::string> changed;
+    if (CluAppSettings::Get()->GetBool(kDarkWebsitesKey)) {
+      std::ranges::set_symmetric_difference(now, light_sites_,
+                                            std::back_inserter(changed));
+    }
+    light_sites_ = std::move(now);
+    for (const std::string& site : changed) {
+      CluSitePage::ReloadSite(profile_, site);
+    }
+  }
+
   std::unique_ptr<CluSiteService> site_;
   std::unique_ptr<CluBlocker> blocker_;
   raw_ptr<Profile> profile_;
   bool shut_down_ = false;
   bool tweaks_enabled_;
+  std::set<std::string> light_sites_;
   base::ScopedObservation<Profile, ProfileObserver> observation_{this};
   base::ScopedObservation<CluAppSettings, CluAppSettings::Observer>
       settings_observation_{this};

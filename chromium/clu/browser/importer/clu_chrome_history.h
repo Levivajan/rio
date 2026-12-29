@@ -11,7 +11,7 @@
 #include "base/files/file_path.h"
 #include "base/functional/callback.h"
 
-// The Chrome History reader (docs/plan/07-data.md and R8). Chrome keeps History locked while it runs, so the file and
+// The Chrome History reader. Chrome keeps History locked while it runs, so the file and
 // its journal or WAL are copied into a fresh directory under `tmp_root` (made if missing) and only the copy is
 // opened; the copy is removed before it returns. A running Chrome commits history every few seconds: a copy during
 // which the files changed is taken again (three tries), and a copy that fails SQLite's quick_check is an unreadable
@@ -53,6 +53,10 @@ struct HistoryReadResult {
 
 // Unix ms to Chrome's time (microseconds since 1601).
 int64_t ToChromeTime(int64_t ms);
+
+// Copies a SQLite file and its journal or WAL to `copy`; false when a copy failed or the source changed on every one of
+// three tries. Every import reader that opens another browser's database opens such a copy.
+bool CopyImportDatabase(const base::FilePath& file, const base::FilePath& copy);
 
 HistoryReadResult ReadChromeHistory(const base::FilePath& history_path,
                                     int64_t now_ms,

@@ -16,7 +16,7 @@
 class HostContentSettingsMap;
 
 // Site permissions for Site controls and Rio's settings (permission.list, permission.set and permission.clear in
-// src/shared/ipc/capabilities.ts; docs/chromium/fixes.md). Chromium keeps every decision in the profile's
+// src/shared/ipc/capabilities.ts). Chromium keeps every decision in the profile's
 // HostContentSettingsMap: its prompts write there, chrome://settings/content reads and writes there, and so do
 // these. Nothing is stored twice.
 namespace clu {

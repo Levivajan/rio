@@ -1,0 +1,67 @@
+/* The Peek's bar (PeekBar.tsx): the card's top strip, above the Peek page. */
+.clu-peek-bar {
+  position: absolute;
+  inset: 0 0 auto 0;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 8px;
+  border-bottom: 1px solid var(--divider);
+  background: var(--page-bg);
+  color: var(--label);
+  user-select: none;
+}
+/* Equal sides keep the site centered in the card. */
+.clu-peek-bar-nav,
+.clu-peek-bar-end {
+  flex: none;
+  width: 88px;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+.clu-peek-bar-end {
+  justify-content: flex-end;
+}
+.clu-peek-bar .clu-peek-bar-button {
+  width: 28px;
+  height: 24px;
+  border-radius: 6px;
+  color: inherit;
+}
+.clu-peek-bar .clu-peek-bar-button:disabled {
+  opacity: 0.35;
+}
+/* The blocked pop-ups sign (BlockedPopupsSign) stands left of Copy link, at the bar's size. */
+.clu-peek-bar .clu-url-sign .clu-url-action {
+  width: 28px;
+  height: 24px;
+  border-radius: 6px;
+  color: inherit;
+}
+.clu-peek-bar-site {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-align: center;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12.5px;
+  font-weight: 590;
+}
+.clu-peek-bar-rest {
+  font-weight: 400;
+  opacity: 0.6;
+}
+/* A tooltip opens beside its button: below the bar the page view would cover it. */
+.clu-peek-bar .clu-tooltip {
+  top: 50%;
+  left: calc(100% + 6px);
+  transform: translateY(-50%);
+  z-index: 1;
+}
+.clu-peek-bar-end .clu-tooltip {
+  left: auto;
+  right: calc(100% + 6px);
+}

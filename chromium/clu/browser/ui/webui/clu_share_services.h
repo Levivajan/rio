@@ -22,7 +22,7 @@ class Rect;
 
 namespace clu {
 
-// A row menu's Share ▸ (docs/chromium/parity-sidebar.md): macOS's sharing services for a link (Mail, Messages,
+// A row menu's Share ▸: macOS's sharing services for a link (Mail, Messages,
 // AirDrop, Notes…), by name, at most 12. Empty off macOS and for a link that is not http(s).
 std::vector<std::string> ShareServiceNames(const GURL& url);
 // Hands the link to the service at `index` of ShareServiceNames(url); false when that service is gone.

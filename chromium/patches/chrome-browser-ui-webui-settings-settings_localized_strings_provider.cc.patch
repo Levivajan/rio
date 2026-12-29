@@ -1,8 +1,53 @@
 diff --git a/chrome/browser/ui/webui/settings/settings_localized_strings_provider.cc b/chrome/browser/ui/webui/settings/settings_localized_strings_provider.cc
-index c14a8b0fb5f2b4804462d61db840690e6f2644a9..6239550098a8cd907e710347167aee7ea4c47932 100644
+index 417b0088bfee2aaebd3ce51f478fd1e124a94eb8..e508b71978486b7794082fd092ed4296a98e1235 100644
 --- a/chrome/browser/ui/webui/settings/settings_localized_strings_provider.cc
 +++ b/chrome/browser/ui/webui/settings/settings_localized_strings_provider.cc
-@@ -547,6 +547,9 @@ void AddAiStrings(content::WebUIDataSource* html_source) {
+@@ -17,6 +17,7 @@
+ #include "base/json/json_writer.h"
+ #include "base/strings/escape.h"
+ #include "base/strings/string_number_conversions.h"
++#include "base/strings/string_util.h"
+ #include "base/strings/utf_string_conversions.h"
+ #include "build/branding_buildflags.h"
+ #include "build/build_config.h"
+@@ -115,6 +116,7 @@
+ #include "components/sync/service/sync_service_utils.h"
+ #include "components/sync/service/sync_user_settings.h"
+ #include "components/translate/core/common/translate_features.h"
++#include "components/version_info/version_info.h"
+ #include "components/web_distiller/core/web_distiller_features.h"
+ #include "components/zoom/page_zoom_constants.h"
+ #include "content/public/browser/web_ui_data_source.h"
+@@ -178,6 +180,14 @@
+ #include "device/vr/public/cpp/features.h"
+ #endif
+ 
++#if BUILDFLAG(IS_MAC)
++// Clu: Rio's version with its build (clu/browser/ui/webui/clu_crash_notice.h),
++// declared here so this target needs no dependency on Rio.
++namespace clu {
++std::string FullVersion();
++}  // namespace clu
++#endif
++
+ namespace settings {
+ namespace {
+ 
+@@ -351,6 +361,13 @@ void AddAboutStrings(content::WebUIDataSource* html_source, Profile* profile) {
+ #endif
+ 
+   std::u16string browser_version = VersionUI::GetAnnotatedVersionStringForUi();
++#if BUILDFLAG(IS_MAC)
++  // Clu: every Rio build shares Chromium's version, so About names the build
++  // as the update card and the bug form do: "158.0.8127.18 (8127.18.1360)".
++  base::ReplaceFirstSubstringAfterOffset(
++      &browser_version, 0, base::UTF8ToUTF16(version_info::GetVersionNumber()),
++      base::UTF8ToUTF16(clu::FullVersion()));
++#endif
+ 
+   html_source->AddString("aboutBrowserVersion", browser_version);
+   html_source->AddString(
+@@ -538,6 +555,9 @@ void AddAiStrings(content::WebUIDataSource* html_source) {
  #endif
    };
    html_source->AddLocalizedStrings(kLocalizedStrings);
@@ -12,24 +57,24 @@ index c14a8b0fb5f2b4804462d61db840690e6f2644a9..6239550098a8cd907e710347167aee7e
    html_source->AddLocalizedString("aiPageTitle",
                                    features::IsWebuiRefresh2026Enabled()
                                        ? IDS_SETTINGS_AI_PAGE_TITLE
-@@ -2485,7 +2488,8 @@ std::string GetPeopleSignInPromptSecondaryWithAccount(Profile* profile) {
+@@ -2460,7 +2480,8 @@ std::string GetPeopleSignInPromptSecondaryWithAccount(Profile* profile) {
  void AddPeopleStrings(content::WebUIDataSource* html_source, Profile* profile) {
    static constexpr webui::LocalizedString kLocalizedStrings[] = {
        // Top level people strings:
 -      {"peoplePageTitle", IDS_SETTINGS_PEOPLE},
-+      // Clu: the section keeps the profile and import rows (docs/chromium/m12.md).
++      // Clu: the section keeps the profile and import rows.
 +      {"peoplePageTitle", IDS_OVERFLOW_MENU_ITEM_TEXT_PROFILE},
        {"syncSettingsSavedToast", IDS_SETTINGS_SYNC_SETTINGS_SAVED_TOAST_LABEL},
        {"manageGoogleAccount", IDS_SETTINGS_MANAGE_GOOGLE_ACCOUNT},
        {"syncAndNonPersonalizedServices",
-@@ -3098,9 +3102,8 @@ void AddSearchInSettingsStrings(content::WebUIDataSource* html_source) {
+@@ -3067,9 +3088,8 @@ void AddSearchInSettingsStrings(content::WebUIDataSource* html_source) {
    };
    html_source->AddLocalizedStrings(kLocalizedStrings);
  
 -  std::u16string help_text = l10n_util::GetStringFUTF16(
 -      IDS_SETTINGS_SEARCH_NO_RESULTS_HELP, chrome::kSettingsSearchHelpURL);
 -  html_source->AddString("searchNoResultsHelp", help_text);
-+  // Clu: no link to Google's Chrome help center (docs/chromium/fixes.md).
++  // Clu: no link to Google's Chrome help center.
 +  html_source->AddString("searchNoResultsHelp", std::u16string());
  }
  

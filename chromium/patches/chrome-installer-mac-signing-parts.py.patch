@@ -6,7 +6,7 @@ index 0a3ba9233e99ef67afa8ea34d937f77032964852..cb00b65ea3d57ffbac40aee75e148060
              sign_with_identifier=True,
              verify_options=verify_options,
          ),
-+        # Clu: the Dock tile plug-in, a loadable bundle (docs/chromium/icons.md).
++        # Clu: the Dock tile plug-in, a loadable bundle.
 +        'dock-tile-plugin': CodeSignedProduct(
 +            '{.app_product}.app/Contents/PlugIns/RioDockTile.docktileplugin'.format(
 +                config

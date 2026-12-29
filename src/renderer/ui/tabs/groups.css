@@ -1,0 +1,124 @@
+/* Tab groups and the container mark. The nine colors are Chromium's names for its
+   group colors, in tones that read on the light and dark sidebar. */
+:root {
+  --group-grey: #6b7076;
+  --group-blue: #2f6fe4;
+  --group-red: #d9433b;
+  --group-yellow: #d99a00;
+  --group-green: #2f8f4e;
+  --group-pink: #d0438f;
+  --group-purple: #8b4be0;
+  --group-cyan: #12889c;
+  --group-orange: #e0701c;
+}
+:root[data-theme='dark'] {
+  --group-grey: #a5abb2;
+  --group-blue: #82aaff;
+  --group-red: #ff8a80;
+  --group-yellow: #ffd54f;
+  --group-green: #7bd596;
+  --group-pink: #ff8fc7;
+  --group-purple: #c39bff;
+  --group-cyan: #6fd3e3;
+  --group-orange: #ffac6b;
+}
+[data-group-color='grey'] { --group-color: var(--group-grey); }
+[data-group-color='blue'] { --group-color: var(--group-blue); }
+[data-group-color='red'] { --group-color: var(--group-red); }
+[data-group-color='yellow'] { --group-color: var(--group-yellow); }
+[data-group-color='green'] { --group-color: var(--group-green); }
+[data-group-color='pink'] { --group-color: var(--group-pink); }
+[data-group-color='purple'] { --group-color: var(--group-purple); }
+[data-group-color='cyan'] { --group-color: var(--group-cyan); }
+[data-group-color='orange'] { --group-color: var(--group-orange); }
+
+.clu-group-dot {
+  flex: none;
+  box-sizing: border-box;
+  width: var(--fav);
+  height: var(--fav);
+  border: 3px solid transparent;
+  border-radius: 50%;
+  background: var(--group-color) padding-box;
+}
+/* A closed group's dot has a ring, so the state shows without the count too. */
+.clu-group-row[data-collapsed='true'] > .clu-group-dot {
+  border-width: 5px;
+  box-shadow: inset 0 0 0 1.5px var(--group-color);
+}
+.clu-group-row > .clu-row-title,
+.clu-group-row > .clu-rename-field {
+  flex: 1;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+.clu-group-count {
+  flex: none;
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  opacity: 0.6;
+}
+.clu-group-row .clu-icon-button.clu-row-close {
+  width: 0;
+  overflow: hidden;
+  opacity: 0;
+}
+.clu-group-row:hover .clu-icon-button.clu-row-close,
+.clu-group-row:focus-visible .clu-icon-button.clu-row-close {
+  width: var(--close-box);
+  opacity: 1;
+}
+.clu-group-row:hover > .clu-group-count {
+  display: none;
+}
+
+/* The bar down the left of an open group's rows. It reaches over the gap below, so the rows read as one block. */
+.clu-group-rows {
+  display: contents;
+}
+.clu-row[data-in-group]::after {
+  content: '';
+  position: absolute;
+  left: -9px;
+  top: 0;
+  bottom: calc(var(--row-pitch-gap) * -1);
+  width: 2px;
+  border-radius: 1px;
+  background: var(--group-color);
+  opacity: 0.7;
+  pointer-events: none;
+}
+.clu-row[data-in-group='last']::after {
+  bottom: 4px;
+}
+
+.clu-row.clu-group-row[data-drop-into]::before {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  top: calc(var(--row-pitch-gap) / -2);
+  bottom: calc(var(--row-pitch-gap) / -2);
+  left: calc((var(--sidebar-inset) + var(--row-indent, 0px)) * -1);
+  right: calc(var(--sidebar-inset) * -1);
+  background: var(--accent);
+}
+
+/* The container a tab is in: a bar in its color at the row's right end, before the controls. */
+.clu-row-container {
+  flex: none;
+  width: 3px;
+  height: 14px;
+  border-radius: 1.5px;
+  background: var(--group-color);
+}
+/* On a favorite's tile: the same bar along the bottom edge. */
+.clu-favorite-container {
+  position: absolute;
+  left: 50%;
+  bottom: 4px;
+  width: 14px;
+  height: 3px;
+  margin-left: -7px;
+  border-radius: 1.5px;
+  background: var(--group-color);
+}

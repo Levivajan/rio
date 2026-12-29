@@ -2,8 +2,8 @@
 import { describe, expect, it } from 'vitest'
 import { colorRgb, defaultThemeFor, hexToRgb, mixRgb, rgbToHex, rgbToHsl, themeStops, type Rgb } from '../../../shared/theme/space'
 import type { SpaceTheme } from '../../../shared/theme/types'
-import { GRAIN_TILE, grainPixels, seededRandom } from './grain'
-import { frameLayer, mainTint, selectionTint, sidebarTint, strongAccent, type LayerInput, type LayerSpace } from './layer'
+import { GRAIN_TILE, grainAlpha, grainPixels, seededRandom } from './grain'
+import { frameLayer, mainTint, spaceLook, selectionTint, sidebarTint, strongAccent, type LayerInput, type LayerSpace } from './layer'
 
 const ember: SpaceTheme = { colors: [{ h: 12, s: 0.82 }, { h: 36, s: 0.88 }], intensity: 1, grain: 0.4 }
 const a: LayerSpace = { theme: null, color: 'blue' }
@@ -16,11 +16,34 @@ describe('frameLayer', () => {
     expect(frameLayer(base).stops).toEqual(hex(themeStops(defaultThemeFor('blue'), 'light', true)))
     const dark = frameLayer({ ...base, active: b, resolved: 'dark' })
     expect(dark.stops).toEqual(hex(themeStops(ember, 'dark')))
-    // Opaque in every state (M11): the tint never shows the desktop.
+    // Opaque in every state: the tint never shows the desktop.
     expect(dark).toMatchObject({ alpha: 1, grain: 0.4 })
     expect(frameLayer({ ...base, focused: false }).alpha).toBe(1)
     expect(frameLayer({ ...base, reduceTransparency: true }).alpha).toBe(1)
     expect(frameLayer({ ...base, active: undefined }).stops).toHaveLength(3)
+  })
+
+  // A row written by a grain-only (or intensity-only) edit keeps the default's colors and its legacy tint.
+  it('a theme row with the default\'s colors paints the untouched tint with its own grain, in light and dark', () => {
+    for (const resolved of ['light', 'dark'] as const) {
+      const row: SpaceTheme = { ...defaultThemeFor('indigo'), grain: 0.4 }
+      const layer = frameLayer({ ...base, resolved, active: { theme: row, color: 'indigo' } })
+      expect(layer.stops).toEqual(frameLayer({ ...base, resolved, active: { theme: null, color: 'indigo' } }).stops)
+      expect(layer.grain).toBe(0.4)
+    }
+    // The same colors under another named color are just a theme: they follow the color wheel.
+    const other = frameLayer({ ...base, resolved: 'dark', active: { theme: defaultThemeFor('indigo'), color: 'red' } })
+    expect(other.stops).toEqual(hex(themeStops(defaultThemeFor('indigo'), 'dark')))
+  })
+
+  // A color-only patch keeps the theme object, so the cache must not serve the old color's legacy parts.
+  it('a color change under the same theme object repaints from the new color', () => {
+    const row: SpaceTheme = { ...defaultThemeFor('indigo'), grain: 0.3 }
+    const indigo = frameLayer({ ...base, resolved: 'dark', active: { theme: row, color: 'indigo' } })
+    expect(indigo.stops).toEqual(hex(themeStops(defaultThemeFor('indigo'), 'dark', true)))
+    const red = frameLayer({ ...base, resolved: 'dark', active: { theme: row, color: 'red' } })
+    expect(red.stops).toEqual(hex(themeStops(defaultThemeFor('indigo'), 'dark')))
+    expect(frameLayer({ ...base, resolved: 'dark', active: { theme: row, color: 'indigo' } }).stops).toEqual(indigo.stops)
   })
 
   it('interpolates stops, alpha and grain by the swipe fraction', () => {
@@ -28,7 +51,7 @@ describe('frameLayer', () => {
     const to = themeStops(ember, 'light')
     const half = frameLayer({ ...base, swipe: { target: b, fraction: 0.5 } })
     expect(half.stops).toEqual(from.map((c, i) => rgbToHex(mixRgb(c, to[i] as Rgb, 0.5))))
-    expect(half.grain).toBe(0.325)
+    expect(half.grain).toBe(0.2)
     expect(half.alpha).toBe(1)
     // The direction's sign does not matter; past the end clamps at the target.
     expect(frameLayer({ ...base, swipe: { target: b, fraction: -0.5 } })).toEqual(half)
@@ -122,5 +145,42 @@ describe('sidebarTint', () => {
   it('is the middle stop, or the corners\' midpoint with three colors', () => {
     expect(sidebarTint(['#000000', '#808080', '#ffffff'], 2)).toBe('#808080')
     expect(sidebarTint(['#000000', '#123456', '#ffffff'], 3)).toBe(rgbToHex(mixRgb([0, 0, 0], [255, 255, 255], 0.5)))
+  })
+})
+
+describe('spaceLook (onboarding draws the space as the frame will)', () => {
+  it('takes the frame layer\'s stops and the grain layer\'s opacity, in light and dark', () => {
+    for (const resolved of ['light', 'dark'] as const) {
+      const look = spaceLook(b, resolved)
+      const layer = frameLayer({ ...base, active: b, resolved })
+      expect(look.stops).toEqual(layer.stops)
+      expect(look.grainOpacity).toBe(grainAlpha(0.4))
+      expect(look.colors).toBe(2)
+    }
+    expect(spaceLook(b, 'light').stops).not.toEqual(spaceLook(b, 'dark').stops)
+  })
+
+  it('moves with the grain alone: the stops stay, the grain layer follows at once', () => {
+    const none = spaceLook({ ...b, theme: { ...ember, grain: 0 } }, 'dark')
+    const full = spaceLook({ ...b, theme: { ...ember, grain: 1 } }, 'dark')
+    expect(full.stops).toEqual(none.stops)
+    expect(none.grainOpacity).toBe(grainAlpha(0))
+    expect(full.grainOpacity).toBe(grainAlpha(1))
+    expect(full.grainOpacity).toBeGreaterThan(none.grainOpacity)
+  })
+
+  it('a space with no theme row draws the legacy default with its default grain; three colors take the corners', () => {
+    const legacy = spaceLook(a, 'light')
+    expect(legacy.stops).toEqual(hex(themeStops(defaultThemeFor('blue'), 'light', true)))
+    expect(legacy.grainOpacity).toBe(grainAlpha(defaultThemeFor('blue').grain))
+    expect(legacy.colors).toBe(0)
+    const three: SpaceTheme = { ...ember, colors: [...ember.colors, { h: 200, s: 0.5 }] }
+    expect(spaceLook({ theme: three, color: 'red' }, 'light').colors).toBe(3)
+  })
+
+  it('junk grain draws the least grain rather than nothing or a crash', () => {
+    const look = spaceLook({ theme: { ...ember, grain: Number.NaN }, color: 'red' }, 'light')
+    expect(look.grainOpacity).toBe(grainAlpha(0))
+    expect(look.stops).toHaveLength(3)
   })
 })

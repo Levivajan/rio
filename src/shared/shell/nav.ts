@@ -1,4 +1,4 @@
-// Navigation controls (docs/plan/01-shell.md F7): history menu rows and the back/forward long press.
+// Navigation controls: history menu rows and the back/forward long press.
 // Pure; used by the UI (NavButtons) and the overlay (NavHistoryMenu).
 import type { NavHistoryRow } from '../ipc/engine'
 import { isAllowedTabUrl } from '../url'

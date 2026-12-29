@@ -4,16 +4,16 @@ import { applyPatch, defaultState, defaultTabState, defaultWindowState, delIn, s
 const ID = '11111111-1111-4111-8111-111111111111'
 
 describe('composed defaults', () => {
-  it('give a tab every field of PLAN 6', () => {
+  it('give a tab every field of the state shape', () => {
     const t = defaultTabState({ id: ID, profileId: ID, spaceId: ID, section: 'today', url: 'https://a.test' })
     const fields = [
       'lifecycle', 'pendingUrl', 'loading', 'progress', 'canGoBack', 'canGoForward', 'audible', 'zoomFactor', 'find', 'issue', 'security', 'fullscreen', 'unresponsive',
-      'id', 'profileId', 'spaceId', 'section', 'parentId', 'url', 'pinnedUrl', 'offPinned', 'title', 'titleOverride', 'subtitle', 'favicon', 'iconColor', 'unreadBadge', 'customIcon', 'muted', 'lastActiveAt', 'splitId', 'internal',
+      'id', 'profileId', 'spaceId', 'section', 'parentId', 'url', 'pinnedUrl', 'offPinned', 'title', 'titleOverride', 'subtitle', 'favicon', 'iconColor', 'unreadBadge', 'mailUnread', 'mailAt', 'titleUnread', 'titleAt', 'customIcon', 'muted', 'lastActiveAt', 'splitId', 'internal',
       'mediaPlaying', 'pip', 'site', 'blockedCount', 'blockingEnabled', 'tweak', 'zapMode'
     ]
     for (const f of fields) expect(t, f).toHaveProperty(f)
   })
-  it('give a window every field of PLAN 6', () => {
+  it('give a window every field of the state shape', () => {
     const w = defaultWindowState({ id: ID, kind: 'main', private: false, activeSpaceId: ID })
     const fields = [
       'id', 'kind', 'private', 'focused', 'fullscreen', 'activeSpaceId', 'swipe', 'activeTabId', 'shell', 'overlay', 'toasts', 'prompts', 'command',

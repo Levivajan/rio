@@ -10,9 +10,13 @@
 #include "base/strings/string_util.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/uuid.h"
+#include "build/build_config.h"
 #include "chrome/browser/browser_process.h"
+#include "chrome/browser/content_settings/host_content_settings_map_factory.h"
 #include "chrome/browser/profiles/profile.h"
+#include "clu/browser/capabilities/clu_site_permissions.h"
 #include "clu/browser/site/clu_blocker.h"
+#include "clu/browser/site/clu_dev_mode.h"
 #include "clu/browser/site/clu_site_extension.h"
 #include "clu/browser/site/clu_site_key.h"
 #include "clu/browser/site/clu_site_page.h"
@@ -20,13 +24,30 @@
 #include "clu/browser/site/clu_tweak_rules.h"
 #include "clu/browser/ui/webui/clu_extension_actions.h"
 #include "clu/browser/ui/webui/clu_state_builder.h"
+#include "clu/browser/ui/webui/clu_peek.h"
+#include "clu/browser/ui/webui/clu_window_multitask.h"
 #include "clu/browser/ui/webui/clu_window_state.h"
 #include "clu/browser/ui/views/frame/clu_shell.h"
+#include "components/blocked_content/popup_blocker_tab_helper.h"
+#include "components/blocked_content/url_list_manager.h"
+#include "components/content_settings/core/browser/host_content_settings_map.h"
+#include "components/content_settings/core/common/content_settings.h"
+#include "components/content_settings/core/common/content_settings_types.h"
 #include "components/prefs/pref_service.h"
-#include "components/prefs/scoped_user_pref_update.h"
 #include "components/tabs/public/tab_interface.h"
 #include "content/public/browser/web_contents.h"
+#include "ui/base/models/menu_model.h"
+#include "ui/base/mojom/menu_source_type.mojom.h"
+#include "ui/base/window_open_disposition.h"
+#include "ui/views/controls/menu/menu_runner.h"
+#include "ui/views/controls/menu/menu_types.h"
+#include "ui/views/controls/webview/webview.h"
+#include "ui/views/view.h"
 #include "url/gurl.h"
+
+#if BUILDFLAG(IS_MAC)
+#include "clu/browser/ui/webui/clu_menu_appearance.h"
+#endif
 
 namespace clu {
 
@@ -34,6 +55,7 @@ namespace {
 
 constexpr char kSiteControlsSurface[] = "site-controls";
 constexpr char kExtensionsMenuSurface[] = "extensions-menu";
+constexpr char kBlockedPopupsSurface[] = "blocked-popups";
 constexpr char kTweakEditorSurface[] = "tweak-editor";
 // The editor docks right over the page card.
 constexpr int kEditorWidth = 380;
@@ -60,6 +82,33 @@ std::optional<TweakSummarySnapshot> Summary(const SiteTweak* tweak) {
 
 }  // namespace
 
+// Publishes when the blocker holds back a pop-up of one page. A pop-up that opens, or a navigation, publishes anyway.
+class CluWindowSite::PopupWatch
+    : public blocked_content::UrlListManager::Observer {
+ public:
+  PopupWatch(CluWindowSite& site, blocked_content::UrlListManager* manager)
+      : site_(site) {
+    observation_.Observe(manager);
+  }
+
+  // blocked_content::UrlListManager::Observer:
+  void BlockedUrlAdded(int32_t id, const GURL& url) override {
+    site_->MarkDirty();
+  }
+  void OnUrlListManagerDestroying(
+      blocked_content::UrlListManager* manager) override {
+    observation_.Reset();
+    // Deletes this.
+    site_->popup_watches_.erase(manager);
+  }
+
+ private:
+  const raw_ref<CluWindowSite> site_;
+  base::ScopedObservation<blocked_content::UrlListManager,
+                          blocked_content::UrlListManager::Observer>
+      observation_{this};
+};
+
 CluWindowSite::CluWindowSite(CluWindowState& window) : window_(window) {
   Profile* profile = window_->profile();
   if (CluSiteService* site = GetCluSiteService(profile)) {
@@ -84,31 +133,57 @@ CluWindowSite::CluWindowSite(CluWindowState& window) : window_(window) {
     dev_mode_prefs_.Add(kCluDevModeSitesPref,
                         base::BindRepeating(&CluWindowSite::MarkDirty,
                                             base::Unretained(this)));
+    dev_mode_prefs_.Add(kCluNoCacheSitesPref,
+                        base::BindRepeating(&CluWindowSite::MarkDirty,
+                                            base::Unretained(this)));
+  }
+  if (Profile* incognito = private_profile()) {
+    subscriptions_.push_back(ObservePrivateDevMode(
+        incognito, base::BindRepeating(&CluWindowSite::MarkDirty,
+                                       weak_ptr_factory_.GetWeakPtr())));
   }
 }
 
 // static
 bool CluWindowSite::IsDevMode(const std::string& site) {
-  PrefService* local_state = g_browser_process->local_state();
-  const std::optional<bool> chosen =
-      local_state ? local_state->GetDict(kCluDevModeSitesPref).FindBool(site)
-                  : std::nullopt;
-  return chosen.value_or(DevModeDefault(site));
+  return IsSiteInDevMode(g_browser_process->local_state(),
+                         /*private_profile=*/nullptr, site);
 }
 
 // static
 void CluWindowSite::SetDevMode(const std::string& site, bool on) {
-  PrefService* local_state = g_browser_process->local_state();
-  if (!local_state || !IsSiteKey(site)) {
-    return;
-  }
-  ScopedDictPrefUpdate update(local_state, kCluDevModeSitesPref);
-  // The default needs no row, so the dictionary holds only real choices.
-  if (on == DevModeDefault(site)) {
-    update->Remove(site);
-  } else {
-    update->Set(site, on);
-  }
+  SetSiteDevMode(g_browser_process->local_state(), /*private_profile=*/nullptr,
+                 site, on);
+}
+
+Profile* CluWindowSite::private_profile() {
+  Profile* profile = window_->profile();
+  return profile && profile->IsOffTheRecord() ? profile : nullptr;
+}
+
+bool CluWindowSite::DevModeHere(const std::string& site) {
+  return IsSiteInDevMode(g_browser_process->local_state(), private_profile(),
+                         site);
+}
+
+void CluWindowSite::SetDevModeHere(const std::string& site, bool on) {
+  SetSiteDevMode(g_browser_process->local_state(), private_profile(), site, on);
+}
+
+bool CluWindowSite::ReloadsWithoutCacheHere(const std::string& site) {
+  return IsSiteReloadedWithoutCache(g_browser_process->local_state(),
+                                    private_profile(), site);
+}
+
+bool CluWindowSite::ReloadsWithoutCache(content::WebContents* contents) {
+  CluSitePage* page = CluSitePage::Get(contents);
+  return page && page->site() && ReloadsWithoutCacheHere(*page->site());
+}
+
+void CluWindowSite::SetReloadsWithoutCacheHere(const std::string& site,
+                                               bool on) {
+  SetSiteReloadedWithoutCache(g_browser_process->local_state(),
+                              private_profile(), site, on);
 }
 
 void CluWindowSite::ApplyDevStrip(bool shown) {
@@ -184,14 +259,19 @@ void CluWindowSite::Fill(WindowSnapshot& s) {
     const std::optional<std::string> key =
         page ? page->site() : SiteKey(GURL(tab.url));
     tab.site.site = key;
+    if (key) {
+      tab.site.dev_mode = DevModeHere(*key);
+      tab.site.ignore_cache = ReloadsWithoutCacheHere(*key);
+    }
     if (key && site) {
-      tab.site.blocking_enabled = site->IsBlockingEnabled(*key);
-      tab.site.dev_mode = IsDevMode(*key);
+      tab.site.blocking_enabled =
+          site->IsBlockingEnabled(*key) && (!blocker || blocker->enabled());
       tab.site.tweak = Summary(site->Tweak(*key));
     }
     if (contents && blocker && tab.site.blocking_enabled) {
       tab.site.blocked_count = blocker->BlockedCount(contents);
     }
+    tab.site.blocked_popups = BlockedPopupsOf(contents);
     if (page && page->zap_active()) {
       tab.site.zap_active = true;
       tab.site.zap_last_result = page->zap_last_result();
@@ -201,10 +281,12 @@ void CluWindowSite::Fill(WindowSnapshot& s) {
   content::WebContents* active =
       active_tab ? active_tab->GetContents() : nullptr;
   const GURL active_url = active ? active->GetLastCommittedURL() : GURL();
-  // The strip follows the front page's site; a Mini window has no band.
-  const std::optional<std::string> active_site = SiteKey(active_url);
-  const bool strip = !window_->shell().is_mini() && active_site &&
-                     IsDevMode(*active_site);
+  // The strip follows the front page's site, read as its row's above, so the band is there exactly when the frame draws
+  // the strip.
+  CluSitePage* active_page = CluSitePage::Get(active);
+  const std::optional<std::string> active_site =
+      active_page ? active_page->site() : SiteKey(active_url);
+  const bool strip = active_site && DevModeHere(*active_site);
   if (strip != window_->shell().chrome_state().dev_strip) {
     // Not while the snapshot is taken: the layout change publishes again.
     base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
@@ -253,10 +335,53 @@ std::optional<bool> CluWindowSite::DispatchCommand(std::string_view id,
   const bool blocking = id == "blocking.turnOff" || id == "blocking.turnOn";
   const bool tweaks =
       id == "tweaks.open" || id == "tweaks.zap" || id == "tweaks.toggle";
-  if (!blocking && !tweaks) {
+  const bool dev_mode =
+      id == "devMode.toggle" || id == "devMode.toggleIgnoreCache";
+  const bool popups = id == "popups.alwaysAllow";
+  if (!blocking && !tweaks && !dev_mode && !popups) {
     return std::nullopt;
   }
   const std::string active = window_->ActiveRowId();
+  // View > Always Allow Pop-ups from This Site: off once the site is allowed.
+  if (popups) {
+    content::WebContents* contents = PopupPageOf(active);
+    const std::optional<GURL> origin =
+        contents
+            ? SitePermissionOrigin(contents->GetLastCommittedURL().spec())
+            : std::nullopt;
+    HostContentSettingsMap* map =
+        HostContentSettingsMapFactory::GetForProfile(window_->profile());
+    if (!origin || !map ||
+        map->GetContentSetting(*origin, *origin,
+                               ContentSettingsType::POPUPS) ==
+            CONTENT_SETTING_ALLOW) {
+      return false;
+    }
+    if (run) {
+      std::ignore = AllowPopups(active);
+    }
+    return true;
+  }
+  // devMode.toggle: Site controls' Developer Mode row for the shown page's site; every window republishes it.
+  if (dev_mode) {
+    const std::optional<std::string> dev_site =
+        active.empty() ? std::nullopt : SiteOf(active);
+    if (!dev_site) {
+      return false;
+    }
+    // Refresh Without Cache: the reload button's menu has it for every site.
+    if (id == "devMode.toggleIgnoreCache") {
+      if (run) {
+        SetReloadsWithoutCacheHere(*dev_site,
+                                   !ReloadsWithoutCacheHere(*dev_site));
+      }
+      return true;
+    }
+    if (run) {
+      SetDevModeHere(*dev_site, !DevModeHere(*dev_site));
+    }
+    return true;
+  }
   CluSiteService* site_service = service();
   const std::optional<std::string> site =
       active.empty() ? std::nullopt : SiteOf(active);
@@ -264,6 +389,11 @@ std::optional<bool> CluWindowSite::DispatchCommand(std::string_view id,
     return false;
   }
   if (blocking) {
+    // The site's own switch says nothing while Settings has the blocker off.
+    if (CluBlocker* blocker = GetCluBlocker(window_->profile());
+        blocker && !blocker->enabled()) {
+      return false;
+    }
     const bool enable = id == "blocking.turnOn";
     if (site_service->IsBlockingEnabled(*site) == enable) {
       return false;
@@ -341,6 +471,12 @@ void CluWindowSite::OpenExtensionsMenu(const gfx::Rect& anchor) {
               base::DictValue(), base::DoNothing());
 }
 
+void CluWindowSite::OpenPopover(const std::string& surface,
+                                const gfx::Rect& anchor) {
+  OpenSurface(surface, anchor, "light-dismiss", base::DictValue(),
+              base::DoNothing());
+}
+
 base::expected<void, std::string> CluWindowSite::OpenTweakEditor(
     const std::string& tab_id) {
   if (!can_write()) {
@@ -395,12 +531,163 @@ void CluWindowSite::CheckEditor() {
   window_->CloseOverlayInstance(instance_id);
 }
 
+std::vector<BlockedPopupSnapshot> CluWindowSite::BlockedPopupsOf(
+    content::WebContents* contents) {
+  std::vector<BlockedPopupSnapshot> out;
+  auto* blocker =
+      contents
+          ? blocked_content::PopupBlockerTabHelper::FromWebContents(contents)
+          : nullptr;
+  if (!blocker) {
+    return out;
+  }
+  std::unique_ptr<PopupWatch>& watch = popup_watches_[blocker->manager()];
+  if (!watch) {
+    watch = std::make_unique<PopupWatch>(*this, blocker->manager());
+  }
+  for (const auto& [id, url] : blocker->GetBlockedPopupRequests()) {
+    out.push_back({.id = id, .url = url.possibly_invalid_spec()});
+  }
+  return out;
+}
+
+content::WebContents* CluWindowSite::PopupPageOf(const std::string& tab_id) {
+  CluWindowMultitask& multitask = window_->multitask();
+  if (multitask.has_peek() && multitask.peek().is_open() &&
+      tab_id == window_->ActiveRowId()) {
+    return multitask.peek().page();
+  }
+  return ContentsFor(tab_id);
+}
+
+bool CluWindowSite::OpenBlockedPopups(const std::string& tab_id,
+                                      const gfx::Rect& anchor) {
+  if (!ContentsFor(tab_id)) {
+    return false;
+  }
+  OpenSurface(kBlockedPopupsSurface, anchor, "light-dismiss",
+              base::DictValue().Set("tabId", tab_id), base::DoNothing());
+  return true;
+}
+
+bool CluWindowSite::ShowBlockedPopups(const std::string& tab_id,
+                                      std::optional<int> popup_id) {
+  content::WebContents* contents = PopupPageOf(tab_id);
+  if (!contents) {
+    return false;
+  }
+  if (contents != ContentsFor(tab_id)) {
+    return window_->multitask().peek().ShowBlockedPopups(popup_id);
+  }
+  // Each open can close or replace the page, and its blocker with it.
+  const base::WeakPtr<content::WebContents> page = contents->GetWeakPtr();
+  auto blocker = [&page] {
+    return page ? blocked_content::PopupBlockerTabHelper::FromWebContents(
+                      page.get())
+                : nullptr;
+  };
+  if (!blocker()) {
+    return false;
+  }
+  std::vector<int> ids;
+  for (const auto& [id, url] : blocker()->GetBlockedPopupRequests()) {
+    if (!popup_id || *popup_id == id) {
+      ids.push_back(id);
+    }
+  }
+  const base::WeakPtr<CluWindowSite> self = weak_ptr_factory_.GetWeakPtr();
+  for (const int id : ids) {
+    if (auto* helper = blocker()) {
+      // kCurrentTab: as the page asked, a tab or a sized window.
+      helper->ShowBlockedPopup(id, WindowOpenDisposition::kCurrentTab);
+    }
+  }
+  if (self) {
+    MarkDirty();
+  }
+  return !ids.empty();
+}
+
+base::expected<void, std::string> CluWindowSite::AllowPopups(
+    const std::string& tab_id) {
+  content::WebContents* contents = PopupPageOf(tab_id);
+  if (!contents) {
+    return base::unexpected("not-found");
+  }
+  const std::optional<GURL> origin =
+      SitePermissionOrigin(contents->GetLastCommittedURL().spec());
+  if (!origin) {
+    return base::unexpected("no-site");
+  }
+  HostContentSettingsMap* map =
+      HostContentSettingsMapFactory::GetForProfile(window_->profile());
+  const SitePermissionKind* kind = FindSitePermission("popups");
+  if (!map || !kind ||
+      !SetSitePermission(*map, *origin, *kind,
+                         SitePermissionDecision::kAllow)) {
+    return base::unexpected("managed");
+  }
+  ShowBlockedPopups(tab_id, std::nullopt);
+  return base::ok();
+}
+
+bool CluWindowSite::OpenActionMenu(const std::string& id,
+                                   const gfx::Rect& anchor,
+                                   std::optional<bool> light) {
+  if (!IsListedExtension(window_->profile(), id)) {
+    return false;
+  }
+  views::WebView* frame = window_->shell().frame_view();
+  if (!frame || !frame->GetWidget()) {
+    return false;
+  }
+  // The runner goes first: the action replaces the model it points at.
+  action_menu_runner_.reset();
+  ui::MenuModel* model = ExtensionActionMenu(window_->browser(), id);
+  if (!model) {
+    return false;
+  }
+  // Remove's and Options' dialogs hang from the same button.
+  window_->shell().SetExtensionAnchorRect(id, anchor);
+  gfx::Rect bounds = anchor;
+  views::View::ConvertRectToScreen(frame, &bounds);
+  action_menu_runner_ = std::make_unique<views::MenuRunner>(
+      model, views::MenuRunner::CONTEXT_MENU);
+#if BUILDFLAG(IS_MAC)
+  const ScopedMenuAppearance appearance(frame->GetWidget(), light);
+#endif
+  action_menu_runner_->RunMenuAt(
+      frame->GetWidget(), /*button_controller=*/nullptr, bounds,
+      views::MenuAnchorPosition::kTopLeft, ui::mojom::MenuSourceType::kMouse);
+  return true;
+}
+
 bool CluWindowSite::RunAction(const std::string& id, const gfx::Rect& anchor) {
   if (!IsListedExtension(window_->profile(), id)) {
     return false;
   }
+  if (!IsExtensionActionEnabled(window_->browser(), id)) {
+    return OpenActionMenu(id, anchor, std::nullopt);
+  }
   window_->shell().SetExtensionAnchorRect(id, anchor);
   return RunExtensionAction(window_->browser(), id);
+}
+
+bool CluWindowSite::RunActionFromMenuBar(const std::string& id) {
+  return IsListedExtension(window_->profile(), id) &&
+         IsExtensionActionEnabled(window_->browser(), id) &&
+         RunExtensionAction(window_->browser(), id);
+}
+
+bool CluWindowSite::TogglePinFromMenuBar(const std::string& id) {
+  if (window_->profile()->IsOffTheRecord() ||
+      !IsListedExtension(window_->profile(), id) || !action_row_) {
+    return false;
+  }
+  const auto it =
+      std::ranges::find(action_row_->actions, id, &ActionButtonSnapshot::id);
+  return it != action_row_->actions.end() &&
+         SetExtensionPinned(window_->profile(), id, !it->pinned);
 }
 
 void CluWindowSite::OnToolbarActionAdded(

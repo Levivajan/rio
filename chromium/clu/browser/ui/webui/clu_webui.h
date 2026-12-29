@@ -31,7 +31,7 @@ namespace clu {
 // chrome://clu-frame/: the sidebar and window frame (src/renderer/ui), hosted by CluShell under the page card.
 class CluFrameUI : public ui::MojoWebUIController {
  public:
-  // ?mode=mini is a Mini window's frame (surface mini-ui, M6).
+  // ?mode=mini is a Mini window's frame (surface mini-ui).
   CluFrameUI(content::WebUI* web_ui, const GURL& url);
   CluFrameUI(const CluFrameUI&) = delete;
   CluFrameUI& operator=(const CluFrameUI&) = delete;
@@ -51,8 +51,8 @@ class CluFrameUI : public ui::MojoWebUIController {
   WEB_UI_CONTROLLER_TYPE_DECL();
 };
 
-// chrome://clu-overlay/?layer=top|under-peek|passive: the overlay surfaces (src/renderer/overlay). M2 hosts the top
-// layer in CluShell's overlay widget.
+// chrome://clu-overlay/?layer=top|under-peek|passive: the overlay surfaces (src/renderer/overlay). CluShell's overlay
+// widget hosts the top layer.
 class CluOverlayUI : public ui::MojoWebUIController {
  public:
   CluOverlayUI(content::WebUI* web_ui, const GURL& url);
@@ -74,7 +74,7 @@ class CluOverlayUI : public ui::MojoWebUIController {
 };
 
 // chrome://clu-settings/: Rio's app settings (src/renderer/internal/settings) in the settings window
-// (CluSettingsWindow, docs/chromium/parity-settings.md), the internal:settings surface. Chromium's own settings are
+// (CluSettingsWindow), the internal:settings surface. Chromium's own settings are
 // chrome://settings, shown as rio://settings.
 class CluSettingsUI : public ui::MojoWebUIController {
  public:

@@ -1,4 +1,4 @@
-// Color rules of the look (M11): how a fill, glyph or surface follows the space tint. Every sidebar fill and glyph
+// Color rules of the look: how a fill, glyph or surface follows the space tint. Every sidebar fill and glyph
 // is black (white in dark mode) at an alpha over the tint, so the target colors on two
 // different tints solve to one alpha each (tokens.ts LOOK.color). The text ink is the exception: a near-black pulled
 // toward the tint's hue.

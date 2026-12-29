@@ -8,8 +8,8 @@
 #include "testing/gtest/include/gtest/gtest.h"
 #include "url/gurl.h"
 
-// The Mini window's routing and window rules, plus the cap (decision 27) and
-// the idle close on a test clock (decision 54).
+// The Mini window's routing and window rules, plus the cap and
+// the idle close on a test clock.
 namespace clu {
 namespace {
 
@@ -73,7 +73,45 @@ TEST(CluMiniRulesTest, ThePageSitsUnderTheToolbarAndTheConfirmStrip) {
             gfx::Rect(8, 36, 864, 576));
   EXPECT_EQ(MiniPageRect(gfx::Size(880, 620), true),
             gfx::Rect(8, 76, 864, 536));
+  EXPECT_EQ(MiniPageRect(gfx::Size(880, 620), false, /*dev_strip=*/true),
+            gfx::Rect(8, 74, 864, 538));
+  EXPECT_EQ(MiniPageRect(gfx::Size(880, 620), true, /*dev_strip=*/true),
+            gfx::Rect(8, 114, 864, 498));
   EXPECT_EQ(MiniPageRect(gfx::Size(10, 10), false).height(), 0);
+}
+
+// Close Window in a Mini window closed the main
+// window, and Print printed its page.
+TEST(CluMiniRulesTest, WindowAndPageCommandsStayInTheMiniWindow) {
+  for (const char* id :
+       {"window.close", "window.stayOnTop", "window.new", "tabs.close",
+        "tabs.toggleMute", "nav.back", "nav.forward", "nav.reload", "find.open",
+        "zoom.in", "edit.copyUrl", "page.print", "page.savePage",
+        "page.capture", "page.devtools", "page.clearCookiesAndRefresh",
+        "permissions.openSite", "devMode.toggle", "blocking.turnOff",
+        "settings.open", "platform.copyDiagnostics",
+        "media.pictureInPicture", "reader.toggle", "translate.page"}) {
+    EXPECT_EQ(MiniCommandOwnerFor(id), MiniCommandOwner::kMiniWindow) << id;
+  }
+}
+
+TEST(CluMiniRulesTest, NewTabOpenLocationAndGoToTabRunInTheMainWindow) {
+  for (const char* id :
+       {"commandbar.newTab", "commandbar.editUrl", "commandbar.ask",
+        "tabs.goto1", "tabs.goto9",
+        "spaces.next", "history.open", "archive.open", "archive.reopenClosed",
+        "downloads.open", "settings.browser", "edit.pasteAndGo"}) {
+    EXPECT_EQ(MiniCommandOwnerFor(id), MiniCommandOwner::kMainWindow) << id;
+  }
+}
+
+TEST(CluMiniRulesTest, SidebarSplitAndRowCommandsDoNothingInAMiniWindow) {
+  for (const char* id :
+       {"sidebar.toggle", "shell.focusMode", "split.add", "split.closePane",
+        "peek.expand", "peek.close", "tabs.next", "tabs.moveToSpace1", "tabs.togglePin", "tabs.newFolder",
+        "archive.mruNext"}) {
+    EXPECT_EQ(MiniCommandOwnerFor(id), MiniCommandOwner::kNone) << id;
+  }
 }
 
 TEST(CluMiniRulesTest, SixIdleHoursCloseAWindow) {

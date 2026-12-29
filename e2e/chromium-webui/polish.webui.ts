@@ -1,4 +1,4 @@
-// The UI polish pass (docs/chromium/ui-polish.md): every surface Rio draws itself, shot in light and in dark at
+// The UI polish pass: every surface Rio draws itself, shot in light and in dark at
 // 1280 x 800, 2x, into $CLU_SHOTS_DIR/ui-polish/<phase> (CLU_POLISH_PHASE, default "after"), so a before and an after
 // set can be compared pair by pair.
 import { mkdirSync } from 'node:fs'
@@ -56,10 +56,10 @@ async function openBar(ui: Harness, text?: string): Promise<void> {
   }
 }
 
-const SETTINGS_TABS = ['general', 'profiles', 'ai', 'links', 'shortcuts', 'icon', 'advanced'] as const
+const SETTINGS_TABS = ['general', 'profiles', 'ai', 'agents', 'links', 'shortcuts', 'icon', 'advanced'] as const
 
 const surfaces: Record<string, (ui: Harness, mode: Mode) => Promise<void>> = {
-  // The app settings window's document at the window's size (docs/chromium/parity-settings.md).
+  // The app settings window's document at the window's size.
   settings: async (ui, mode) => {
     await ui.page.setViewportSize({ width: 684, height: 622 })
     await ui.page.goto('/settings/')
@@ -226,7 +226,7 @@ const surfaces: Record<string, (ui: Harness, mode: Mode) => Promise<void>> = {
     const page = s.windows[WINDOW]?.shell.layout.pageRect ?? { x: 270, y: 10, width: 1000, height: 780 }
     const width = Math.round(page.width * 0.81)
     const cardRect = { x: Math.round(page.x + (page.width - width) / 2), y: 12, width, height: 776 }
-    await host(ui, ['windows', WINDOW, 'peek'], { seq: 1, url: 'https://peek.example.com/b', host: 'peek.example.com', title: 'Peek B', favicon: null, canGoBack: false, originRect: { x: 400, y: 120, width: 120, height: 20 }, cardRect })
+    await host(ui, ['windows', WINDOW, 'peek'], { seq: 1, url: 'https://peek.example.com/b', host: 'peek.example.com', title: 'Peek B', favicon: null, canGoBack: false, canGoForward: false, loading: false, originRect: { x: 400, y: 120, width: 120, height: 20 }, cardRect })
     await addSurface(ui, { instanceId: 'peek-1', surface: 'peek', layer: 'under-peek', modality: 'passive', props: {} })
     await visible(ui.page.frameLocator('#under-peek').locator('[data-peek-rail]'))
     await ui.page.mouse.move(1279, 799)

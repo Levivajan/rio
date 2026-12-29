@@ -53,7 +53,7 @@ clu_webui_bundle("overlay_resources") {
   grd_name = "clu_overlay_resources"
 }
 
-# M8: chrome://clu-settings (rio://settings), Clu's settings page in a tab.
+# Chrome://clu-settings (rio://settings), Clu's settings page in a tab.
 clu_webui_bundle("settings_resources") {
   grd_name = "clu_settings_resources"
 }

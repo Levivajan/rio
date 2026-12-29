@@ -9,22 +9,40 @@ import { cssLinear, LOOK } from '../../../shared/look/tokens'
 import { easeOutExp, LIBRARY_TWEEN } from '../../../shared/shell/tween'
 import { leaveSwipe, libraryExit, liveExit, settleStart, sharedSwipe, SWIPE, swipeReducer, type LibraryExit, type SwipeInput } from './swipeReducer'
 import { clu } from '../../common/clu'
-import { eventTime, useWheelLift } from './useSpaceSwipe'
+import { eventTime, useWheelLift, useWheelTouch } from './useSpaceSwipe'
 
 const LINE_PX = 16
+/** A swipe out whose close never lands (refused, or the browser is stuck) brings the Library back after this long, as a
+ *  space swipe's commit does (SpaceSlider's COMMIT_WAIT_MS). */
+export const CLOSE_WAIT_MS = 500
 const SLIDE_EASING = cssLinear(LOOK.motion.spaceSlideCurve)
 
 export function useLibrarySwipe(ref: RefObject<HTMLElement | null>, active: boolean) {
   const lift = useRef<(() => void) | null>(null)
   const phased = useWheelLift(() => lift.current?.())
+  const touched = useWheelTouch()
   useEffect(() => {
     const el = ref.current
     if (!active || !el) return
+    // Count touches from the Library opening, not the window's first render: the swipe that opened it already touched,
+    // and its momentum stays in the cooldown it left.
+    touched()
     let anim: Animation | undefined
     let frame = 0
+    let stuck: ReturnType<typeof setTimeout> | undefined
     // Written in the wheel handler, so the next frame moves the Library by exactly the wheel's delta.
     const place = (travel: number) => {
       el.style.transform = travel > 0 ? `translateX(${-travel}px)` : ''
+    }
+    /** Slides the Library back into place from `travel` px out. */
+    const back = (travel: number) => {
+      anim?.cancel()
+      place(0)
+      if (travel > 0 && typeof el.animate === 'function') {
+        el.dataset.swipe = 'settling'
+        anim = el.animate([{ transform: `translateX(${-travel}px)` }, { transform: 'translateX(0)' }], { duration: SWIPE.settleMs, easing: SLIDE_EASING })
+        anim.finished.then(() => delete el.dataset.swipe, () => undefined)
+      } else delete el.dataset.swipe
     }
     // `now` is the event's own time and the idle end is checked once per frame, as in useSpaceSwipe: a slow frame
     // never reads as the fingers pausing (the Library sprang back after 16 px).
@@ -33,6 +51,7 @@ export function useLibrarySwipe(ref: RefObject<HTMLElement | null>, active: bool
       sharedSwipe.state = state
       const effect = state.effect
       if (effect?.kind === 'begin' || effect?.kind === 'update') {
+        clearTimeout(stuck)
         anim?.cancel()
         el.dataset.swipe = 'dragging'
         place(effect.travel)
@@ -49,14 +68,12 @@ export function useLibrarySwipe(ref: RefObject<HTMLElement | null>, active: bool
         }
         sharedSwipe.exit = exit
         void clu().archive.close().catch(() => undefined)
-      } else if (effect?.kind === 'cancel') {
-        place(0)
-        if (effect.travel > 0 && typeof el.animate === 'function') {
-          el.dataset.swipe = 'settling'
-          anim = el.animate([{ transform: `translateX(${-effect.travel}px)` }, { transform: 'translateX(0)' }], { duration: SWIPE.settleMs, easing: SLIDE_EASING })
-          anim.finished.then(() => delete el.dataset.swipe, () => undefined)
-        } else delete el.dataset.swipe
-      }
+        clearTimeout(stuck)
+        stuck = setTimeout(() => {
+          sharedSwipe.exit = null
+          back(exit.width)
+        }, exit.ms + CLOSE_WAIT_MS)
+      } else if (effect?.kind === 'cancel') back(effect.travel)
       const live = (p: string) => p === 'pending' || p === 'dragging' || p === 'ignored'
       if (live(state.phase) && !frame) {
         const watch = () => {
@@ -70,6 +87,7 @@ export function useLibrarySwipe(ref: RefObject<HTMLElement | null>, active: bool
     const onWheel = (e: WheelEvent) => {
       const width = el.getBoundingClientRect().width
       const unit = e.deltaMode === 1 ? LINE_PX : e.deltaMode === 2 ? width : 1
+      if (touched()) dispatch({ kind: 'touch' }, eventTime(e))
       const s = dispatch({ kind: 'wheel', dx: e.deltaX * unit, dy: e.deltaY * unit, ctrlKey: e.ctrlKey, shiftKey: e.shiftKey, width, hasPrev: false, hasNext: true, phased: phased.current }, eventTime(e))
       if (s.handled) e.preventDefault()
     }
@@ -79,12 +97,13 @@ export function useLibrarySwipe(ref: RefObject<HTMLElement | null>, active: bool
       lift.current = null
       el.removeEventListener('wheel', onWheel)
       cancelAnimationFrame(frame)
+      clearTimeout(stuck)
       anim?.cancel()
       place(0)
       delete el.dataset.swipe
       leaveSwipe()
     }
-  }, [ref, active, phased])
+  }, [ref, active, phased, touched])
 }
 
 /**

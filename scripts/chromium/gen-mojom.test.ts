@@ -118,7 +118,7 @@ describe('encodeWire', () => {
   it('encodes unions by tag, enums by number, Json as text and absent optionals as null', () => {
     expect(encodeWire(wire('tabs.move'), { nodeId: 'n', target: { section: 'pinned', spaceId: 's', parentId: null, index: 2 } })).toEqual({
       nodeId: 'n',
-      target: { pinned: { section: 'pinned', spaceId: 's', parentId: null, index: 2 } },
+      target: { pinned: { section: 'pinned', spaceId: 's', parentId: null, index: 2, groupId: null } },
       confirmed: null,
       ask: null,
       drop: null
@@ -127,7 +127,7 @@ describe('encodeWire', () => {
     expect(encodeWire(wire('settings.set'), { key: 'k', scope: 'global', value: { a: [1, null] } })).toEqual({ key: 'k', scope: 'global', value: '{"a":[1,null]}' })
     expect(encodeWire(wire('spaces.switch'), { step: -1 })).toEqual({ step: { step: -1 } })
     expect(encodeWire(wire('tabs.bulk'), { tabIds: ['a'], action: 'move', target: { section: 'favorite', index: 0 } })).toEqual({
-      move: { tabIds: ['a'], action: 'move', target: { favorite: { section: 'favorite', index: 0 } }, confirmed: null, ask: null, drop: null }
+      move: { tabIds: ['a'], action: 'move', target: { favorite: { section: 'favorite', index: 0 } }, confirmed: null, ask: null, drop: null, tidy: null }
     })
     expect(encodeWire(wire('tabs.bulk'), { tabIds: ['a'], action: 'close' })).toEqual({ action: { tabIds: ['a'], action: 1 } })
   })

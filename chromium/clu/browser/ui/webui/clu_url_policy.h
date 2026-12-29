@@ -37,14 +37,15 @@ std::vector<GURL> DeclaredIconUrls(std::string_view html, const GURL& base_url);
 // MAX_URL (a huge data: URL).
 std::string StateUrl(const GURL& url);
 
-// The rio:// display alias (docs/chromium/m8.md, PLAN 5 "History"): Clu's own pages show as rio:// URLs, the way
+// The rio:// display alias: Clu's own pages show as rio:// URLs, the way
 // Brave shows brave://. rio://settings, rio://history and rio://extensions are Chromium's settings, history and
-// extensions pages, and rio://about is the About page of its settings (docs/chromium/parity-settings.md section 5).
+// extensions pages, and rio://about is the About page of its settings.
 // Rio's app settings are a window with no address. Every other URL is unchanged. Clu has no omnibox, so this is all a display alias needs: state shows the
 // alias, and what the command bar or the sidebar sends back maps to the real URL here.
 std::string DisplayUrl(std::string_view spec);
 // The URL to load for a typed or sent one: a rio:// alias becomes its chrome:// page (an unknown one stays as it was,
-// which IsTypedUrlAllowed() refuses), anything else is returned as it is.
+// which IsTypedUrlAllowed() refuses), an about: page other than about:blank and about:srcdoc becomes its chrome://
+// page (about:flags is chrome://flags), anything else is returned as it is.
 GURL ResolveCluUrl(const GURL& url);
 
 }  // namespace clu

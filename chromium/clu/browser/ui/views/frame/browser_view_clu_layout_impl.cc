@@ -157,7 +157,7 @@ BrowserViewCluLayoutImpl::CalculateProposedLayout(
   layout.AddChild(views().multi_contents_view, contents_bounds,
                   /*visibility=*/shell_->page_shown());
 
-  // The Peek layer (M6) covers the client area over the page; its card sits at
+  // The Peek layer covers the client area over the page; its card sits at
   // the window coordinates of the state.
   if (IsParentedTo(shell_->peek_view(), browser_view)) {
     layout.AddChild(shell_->peek_view(), area,

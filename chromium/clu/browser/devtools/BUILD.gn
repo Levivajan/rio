@@ -1,0 +1,22 @@
+# Copyright 2026 The Rio Authors. All rights reserved.
+
+# Chromium's remote debugging rules as Rio ships them. The rule itself is the patch
+# chrome-browser-devtools-remote_debugging_server.cc.patch; these tests drive Chromium's RemoteDebuggingServer.
+source_set("browser_tests") {
+  testonly = true
+  defines = [ "HAS_OUT_OF_PROC_TEST_RUNNER" ]
+  sources = [ "clu_remote_debugging_browsertest.cc" ]
+  deps = [
+    "//base",
+    "//base/test:test_support",
+    "//chrome/browser:browser_process",
+    "//chrome/browser/devtools",
+    "//chrome/common",
+    "//chrome/common:constants",
+    "//chrome/test:test_support",
+    "//clu:test_support_ui",
+    "//components/prefs",
+    "//content/public/common",
+    "//content/test:test_support",
+  ]
+}

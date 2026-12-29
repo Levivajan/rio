@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Proves a Sparkle update from one local test build to a newer one through a feed on 127.0.0.1 (docs/chromium/m12.md,
-# PLAN M12 "updates to a newer test build through Sparkle"). It packages build A and build B (A with its version
+# Proves a Sparkle update from one local test build to a newer one through a feed on 127.0.0.1.
+# It packages build A and build B (A with its version
 # raised) with package.sh, ad-hoc signed, with a fresh EdDSA key and a feed on this Mac; serves B's archive and
 # appcast from 127.0.0.1 only; installs A from its DMG into a temporary Applications folder; lets Sparkle find,
 # download, verify and install B; and checks that the installed app is now B, still verifies, and that the default
@@ -101,11 +101,10 @@ else
   make_stand_in "$a_src" "$version" "$short"
   make_stand_in "$b_src" "$version" "$short"
 fi
-# B is A one step newer; package.sh signs it again.
+# B is A one build newer with the same short version, as every Rio build shares Chromium's; package.sh signs it again.
 new_version="$version.1"
-new_short="$short.1"
+new_short="$short (build ${new_version##*.})"
 plutil -replace CFBundleVersion -string "$new_version" "$b_src/Contents/Info.plist"
-plutil -replace CFBundleShortVersionString -string "$new_short" "$b_src/Contents/Info.plist"
 
 # The feed: this Mac only, started first so both packages carry its URL.
 feed_root="$tmp/feed"
@@ -130,7 +129,10 @@ package() {
 say "packaging A ($short) and B ($new_short)"
 package "$a_src" "$tmp/pkg-a" >"$tmp/package-a.log"
 package "$b_src" "$tmp/pkg-b" >"$tmp/package-b.log"
-cp "$tmp/pkg-b/Rio-$new_short.zip" "$tmp/pkg-b/appcast.xml" "$feed_root/"
+cp "$tmp/pkg-b/Rio-$new_version.zip" "$tmp/pkg-b/appcast.xml" "$feed_root/"
+# The feed adds the publish time to the short version: builds 1250 to 1341 hide a closed card for that string.
+grep -qF "<sparkle:shortVersionString>$short from " "$feed_root/appcast.xml" ||
+  die "the feed's short version does not name the publish time of build ${new_version##*.}"
 
 # Install A the way a user does: from its image.
 mkdir -p "$tmp/mnt" "$tmp/Applications"
@@ -148,10 +150,10 @@ if [[ -n "$app" ]]; then
     --use-mock-keychain --disable-features=DialMediaRouteProvider about:blank >"$tmp/clu.log" 2>&1 &
   clu_pid=$!
   for _ in $(seq 1 240); do
-    grep -q "GET /Rio-$new_short.zip 200" "$tmp/server.log" 2>/dev/null && break
+    grep -q "GET /Rio-$new_version.zip 200" "$tmp/server.log" 2>/dev/null && break
     sleep 0.5
   done
-  grep -q "GET /Rio-$new_short.zip 200" "$tmp/server.log" 2>/dev/null || die "Rio never downloaded the update (see $tmp/clu.log)"
+  grep -q "GET /Rio-$new_version.zip 200" "$tmp/server.log" 2>/dev/null || die "Rio never downloaded the update (see $tmp/clu.log)"
   # Sparkle verifies and stages the update after the download; then quitting Rio installs it.
   sleep 10
   kill -TERM "$clu_pid"

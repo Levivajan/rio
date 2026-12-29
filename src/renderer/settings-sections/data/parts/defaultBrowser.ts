@@ -1,4 +1,4 @@
-// The Default browser row in General (docs/chromium/fixes.md): what it says and whether its button asks macOS.
+// The Default browser row in General: what it says and whether its button asks macOS.
 import type { PlatformAppFields } from '../../../../shared/state/platform'
 
 /** The last request's answer: platform.requestDefaultBrowser's status, 'failed' for an error, or null. */

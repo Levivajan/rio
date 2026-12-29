@@ -1,5 +1,5 @@
 import { clu } from '../../common/clu'
-// CSP violation reporter (platform F5): every violation on a Clu surface goes to the log at error,
+// CSP violation reporter: every violation on a Clu surface goes to the log at error,
 // so it shows in the logs and fails e2e. The UI root has its own listener; the overlay and internal pages use this.
 export function reportCspViolations(doc: Document = document): () => void {
   const onViolation = (e: SecurityPolicyViolationEvent) =>

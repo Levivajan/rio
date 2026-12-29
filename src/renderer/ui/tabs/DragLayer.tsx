@@ -1,4 +1,4 @@
-// What a sidebar drag draws (02-tabs.md F8): the ghost row in the
+// What a sidebar drag draws: the ghost row in the
 // selected style at 0.8 opacity under the pointer (0.93 of its size over the favorites), the drop line (2 px
 // in the space accent, centered in the 5 px gap, with a 7 px ring at its left end) at the chosen indent, an accent band
 // the full sidebar width behind a folder the row would drop into, or an outline for a zone. Over the favorites only the
@@ -27,10 +27,11 @@ export function DragLayer() {
   useEffect(() => dragBus.on('start', (e) => setTabIds(e.tabIds)), [])
   // The folder the row would drop into takes the band behind its own row (data-drop-into, tabs.css), so the band sits
   // under the folder's glyph and name.
-  const into = dragging && drop?.indicator.kind === 'inside' && drop.target.section === 'pinned' ? drop.target.parentId : null
+  const inside = dragging && drop?.indicator.kind === 'inside' ? drop.target : null
+  const into = !inside || inside.section === 'favorite' ? null : (inside.groupId ?? (inside.section === 'pinned' ? inside.parentId : null))
   useLayoutEffect(() => {
     if (!into) return
-    const row = document.querySelector<HTMLElement>(`[data-folder-id="${CSS.escape(into)}"]`)
+    const row = document.querySelector<HTMLElement>(`[data-folder-id="${CSS.escape(into)}"], [data-group-id="${CSS.escape(into)}"]`)
     row?.setAttribute('data-drop-into', 'true')
     return () => row?.removeAttribute('data-drop-into')
   }, [into])

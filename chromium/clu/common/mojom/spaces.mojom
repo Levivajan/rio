@@ -49,6 +49,14 @@ struct SpacesUpdateInput {
   SpacesUpdateInputColor? color;
 };
 
+struct SpacesSetPrivacyInput {
+  string space_id;  // UUID v4
+  bool? block_third_party_cookies;
+  bool? keep_no_history;
+  int32? archive_after_hours;  // one of 0 | 12 | 24 | 168 | 720 | -1
+  bool? allow_agents;
+};
+
 struct SpacesReorderInput {
   string space_id;  // UUID v4
   int32 to_index;  // [-1000, 1000]
@@ -107,6 +115,8 @@ enum SpacesSwipeInputPhase {
   kUpdate = 1,  // "update"
   kEnd = 2,  // "end"
   kCancel = 3,  // "cancel"
+  kSettled = 4,  // "settled"
+  kFade = 5,  // "fade"
 };
 
 struct SpacesSwipeInput {
@@ -114,6 +124,7 @@ struct SpacesSwipeInput {
   double dx;  // finite
   double dy;  // finite
   bool momentum;
+  string? space_id;  // UUID v4
 };
 
 struct ProfilesCreateInput {
@@ -136,6 +147,9 @@ interface SpacesHandler {
   // spaces.update; allow: ui, overlay.
   Update(SpacesUpdateInput input) => (CallResult result);
 
+  // spaces.setPrivacy; allow: overlay.
+  SetPrivacy(SpacesSetPrivacyInput input) => (CallResult result);
+
   // spaces.reorder; allow: ui, overlay.
   Reorder(SpacesReorderInput input) => (CallResult result);
 
@@ -157,7 +171,7 @@ interface SpacesHandler {
   // spaces.openIconMenu; allow: ui.
   OpenIconMenu(SpacesOpenIconMenuInput input) => (CallResult result);
 
-  // spaces.swipe; allow: ui.
+  // spaces.swipe; allow: ui, overlay.
   Swipe(SpacesSwipeInput input) => (CallResult result);
 };
 

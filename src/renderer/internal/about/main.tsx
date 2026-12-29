@@ -1,7 +1,7 @@
 // About page entry: mounts AboutPage and the CSP violation reporter.
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
-import { useAppearance } from '../../common/useReducedMotion'
+import { useAppearance, useReducedMotion } from '../../common/useReducedMotion'
 import { reportCspViolations } from '../../ui/platform/cspReporter'
 import { AboutPage } from './AboutPage'
 import '../internal.css'
@@ -11,6 +11,7 @@ reportCspViolations()
 
 function Page() {
   useAppearance()
+  useReducedMotion()
   return <AboutPage />
 }
 

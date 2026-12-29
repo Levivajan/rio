@@ -5,7 +5,7 @@
 
 class Profile;
 
-// The one-line hooks the app controller patch calls (docs/chromium/parity-settings.md). This header has its own GN
+// The one-line hooks the app controller patch calls. This header has its own GN
 // target with no dependencies; the implementations live in //clu/browser/ui/webui (clu_settings_window.cc,
 // clu_quit_mac.mm).
 namespace clu {

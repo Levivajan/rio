@@ -1,5 +1,6 @@
-// Mini window toolbar (05 Mini window, decision 37): 36 px, a drag region. Back (no Forward), favicon and host, Site
-// controls, "Open in ⟨Space⟩" and Close; a 2 px progress bar while the page loads. No extensions row:
+// Mini window toolbar: 36 px, a drag region. Back (no Forward), Reload or Stop, favicon
+// and host, Reader and Translate when the page has them, the blocked pop-ups sign, Site controls, "Open in ⟨Space⟩" and
+// Close; a 2 px progress bar while the page loads. No extensions row:
 // extensions live in the Site controls panel.
 // Everything fits from the 480 minimum width up: the host truncates to
 // 64 px, then the "Open in" label, which never clips, so a tooltip beside its buttons shows whole.
@@ -11,8 +12,12 @@ import { IconButton } from '../../common/IconButton'
 import { LetterTile } from '../../common/LetterTile'
 import { Tooltip } from '../../common/Tooltip'
 import { SiteControlsButton } from '../extensions/SiteControlsButton'
+import { ReaderButton, TranslateButton, useReadingShown } from '../reading/ReadingButtons'
+import { BlockedPopupsSign } from '../shell/BlockedPopupsSign'
+import { StopIcon, ToolbarReloadIcon } from '../shell/NavIcons'
 import { useProgressBar } from './useProgressBar'
 import { clu } from '../../common/clu'
+import { useSlowLoad } from '../../common/useSlowLoad'
 
 /** Tooltips open beside the button: below it the page view would cover them. */
 const TIP_RIGHT = '[&_.clu-tooltip]:top-1/2! [&_.clu-tooltip]:left-[calc(100%+6px)]! [&_.clu-tooltip]:-translate-y-1/2! [&_.clu-tooltip]:translate-x-0!'
@@ -23,6 +28,8 @@ export function MiniToolbar({ mini }: { mini: MiniWindowState | null }) {
   const url = mini?.url ?? ''
   const host = url && url !== 'about:blank' ? displayHost(url) : ''
   const label = host || mini?.title || 'New page'
+  const reading = useReadingShown()
+  const stop = useSlowLoad(mini?.tabId ?? null, mini?.loading ?? false)
   const bar = useProgressBar(mini?.loading ?? false, mini?.progress ?? 0)
   return (
     <header
@@ -36,6 +43,15 @@ export function MiniToolbar({ mini }: { mini: MiniWindowState | null }) {
         <IconButton aria-label="Back" disabled={!mini?.canGoBack} onClick={() => void clu().mini.back()}>
           <BackIcon />
         </IconButton>
+        {stop ? (
+          <IconButton aria-label="Stop" command="nav.stop" onClick={() => void clu().commands.run({ id: 'nav.stop' })}>
+            <StopIcon width={16} height={16} />
+          </IconButton>
+        ) : (
+          <IconButton aria-label="Reload" command="nav.reload" disabled={!host} onClick={() => void clu().commands.run({ id: 'nav.reload' })}>
+            <ToolbarReloadIcon width={16} height={16} />
+          </IconButton>
+        )}
       </div>
       <div data-mini-site className="flex min-w-16 flex-1 items-center gap-2 overflow-hidden pl-1">
         {mini?.favicon ? (
@@ -50,14 +66,22 @@ export function MiniToolbar({ mini }: { mini: MiniWindowState | null }) {
         </span>
       </div>
       <div className={`flex min-w-0 flex-[0_1_auto] items-center gap-1 ${TIP_LEFT}`}>
-        <div data-slot="site-controls" className="flex flex-none items-center">
+        {reading.tabId && (reading.reader || reading.translate) ? (
+          <div data-slot="reading" className="flex flex-none items-center gap-0.5">
+            {reading.reader ? <ReaderButton tabId={reading.tabId} on={reading.reader === 'on'} /> : null}
+            {reading.translate ? <TranslateButton status={reading.translate} /> : null}
+          </div>
+        ) : null}
+        <div data-slot="site-controls" className="flex flex-none items-center [&_.clu-url-sign]:mx-0!">
+          <BlockedPopupsSign tabId={mini?.tabId ?? null} />
           <SiteControlsButton />
         </div>
         <div data-mini-open-group className="flex min-w-0 items-center rounded-md bg-[var(--hover-ink)] [-webkit-app-region:no-drag]" style={{ height: 24 }}>
           <button
             type="button"
             data-mini-open-in
-            className={`max-w-56 min-w-0 truncate rounded-l-md pr-2 pl-2.5 ${PILL}`}
+            disabled={mini?.moving}
+            className={`max-w-56 min-w-0 truncate rounded-l-md pr-2 pl-2.5 disabled:opacity-50 ${PILL}`}
             style={{ height: 24, fontSize: 'var(--fs-2)', color: 'var(--ink)' }}
             onClick={() => void clu().mini.moveToSpace({})}
           >

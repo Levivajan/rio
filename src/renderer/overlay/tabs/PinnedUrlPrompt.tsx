@@ -1,4 +1,4 @@
-// Change Pinned URL with a typed address (02-tabs.md F2): a modal with one field. Main checks the URL
+// Change Pinned URL with a typed address: a modal with one field. Main checks the URL
 // policy again in tabs.setPinnedUrl; a refused address keeps the dialog open with an inline error.
 import { useId, useState } from 'react'
 import { typedPinnedUrl } from '../../../shared/tabs'

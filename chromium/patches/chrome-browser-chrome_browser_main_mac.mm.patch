@@ -1,0 +1,15 @@
+diff --git a/chrome/browser/chrome_browser_main_mac.mm b/chrome/browser/chrome_browser_main_mac.mm
+index b269f16..0f232fd 100644
+--- a/chrome/browser/chrome_browser_main_mac.mm
++++ b/chrome/browser/chrome_browser_main_mac.mm
+@@ -102,7 +102,9 @@
+   // point (needed to load the nib).
+   CHECK(ui::ResourceBundle::HasSharedInstance());
+ 
+-#if !BUILDFLAG(CHROME_FOR_TESTING)
++// Clu: Rio's own offer (clu/browser/updater, PreProfileInit) is the only install offer; it covers the disk image,
++// translocation and ~/Downloads and remembers Not Now, so Chromium's install.sh alert never runs too.
++#if !BUILDFLAG(CHROME_FOR_TESTING) && 0
+   // Disk image installation is sort of a first-run task, so it shares the
+   // no first run switches.
+   //

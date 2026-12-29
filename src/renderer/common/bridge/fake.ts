@@ -5,22 +5,30 @@
 import './zod-jitless'
 import type { CluBridge } from '../../../shared/bridge'
 import { paletteRows } from '../../../shared/command/actions'
-import type { ActionRow, IndexRow } from '../../../shared/ipc/command'
+import { CONTACT_URL } from '../../../shared/command/rank'
+import type { ActionRow, CommandMode, IndexRow } from '../../../shared/ipc/command'
 import { commandEntry } from '../../../shared/commands'
-import { settingDef } from '../../../shared/settings'
+import { readSetting, settingDef } from '../../../shared/settings'
+import { ENGINES } from '../../../shared/search/engines'
 import { contract, MAX_PAYLOAD_BYTES, type CommandDef, type CommandName, type IpcResult, type Surface } from '../../../shared/ipc'
 import { computeLayout, storedSidebarWidth, SIDEBAR_WIDTH } from '../../../shared/shell/layout'
 import { applyPatch, defaultProfileState, defaultSpaceState, delIn, type CluState, type OverlaySurfaceState, type PatchOp, type StateMessage, type TabState } from '../../../shared/state'
+import type { AgentNote, AgentSetupRow } from '../../../shared/state/agent'
+import { DEFAULT_SPACE_PRIVACY, type SpacePrivacy } from '../../../shared/state/spaces'
 import { SPACE_SYMBOLS, type Json, type MenuItem, type Rect } from '../../../shared/types'
+import type { ProfileEngine } from '../../../shared/ipc/data'
 import type { ArchiveRow } from '../../../shared/ipc/archive'
 import type { LibrarySource } from '../../../shared/ipc/capabilities'
 import { isActiveDownload, type DownloadState } from '../../../shared/capabilities'
-import { HOVER_CARD, hoverCardModel, hoverCardRect, isOffPinned, mailCardHeight, MAX_FAVORITES, type DropTarget } from '../../../shared/tabs'
+import { HOVER_CARD, hoverCardModel, hoverCardRect, isOffPinned, MAIL_CARD, mailCardHeight, MAX_FAVORITES, type DropTarget } from '../../../shared/tabs'
 import { isSpaceColor, MAX_PROFILES, NEW_SPACE_COLOR, MAX_SPACES, nextDefaultName, normalizeName, parseEmoji, SPACE_COLOR_HEX, SPACE_EDITOR_SURFACE } from '../../../shared/spaces'
 import type { SpaceColor, SpaceIcon, SpaceTheme } from '../../../shared/types'
-import { spaceAccent } from '../../../shared/theme/space'
+import { recolorTheme, spaceAccent } from '../../../shared/theme/space'
 import { FAKE, fakeArchive, fakeDownloads, fakeHistory, fakeIndex, fakeLibraryFiles, fakeSeed } from './fake-seed'
 import type { UpdateStatus } from '../../../shared/state/platform'
+import { groupForDrop } from '../../../shared/groups'
+import { fakeGroups, withGroupsSeed } from './fake-groups'
+import { createFakeReading, withReadingSeed } from './fake-reading'
 import { siteHandlers, withSiteSeed } from './fake-site'
 import { createFakeMultitask } from './fake-multitask'
 
@@ -52,12 +60,19 @@ const textBytes = (v: unknown) => new TextEncoder().encode(JSON.stringify(v ?? n
 /**
  * `historyRows` replaces the seed's history index with that many synthetic rows (the perf spec's 10,000);
  * `downloads` seeds the profile's downloads (fakeDownloads). `onboarding` starts as a fresh install, with first-run
- * onboarding showing; `extensions` seeds three extensions and the blocker's fields (fake-site.ts). `update` starts the
- * updater in that status (`ready` carries FAKE_UPDATE_VERSION); without it the build has no updater.
+ * onboarding showing; `extensions` seeds three extensions and the blocker's fields (fake-site.ts);
+ * `groups` seeds tab groups and containers (fake-groups.ts); `reading` a French article on the window's page
+ * (fake-reading.ts). `update` starts the
+ * updater in that status (`ready` carries FAKE_UPDATE_VERSION); without it the build has no updater. `crashed` starts as
+ * the run after an unexpected quit, with the crash card showing; `report` when that run left a crash report.
  */
-export interface FakeHostOptions { historyRows?: number; downloads?: boolean; onboarding?: boolean; extensions?: boolean; update?: UpdateStatus; noArc?: boolean; keychainDenied?: boolean }
+/** ?chrome=: no Google Chrome, Chrome with no profile that has data, or stable and Beta profiles. */
+export type FakeChrome = 'none' | 'empty' | 'beta'
+export interface FakeHostOptions { historyRows?: number; downloads?: boolean; onboarding?: boolean; extensions?: boolean; groups?: boolean; reading?: boolean; update?: UpdateStatus; noArc?: boolean; browsers?: boolean; keychainDenied?: boolean; chrome?: FakeChrome; crashed?: 'report' | 'no-report' }
 
-export const FAKE_UPDATE_VERSION = '158.0.8127.19'
+export const FAKE_UPDATE_VERSION = '158.0.8127.18 (build 1350)'
+/** The macOS version the fake reports in the bug form, as base::SysInfo names it after "macOS ". */
+export const FAKE_MACOS = 'macOS 26.1'
 
 function syntheticIndex(n: number): IndexRow[] {
   return Array.from({ length: n }, (_, i) => {
@@ -88,14 +103,17 @@ export function actOnDownload(row: DownloadState, action: DownloadAction): Downl
 }
 
 export function createFakeHost(seed: CluState = fakeSeed(), options: FakeHostOptions = {}): FakeHost {
-  const sited = options.extensions ? withSiteSeed(seed) : seed
+  const grouped = options.groups ? withGroupsSeed(seed) : seed
+  const read = options.reading ? withReadingSeed(grouped) : grouped
+  const sited = options.extensions ? withSiteSeed(read) : read
   const downloaded: CluState = options.downloads ? { ...sited, downloads: fakeDownloads() } : sited
   /** The width the Library's section asked for (archive.setWidth, CluShell::SetLibraryWidth); it resets on close. */
   const libraryWidths = new Map<string, number>()
   const updated: CluState = options.update
-    ? { ...downloaded, app: { ...downloaded.app, update: { status: options.update, version: options.update === 'ready' ? FAKE_UPDATE_VERSION : null, checkedAt: null, dismissed: false } } }
+    ? { ...downloaded, app: { ...downloaded.app, update: { status: options.update, version: options.update === 'ready' ? FAKE_UPDATE_VERSION : null, checkedAt: null, dismissed: false, installing: false } } }
     : downloaded
-  let state: CluState = updated
+  const crashed: CluState = options.crashed ? { ...updated, app: { ...updated.app, crashNotice: { show: true, report: options.crashed === 'report' } } } : updated
+  let state: CluState = crashed
   let rev = seed.rev
   let queued: PatchOp[] = []
   let timer: ReturnType<typeof setTimeout> | null = null
@@ -104,10 +122,15 @@ export function createFakeHost(seed: CluState = fakeSeed(), options: FakeHostOpt
   const calls: FakeCall[] = []
   let archived: ArchiveRow[] = fakeArchive()
   let pendingClear: { spaceId: string; ids: string[] } | null = null
-  // The committed theme of each space that shows a picker preview (M8: the preview reverts when the picker closes).
+  /** Today before a tidy, for its Undo. */
+  let untidied: { spaceId: string; ids: string[] } | null = null
+  // The committed theme of each space that shows a picker preview (the preview reverts when the picker closes).
   const committedThemes = new Map<string, SpaceTheme | null>()
+  const ownEngines: ProfileEngine[] = [{ id: '00000000-0000-4000-8000-0000000000e1', name: 'Harbor Search', site: 'search.harbor.test', own: true }]
   // Import runs so far: a second run adds nothing, as the browser's import map makes it.
-  const imported = new Set<'chrome' | 'arc'>()
+  const imported = new Set<string>()
+  // Not in Applications' login items yet, as a new install.
+  state = { ...state, app: { ...state.app, openAtLogin: 'off' } }
   if (options.onboarding) state = { ...state, app: { ...state.app, onboarding: { show: true } } }
 
   function flush(): void {
@@ -165,7 +188,7 @@ export function createFakeHost(seed: CluState = fakeSeed(), options: FakeHostOpt
     }
   }
 
-  // ---- theme (M8) ----
+  // ---- theme ----
   function showTheme(spaceId: string, theme: SpaceTheme | null): void {
     const space = state.spaces[spaceId]
     if (!space) return
@@ -196,7 +219,7 @@ export function createFakeHost(seed: CluState = fakeSeed(), options: FakeHostOpt
     const toolbar = patch.toolbar ?? w.shell.toolbar
     const front = w.activeTabId ? state.tabs[w.activeTabId] : undefined
     const devStrip = !w.mini && !!front?.site && !!front.devMode
-    const layout = computeLayout(patch.contentSize ?? w.shell.layout.contentSize, { sidebarWidth: sidebar.width, sidebarHidden: sidebar.hidden, focusMode: w.shell.focusMode, fullscreen: w.fullscreen, libraryOpen: state.archivePanel[windowId] === true, libraryWidth: libraryWidths.get(windowId) ?? 0, toolbar, devStrip })
+    const layout = computeLayout(patch.contentSize ?? w.shell.layout.contentSize, { sidebarWidth: sidebar.width, sidebarHidden: sidebar.hidden, focusMode: w.shell.focusMode, fullscreen: w.fullscreen, libraryOpen: state.archivePanel[windowId] === true, libraryWidth: libraryWidths.get(windowId) ?? 0, toolbar, devStrip, titlebarReveal: w.shell.titlebarReveal ?? 0, titlebarCover: w.shell.titlebarCover ?? 0, sidebarPeeking: sidebar.peeking })
     set(['windows', windowId, 'shell'], { ...w.shell, sidebar: { ...sidebar, effectiveWidth: layout.effectiveWidth, anim: null }, toolbar, layout })
     multitask.refresh(windowId)
   }
@@ -231,6 +254,8 @@ export function createFakeHost(seed: CluState = fakeSeed(), options: FakeHostOpt
       loading: false,
       progress: 1,
       muted: false,
+      groupId: null,
+      containerId: tabGroups.containerFor(space.id, url),
       lastActiveAt: Date.now()
     }
     set(['tabs', id], tab)
@@ -245,6 +270,7 @@ export function createFakeHost(seed: CluState = fakeSeed(), options: FakeHostOpt
       const space = state.spaces[tab.spaceId]
       if (space) set(['spaces', space.id, 'today'], space.today.filter((t) => t !== id))
       del(['tabs', id])
+      tabGroups.tidy(tab.spaceId)
     } else set(['tabs', id, 'lifecycle'], 'unloaded')
     // As CluWindowState::CloseRowCommand: a closed Today row hands over to the next, an unloaded pinned one to nothing.
     if (win(windowId)?.activeTabId === id) {
@@ -266,6 +292,7 @@ export function createFakeHost(seed: CluState = fakeSeed(), options: FakeHostOpt
     }
     if (win(windowId)?.activeTabId === id) set(['windows', windowId, 'activeTabId'], null)
     del(['tabs', id])
+    if (tab.spaceId) tabGroups.tidy(tab.spaceId)
   }
   function rowMenu(tab: TabState): MenuItem[] {
     const item = (id: string, label: string, enabled = true, keys?: string): MenuItem => ({ kind: 'item', id, label, enabled, ...(keys ? { keys } : {}) })
@@ -299,10 +326,20 @@ export function createFakeHost(seed: CluState = fakeSeed(), options: FakeHostOpt
     ]
   }
   /** The + and "..." popovers (NewMenuItems and MoreMenuItems in clu_menu_items.cc, drawn by menu-popover). */
-  function popoverMenu(menu: string): Json[] {
-    const item = (id: string, label: string, command?: string): Json => ({ id, label, enabled: true, ...(command ? { command } : {}) })
-    if (menu === 'more') return [item('nav.reload', 'Reload', 'nav.reload'), item('sidebar.toggle', 'Toggle Sidebar', 'sidebar.toggle')]
-    if (menu === 'new') return [item('spaces.newSpace', 'New Space'), item('folders.new', 'New Folder'), { separator: true }, item('split.add', 'New Split', 'split.add'), item('tabs.newTab', 'New Tab', 'commandbar.newTab')]
+  function popoverMenu(menu: string, loading: boolean): Json[] {
+    const item = (id: string, label: string, command?: string, enabled = true): Json => ({ id, label, enabled, ...(command ? { command } : {}) })
+    if (menu === 'more') return [loading ? item('nav.stop', 'Stop', 'nav.stop') : item('nav.reload', 'Reload', 'nav.reload'), item('sidebar.toggle', 'Toggle Sidebar', 'sidebar.toggle')]
+    if (menu === 'new')
+      return [
+        item('spaces.newSpace', 'New Space'),
+        item('folders.new', 'New Folder'),
+        { separator: true },
+        item('canvas.new', 'New Canvas', undefined, false),
+        item('tweaks.open', 'New Site Tweak', undefined, false),
+        { separator: true },
+        item('split.add', 'New Split', 'split.add'),
+        item('tabs.newTab', 'New Tab', 'commandbar.newTab')
+      ]
     return []
   }
   /** The space header's menu (CluSpaceMenu::BuildSpaceMenu). */
@@ -315,6 +352,7 @@ export function createFakeHost(seed: CluState = fakeSeed(), options: FakeHostOpt
       item('space.rename', 'Rename Space…'),
       item('space.theme', 'Edit Theme Color…'),
       { kind: 'item', id: 'space.profile', label: 'Set Profile', submenu: profiles },
+      ...tabGroups.spaceItems(spaceId),
       sep,
       item('space.newFolder', 'New Folder'),
       { kind: 'item', id: 'space.live', label: 'Live Folders', submenu: [item('space.live:feed', 'RSS or Atom Feed…'), item('space.live:githubReleases', 'GitHub Releases…'), item('space.live:githubCommits', 'GitHub Commits…')] },
@@ -334,6 +372,7 @@ export function createFakeHost(seed: CluState = fakeSeed(), options: FakeHostOpt
   }
   function menuAnswer(windowId: string, instanceId: string, result: unknown): void {
     const surface = win(windowId)?.overlay.surfaces.find((s) => s.instanceId === instanceId)
+    if (surface?.surface === 'menu' && typeof result === 'string') tabGroups.menuAnswer(windowId, surface.props as { tabId?: string; groupId?: string; spaceId?: string }, result)
     const tabId = (surface?.props as { tabId?: string } | undefined)?.tabId
     if (surface?.surface === 'menu' && tabId && (result === 'tabs.close' || result === 'tabs.archive' || (result === 'tabs.pin' && state.tabs[tabId]?.section === 'pinned'))) closeTab(windowId, tabId)
     if (surface?.surface === 'menu' && tabId && result === 'tabs.mute') set(['tabs', tabId, 'muted'], !state.tabs[tabId]?.muted)
@@ -343,9 +382,14 @@ export function createFakeHost(seed: CluState = fakeSeed(), options: FakeHostOpt
     if (surface?.surface === 'menu' && spaceId && typeof result === 'string' && result.startsWith('space.live:')) {
       openSurface(windowId, { surface: 'folders.live', modality: 'modal', focus: true, rect: null, props: { spaceId, kind: result.slice('space.live:'.length) } })
     }
+    // Edit Theme Color… opens the editor at the top of the sidebar, held until the menu has faded (CluSpaceMenu).
+    if (surface?.surface === 'menu' && spaceId && result === 'space.theme' && state.spaces[spaceId]) {
+      const anchor = { x: 12, y: 133, width: Math.max(0, (win(windowId)?.shell.sidebar.width ?? 0) - 24), height: 28 }
+      openSurface(windowId, { surface: 'theme-picker', modality: 'light-dismiss', focus: true, rect: null, props: { spaceId, anchor, afterMenu: true } })
+    }
   }
 
-  // ---- updates (docs/chromium/m12.md): the toasts CluUpdateService shows; a check finds nothing new ----
+  // ---- updates: the toasts CluUpdateService shows; a check finds nothing new ----
   function checkForUpdates(windowId: string): { status: 'checking' | 'busy' | 'ready' | 'unavailable' } {
     const status = state.app.update.status
     if (status === 'unavailable') {
@@ -362,13 +406,13 @@ export function createFakeHost(seed: CluState = fakeSeed(), options: FakeHostOpt
     }
     set(['app', 'update', 'status'], 'checking')
     setTimeout(() => {
-      set(['app', 'update'], { status: 'up-to-date', version: null, checkedAt: Date.now(), dismissed: false })
+      set(['app', 'update'], { status: 'up-to-date', version: null, checkedAt: Date.now(), dismissed: false, installing: false })
       toast(windowId, 'Rio is up to date')
     }, 50)
     return { status: 'checking' }
   }
 
-  // ---- archive and moves (docs/chromium/m3.md: the same rules the browser applies, enough for the harness) ----
+  // ---- archive and moves (the same rules the browser applies, enough for the harness) ----
   function bumpArchive(): void {
     set(['archiveRevision'], state.archiveRevision + 1)
   }
@@ -385,6 +429,12 @@ export function createFakeHost(seed: CluState = fakeSeed(), options: FakeHostOpt
     toast(windowId, `Cleared ${pendingClear.ids.length} ${pendingClear.ids.length === 1 ? 'tab' : 'tabs'}`, 'archive.undoClear')
   }
   function undoClear(windowId: string): void {
+    if (!pendingClear && untidied) {
+      const { spaceId, ids } = untidied
+      const today = state.spaces[spaceId]?.today ?? []
+      set(['spaces', spaceId, 'today'], [...today.filter((id) => !ids.includes(id)), ...ids.filter((id) => today.includes(id))])
+    }
+    untidied = null
     const p = pendingClear
     pendingClear = null
     const space = p ? state.spaces[p.spaceId] : undefined
@@ -392,7 +442,7 @@ export function createFakeHost(seed: CluState = fakeSeed(), options: FakeHostOpt
     set(['spaces', p.spaceId, 'today'], [...space.today, ...p.ids.filter((id) => state.tabs[id])])
     set(['windows', windowId, 'toasts'], (win(windowId)?.toasts ?? []).filter((t) => t.action?.commandId !== 'archive.undoClear'))
   }
-  /** tabs.move for tab rows: Today, a space's pinned root and Favorites, with the 12-favorite cap (02-tabs F8). */
+  /** tabs.move for tab rows: Today, a space's pinned root and Favorites, with the 12-favorite cap. */
   function moveTab(windowId: string, tabId: string, target: DropTarget): { ok: true } | { ok: false; reason: string } {
     const tab = state.tabs[tabId]
     if (!tab) return { ok: false, reason: 'not-found' }
@@ -409,6 +459,9 @@ export function createFakeHost(seed: CluState = fakeSeed(), options: FakeHostOpt
       const folder = tab.parentId ? state.folders[tab.parentId] : undefined
       if (folder) set(['folders', folder.id, 'children'], folder.children.filter((r) => r.id !== tabId))
     }
+    // A row between two of a group's rows joins it, as does one dropped on a group; a favorite has none.
+    const listIds = target.section === 'today' ? (state.spaces[target.spaceId]?.today ?? []) : target.section === 'pinned' ? ((target.parentId ? state.folders[target.parentId]?.children : state.spaces[target.spaceId]?.pinned) ?? []).map((r) => r.id) : []
+    const groupId = target.section === 'favorite' ? null : groupForDrop(listIds.map((id) => state.tabs[id]?.groupId ?? null), target.index, target.groupId ?? null)
     const insert = <T,>(list: readonly T[], item: T, index: number) => [...list.slice(0, index), item, ...list.slice(index)]
     if (target.section === 'favorite') {
       set(['favorites', profile], insert((state.favorites[profile] ?? []).filter((id) => id !== tabId), tabId, target.index))
@@ -427,11 +480,15 @@ export function createFakeHost(seed: CluState = fakeSeed(), options: FakeHostOpt
     set(['tabs', tabId, 'section'], target.section)
     set(['tabs', tabId, 'parentId'], target.section === 'pinned' ? target.parentId : null)
     set(['tabs', tabId, 'pinnedUrl'], anchored ? (tab.pinnedUrl ?? tab.url) : null)
+    set(['tabs', tabId, 'groupId'], groupId)
+    for (const id of Object.keys(state.spaces)) tabGroups.tidy(id)
     return { ok: true }
   }
 
   // ---- command bar ----
-  function openBar(windowId: string, mode: 'new-tab' | 'edit-url' | 'split-add' | 'mini'): void {
+  /** The Peek whose URL the open bar edits: the picked page opens in it again. */
+  let editedPeek: CluState['windows'][string]['peek'] = null
+  function openBar(windowId: string, mode: CommandMode): void {
     const w = win(windowId)
     if (!w) return
     if (w.command?.mode === mode) {
@@ -439,8 +496,11 @@ export function createFakeHost(seed: CluState = fakeSeed(), options: FakeHostOpt
       if (open) closeSurface(windowId, open.instanceId)
       return
     }
-    const target = mode === 'edit-url' ? w.activeTabId : null
-    const fields = { mode, targetTabId: target, initialText: target ? (state.tabs[target]?.url ?? '') : '' }
+    // The pill shows an open Peek's host, so edit-url edits the Peek's URL, not the tab under it.
+    const peeked = mode === 'edit-url' ? w.peek : null
+    const target = mode === 'edit-url' && !peeked ? w.activeTabId : null
+    editedPeek = peeked
+    const fields = { mode, targetTabId: target, initialText: peeked ? peeked.url : target ? (state.tabs[target]?.url ?? '') : '' }
     // The other mode switches the open session in place, as the browser does.
     if (w.command) {
       set(['windows', windowId, 'command'], { sessionId: w.command.sessionId, ...fields })
@@ -455,12 +515,13 @@ export function createFakeHost(seed: CluState = fakeSeed(), options: FakeHostOpt
   function runCommand(windowId: string, id: string): void {
     const w = win(windowId)
     if (!w) return
-    if (multitask.runCommand(windowId, id)) return
+    if (multitask.runCommand(windowId, id) || reading.runCommand(windowId, id)) return
     const order = state.spaceOrder
     const at = order.indexOf(w.activeSpaceId)
     const goto = /^spaces\.goto(\d)$/.exec(id)
     if (id === 'commandbar.newTab') openBar(windowId, 'new-tab')
     else if (id === 'commandbar.editUrl') openBar(windowId, 'edit-url')
+    else if (id === 'commandbar.ask') openBar(windowId, 'ask')
     else if (id === 'sidebar.toggle') relayout(windowId, { hidden: !w.shell.sidebar.hidden })
     else if (id === 'shell.toolbar') relayout(windowId, { toolbar: !w.shell.toolbar })
     else if (id === 'tabs.close') closeTab(windowId, undefined)
@@ -471,7 +532,14 @@ export function createFakeHost(seed: CluState = fakeSeed(), options: FakeHostOpt
     else if (id === 'spaces.next' || id === 'spaces.prev') switchSpace(windowId, at < 0 ? order[0] : order[at + (id === 'spaces.next' ? 1 : -1)])
     else if (goto) switchSpace(windowId, order[Number(goto[1]) - 1])
     else if (id === 'spaces.newSpace') openEditor(windowId, null, 'space')
-    else if (id === 'spaces.editSpace') openEditor(windowId, w.activeSpaceId, 'space')
+    else if (id === 'page.captureFramed') openSurface(windowId, { surface: 'capture-frame', modality: 'modal', rect: null, focus: true, props: {} })
+    else if (id === 'spaces.editSpace' || id === 'spaces.changeProfile') openEditor(windowId, w.activeSpaceId, 'space')
+    else if (id === 'spaces.manageSpaces') openEditor(windowId, w.activeSpaceId, 'profiles')
+    // Spaces ▸ Rename Space: the docked sidebar shows and its header enters rename, as in the browser.
+    else if (id === 'spaces.renameSpace' && !w.private) {
+      if (w.shell.sidebar.hidden) relayout(windowId, { hidden: false })
+      set(['windows', windowId, 'sidebarRequest'], { seq: (w.sidebarRequest?.seq ?? 0) + 1, kind: 'renameSpace', nodeId: w.activeSpaceId })
+    }
     else if (id === 'profiles.newProfile') openEditor(windowId, null, 'profiles')
     else if (id === 'platform.checkForUpdates') checkForUpdates(windowId)
     // Tabs ▸ Reveal Tab in Sidebar: the sidebar shows and scrolls to the active row, as in the browser.
@@ -500,7 +568,7 @@ export function createFakeHost(seed: CluState = fakeSeed(), options: FakeHostOpt
     set(['windows', windowId, 'focusedTabId'], first)
   }
 
-  // ---- M6: split view, the drop preview, the media card, the Peek (fake-multitask.ts) ----
+  // ---- Split view, the drop preview, the media card, the Peek (fake-multitask.ts) ----
   const multitask = createFakeMultitask({
     state: () => state,
     set,
@@ -515,8 +583,34 @@ export function createFakeHost(seed: CluState = fakeSeed(), options: FakeHostOpt
     fail: (code, reason) => fail(code, reason)
   })
 
+  const tabGroups = fakeGroups({
+    state: () => state,
+    set,
+    del,
+    profileOf: (windowId) => state.spaces[win(windowId)?.activeSpaceId ?? '']?.profileId ?? '',
+    deleteRow,
+    fail: (code, reason) => fail(code, reason)
+  })
+  const reading = createFakeReading({ state: () => state, set, openSurface, toast: (windowId, text) => toast(windowId, text) })
+  let agentSetups: AgentSetupRow[] = [
+    { id: 'claude-code', name: 'Claude Code', state: 'absent', files: ['~/.claude.json'], after: 'New Claude Code sessions can use Rio.', manual: '', icon: '' },
+    { id: 'codex', name: 'Codex', state: 'added', files: ['~/.codex/config.toml'], after: 'New Codex sessions can use Rio.', manual: '', icon: '' },
+    {
+      id: 'cursor',
+      name: 'Cursor',
+      state: 'unreadable',
+      files: ['~/.cursor/mcp.json'],
+      after: 'New Cursor chats can use Rio.',
+      manual: '{\n  "mcpServers": {\n    "rio": {\n      "command": "/Applications/Rio.app/Contents/Helpers/rio",\n      "args": ["mcp"]\n    }\n  }\n}\n',
+      icon: ''
+    }
+  ]
+  let agentNotes: AgentNote[] = [{ site: 'docs.example', text: 'The search box opens with a slash. Results load after a second.', at: FAKE.now }]
+
   const handlers: Partial<Record<CommandName, Handler>> = {
-    ...(siteHandlers({ state: () => state, set, openSurface, relayoutAll: () => Object.keys(state.windows).forEach((id) => relayout(id)) }) as Partial<Record<CommandName, Handler>>),
+    ...(tabGroups.handlers as Partial<Record<CommandName, Handler>>),
+    ...(reading.handlers as Partial<Record<CommandName, Handler>>),
+    ...(siteHandlers({ state: () => state, set, openSurface, closeSurface, relayoutAll: () => Object.keys(state.windows).forEach((id) => relayout(id)) }) as Partial<Record<CommandName, Handler>>),
     ...multitask.handlers,
     'state.get': () => state,
     'ui.ready': () => null,
@@ -537,11 +631,14 @@ export function createFakeHost(seed: CluState = fakeSeed(), options: FakeHostOpt
     'tabs.close': (p: { tabId?: string }, { windowId }) => closeTab(windowId, p.tabId),
     'tabs.delete': (p: { nodeId: string }, { windowId }) => deleteRow(windowId, p.nodeId),
     'tabs.setMuted': (p: { tabId: string; muted: boolean }) => (state.tabs[p.tabId] ? set(['tabs', p.tabId, 'muted'], p.muted) : undefined),
+    'tabs.dragHaptic': () => null,
     'tabs.rename': (p: { nodeId: string; title: string }) => (state.tabs[p.nodeId] ? set(['tabs', p.nodeId, 'titleOverride'], p.title || null) : undefined),
     // The hover card, as CluWindowState::Hover publishes it: passive slot 2, hung from the pointer the anchor carries.
-    'tabs.hover': (p: { tabId: string | null; anchor?: Rect; held?: boolean }, { windowId }) => {
+    'tabs.hover': (p: { tabId: string | null; anchor?: Rect; held?: boolean; growing?: boolean }, { windowId }) => {
       const w = win(windowId)
       if (!w) return null
+      // The preview card's grow started (CluWindowState::HoverCardGrowing): the fake has no live page to land.
+      if (p.growing !== undefined) return null
       const kept = w.overlay.surfaces.filter((s) => s.surface !== 'tab-hover' && s.surface !== 'tooltip')
       const open = w.overlay.surfaces.find((s) => s.surface === 'tab-hover')
       // Gmail's card holding itself open (CluWindowState::HoldHover): false closes it, a leave while held keeps it.
@@ -555,9 +652,12 @@ export function createFakeHost(seed: CluState = fakeSeed(), options: FakeHostOpt
       mailCardHeld = false
       const t = p.tabId ? state.tabs[p.tabId] : undefined
       if (!t || !p.anchor) return set(['windows', windowId, 'overlay', 'surfaces'], kept)
-      const model = hoverCardModel({ title: t.title, titleOverride: t.titleOverride, url: t.url, pinnedUrl: t.pinnedUrl, offPinned: isOffPinned(t.url, t.pinnedUrl), audible: t.audible, muted: t.muted, lifecycle: t.lifecycle })
-      if (model.kind === 'mail' && /^https:\/\/mail\.google\.com\/mail\/u\/9\//.test(t.url)) {
-        Object.assign(model, { unread: FAKE_GMAIL_FEED.length, mailSource: 'feed', mailItems: FAKE_GMAIL_FEED, height: mailCardHeight(FAKE_GMAIL_FEED.length) + 2 * HOVER_CARD.margin })
+      const model = hoverCardModel({ title: t.title, titleOverride: t.titleOverride, url: t.url, pinnedUrl: t.pinnedUrl, offPinned: isOffPinned(t.url, t.pinnedUrl), audible: t.audible, muted: t.muted, lifecycle: t.lifecycle, mailUnread: t.mailUnread, mailAt: t.mailAt, titleUnread: t.titleUnread, titleAt: t.titleAt })
+      // As BuildHoverCard with a feed answer: the feed's card whatever the title says and whether the row is live or asleep.
+      if (/^https:\/\/mail\.google\.com\/mail\/u\/9\//.test(t.url)) {
+        // The browser publishes the answer's count on the row too, so the tile's dot agrees with the card.
+        set(['tabs', t.id, 'mailUnread'], FAKE_GMAIL_FEED.length)
+        Object.assign(model, { kind: 'mail', site: 'Gmail', chips: [], unread: FAKE_GMAIL_FEED.length, mailSource: 'feed', mailItems: FAKE_GMAIL_FEED, width: MAIL_CARD.width + 2 * HOVER_CARD.margin, height: mailCardHeight(FAKE_GMAIL_FEED.length) + 2 * HOVER_CARD.margin })
       }
       const rect = hoverCardRect(w.shell.layout.contentSize, p.anchor, model)
       set(['windows', windowId, 'overlay', 'surfaces'], [...kept, { instanceId: uuid(), surface: 'tab-hover', layer: 'passive', modality: 'passive', focus: false, openedFrom: null, slot: 2, rect, props: { tabId: t.id, ...model } as unknown as Json }])
@@ -611,16 +711,23 @@ export function createFakeHost(seed: CluState = fakeSeed(), options: FakeHostOpt
     'tabs.openMenu': (p: { menu: string; nodeId?: string; anchor: Rect | { x: number; y: number } }, { windowId }) => {
       const tab = p.nodeId ? state.tabs[p.nodeId] : undefined
       const anchor = 'width' in p.anchor ? p.anchor : { ...p.anchor, width: 0, height: 0 }
+      // The browser shows the Developer Mode split menu (SplitMenuItems) and the reload and address menus as native
+      // menus; the harness only records them.
+      if (p.menu === 'split' || p.menu === 'reload' || p.menu === 'address') return { rename: null }
       if (p.menu === 'more' || p.menu === 'new') {
-        openSurface(windowId, { surface: 'menu-popover', modality: 'light-dismiss', focus: true, rect: anchor, props: { items: popoverMenu(p.menu), menu: p.menu } as unknown as Json })
+        openSurface(windowId, { surface: 'menu-popover', modality: 'light-dismiss', focus: true, rect: anchor, props: { items: popoverMenu(p.menu, state.tabs[win(windowId)?.activeTabId ?? '']?.loading ?? false), menu: p.menu } as unknown as Json })
         return { rename: null }
       }
       if (p.menu === 'space' && p.nodeId && state.spaces[p.nodeId]) {
         openSurface(windowId, { surface: 'menu', modality: 'light-dismiss', focus: true, rect: anchor, props: { items: spaceMenu(p.nodeId), anchor, spaceId: p.nodeId } as unknown as Json })
         return { rename: null }
       }
+      if (p.menu === 'group' && p.nodeId && state.groups[p.nodeId]) {
+        openSurface(windowId, { surface: 'menu', modality: 'light-dismiss', focus: true, rect: anchor, props: { items: tabGroups.groupMenu(p.nodeId), anchor, groupId: p.nodeId } as unknown as Json })
+        return { rename: null }
+      }
       if (p.menu !== 'row' || !tab) return { rename: null }
-      const items = rowMenu(tab)
+      const items = rowMenu(tab).flatMap((i) => (i.kind === 'item' && i.id === 'tabs.moveTo' ? [i, ...tabGroups.rowItems(tab.id)] : [i]))
       openSurface(windowId, { surface: 'menu', modality: 'light-dismiss', focus: true, rect: anchor, props: { items, anchor, tabId: tab.id } as unknown as Json })
       return { rename: null }
     },
@@ -638,7 +745,7 @@ export function createFakeHost(seed: CluState = fakeSeed(), options: FakeHostOpt
     'shell.toggleSidebar': (_p, { windowId }) => relayout(windowId, { hidden: !win(windowId)?.shell.sidebar.hidden }),
     'shell.setSidebarWidth': (p: { width: number; commit?: boolean }, { windowId }) => {
       relayout(windowId, { width: storedSidebarWidth(p.width) })
-      // The end of a drag persists the width for the next window (M8, shell.lastSidebarWidth).
+      // The end of a drag persists the width for the next window (shell.lastSidebarWidth).
       if (p.commit) set(['settings', 'global', 'shell.lastSidebarWidth'], storedSidebarWidth(p.width))
     },
     'shell.resetSidebarWidth': (_p, { windowId }) => relayout(windowId, { width: SIDEBAR_WIDTH }),
@@ -660,24 +767,30 @@ export function createFakeHost(seed: CluState = fakeSeed(), options: FakeHostOpt
       set(['windows', windowId, 'overlay', 'surfaces'], [...kept, { instanceId: open?.instanceId ?? uuid(), surface: 'tooltip', layer: 'passive', modality: 'passive', focus: false, openedFrom: null, slot: 2, rect, props }])
       return null
     },
-    'shell.setSidebarPeek': (p: { open: boolean }, { windowId }) => set(['windows', windowId, 'shell', 'sidebar', 'peeking'], p.open),
+    'shell.setSidebarPeek': (p: { open: boolean }, { windowId }) => {
+      set(['windows', windowId, 'shell', 'sidebar', 'peeking'], p.open)
+      // The floating sidebar's row holds the window buttons on a revealed full-screen bar, so the card moves.
+      relayout(windowId)
+    },
     // The browser holds the peek's widget open and gives it the keyboard; the harness has no widget to hold.
     'shell.holdSidebarPeek': () => undefined,
-    // The browser shows a native menu; its one item runs shell.toolbar (commands.run here).
-    'shell.openToolbarMenu': () => undefined,
+    // The browser paints the two-pane split's native pill in this chrome set; the harness has no native split.
+    'shell.setChrome': () => undefined,
     'spaces.switch': (p: { spaceId?: string; index?: number; step?: 1 | -1 }, { windowId }) => {
       const order = state.spaceOrder
       const at = order.indexOf(win(windowId)?.activeSpaceId ?? '')
-      // No wrap (docs/plan/03-spaces.md): a step past either end and an index past the end do nothing.
+      // No wrap: a step past either end and an index past the end do nothing.
       const target = p.spaceId ?? (p.index !== undefined ? order[p.index] : at < 0 ? order[0] : order[at + (p.step ?? 1)])
       switchSpace(windowId, target)
     },
-    'spaces.swipe': (p: { phase: 'begin' | 'update' | 'end' | 'cancel'; dx: number; momentum: boolean }, { windowId }) => {
+    'spaces.swipe': (p: { phase: 'begin' | 'update' | 'end' | 'cancel' | 'settled' | 'fade'; dx: number; momentum: boolean; spaceId?: string }, { windowId }) => {
       const w = win(windowId)
       if (!w || w.private) return
       const order = state.spaceOrder
       const at = order.indexOf(w.activeSpaceId)
-      if (p.phase === 'begin' || p.phase === 'update') {
+      // The begin, the page's fade and the strip resting only touch the page, as in the browser (CluWindowState::Swipe()).
+      if (p.phase === 'begin' || p.phase === 'fade' || p.phase === 'settled') return
+      if (p.phase === 'update') {
         if (p.momentum) return
         const width = w.shell.layout.sidebarRect.width > 0 ? w.shell.layout.sidebarRect.width : w.shell.sidebar.width
         const fraction = Math.max(-1, Math.min(1, p.dx / Math.max(1, width)))
@@ -687,7 +800,9 @@ export function createFakeHost(seed: CluState = fakeSeed(), options: FakeHostOpt
       }
       const step = Math.sign(p.dx || (w.swipe?.fraction ?? 0))
       set(['windows', windowId, 'swipe'], null)
-      if (p.phase === 'end' && step !== 0 && at >= 0) switchSpace(windowId, order[at + step])
+      // The end names the space the strip showed (SwipeEndTarget()); without one it goes one space toward dx.
+      if (p.phase === 'end' && p.spaceId) switchSpace(windowId, order.includes(p.spaceId) ? p.spaceId : undefined)
+      else if (p.phase === 'end' && step !== 0 && at >= 0) switchSpace(windowId, order[at + step])
     },
     'spaces.openEditor': (p: { spaceId?: string; view?: 'space' | 'profiles' }, { windowId }) => {
       if (p.spaceId && !state.spaces[p.spaceId]) return fail('not-found')
@@ -720,7 +835,21 @@ export function createFakeHost(seed: CluState = fakeSeed(), options: FakeHostOpt
       if (!name || !icon || (p.color && !isSpaceColor(p.color))) return fail('bad-payload')
       set(['spaces', p.spaceId, 'name'], name)
       set(['spaces', p.spaceId, 'icon'], icon)
-      if (p.color) set(['spaces', p.spaceId, 'color'], p.color)
+      if (p.color && p.color !== space.color) {
+        // A row that kept the old color's default colors follows the new color, as the browser's does.
+        const from = space.color
+        set(['spaces', p.spaceId, 'color'], p.color)
+        if (committedThemes.has(p.spaceId)) committedThemes.set(p.spaceId, recolorTheme(committedThemes.get(p.spaceId) ?? null, from, p.color))
+        showTheme(p.spaceId, recolorTheme(space.theme, from, p.color))
+      }
+    },
+    // Privacy per space (beta.spacePrivacy): stored with the space; refused while the switch is off.
+    'spaces.setPrivacy': (p: { spaceId: string } & Partial<SpacePrivacy>) => {
+      if (state.settings.global['beta.spacePrivacy'] !== true) return fail('rejected', 'space-privacy-off')
+      const space = state.spaces[p.spaceId]
+      if (!space) return fail('not-found')
+      const { spaceId: _id, ...patch } = p
+      set(['spaces', p.spaceId, 'privacy'], { ...DEFAULT_SPACE_PRIVACY, ...(space.privacy ?? {}), ...patch })
     },
     'spaces.reorder': (p: { spaceId: string; toIndex: number }) => {
       const order = state.spaceOrder.filter((id) => id !== p.spaceId)
@@ -747,16 +876,38 @@ export function createFakeHost(seed: CluState = fakeSeed(), options: FakeHostOpt
       return { profileId: id }
     },
     'window.newPrivate': () => null,
+    'platform.setOpenAtLogin': (p: { on: boolean }) => {
+      const status = p.on ? 'on' : 'off'
+      set(['app', 'openAtLogin'], status)
+      return { status }
+    },
     'platform.checkForUpdates': (_p, { windowId }) => checkForUpdates(windowId),
-    // The browser quits into the update here; the fake only answers.
-    'platform.installUpdate': () => ({ status: state.app.update.status === 'ready' ? 'installing' : 'not-ready' }),
+    // The browser quits into the update here; the fake marks it installing (edit() clears it, as a cancelled quit does).
+    'platform.installUpdate': () => {
+      if (state.app.update.status !== 'ready') return { status: 'not-ready' }
+      set(['app', 'update', 'installing'], true)
+      return { status: 'installing' }
+    },
     // The card's close button: hidden for this version, still installs on quit.
     'platform.dismissUpdate': () => {
       if (state.app.update.status !== 'ready') return { status: 'not-ready' }
       set(['app', 'update', 'dismissed'], true)
       return { status: 'dismissed' }
     },
-    'command.open': (p: { mode: 'new-tab' | 'edit-url' | 'split-add' | 'mini' }, { windowId }) => openBar(windowId, p.mode),
+    // The crash card (clu_crash_notice.h): the bug form with the versions filled in as a new tab, Finder (nothing to
+    // show here), and Dismiss for the rest of the run.
+    'platform.reportProblem': (_p, { windowId }) => {
+      const fields = new URLSearchParams({ version: state.app.version, macos: FAKE_MACOS })
+      const tabId = createTab(windowId, `${CONTACT_URL}&${fields.toString()}`)
+      activate(windowId, tabId)
+      return { status: 'opened' }
+    },
+    'platform.showCrashReport': () => null,
+    'platform.dismissCrashNotice': () => {
+      set(['app', 'crashNotice', 'show'], false)
+      return null
+    },
+    'command.open': (p: { mode: CommandMode }, { windowId }) => openBar(windowId, p.mode),
     'command.close': (p: { sessionId: string }, { windowId }) => {
       const w = win(windowId)
       const open = w?.overlay.surfaces.find((s) => s.surface === 'command')
@@ -786,6 +937,7 @@ export function createFakeHost(seed: CluState = fakeSeed(), options: FakeHostOpt
       const url = r.kind === 'search' ? `https://search.example.com/?q=${encodeURIComponent(r.query ?? '')}` : r.url
       if (r.kind === 'tab' && r.tabId) activate(windowId, r.tabId)
       else if (url && w.command.mode === 'edit-url' && w.command.targetTabId) set(['tabs', w.command.targetTabId, 'url'], url)
+      else if (url && w.command.mode === 'edit-url' && editedPeek) set(['windows', windowId, 'peek'], { ...editedPeek, seq: editedPeek.seq + 1, url, host: new URL(url).hostname.replace(/^www\./, '') })
       else if (url) activate(windowId, createTab(windowId, url))
       const open = w.overlay.surfaces.find((s) => s.surface === 'command')
       if (open) closeSurface(windowId, open.instanceId)
@@ -804,7 +956,8 @@ export function createFakeHost(seed: CluState = fakeSeed(), options: FakeHostOpt
     },
     'command.suggest': (p: { requestId: number; query: string }) => ({
       requestId: p.requestId,
-      items: p.query.trim() ? [`${p.query.trim()} tutorial`, `${p.query.trim()} examples`] : []
+      // Like clu_suggest_rules.cc ShouldSuggest: input that starts with a scheme (chrome://version) asks the engine nothing.
+      items: p.query.trim() && !/^[a-z][a-z0-9+.-]*:(?:\/\/|[^\s\d])/i.test(p.query.trim()) ? [`${p.query.trim()} tutorial`, `${p.query.trim()} examples`] : []
     }),
     'command.deleteEntry': () => null,
     'history.query': (p: { text?: string }) => {
@@ -822,6 +975,7 @@ export function createFakeHost(seed: CluState = fakeSeed(), options: FakeHostOpt
     },
     'archive.open': (_p, { windowId }) => setLibrary(windowId, true),
     'archive.close': (_p, { windowId }) => setLibrary(windowId, false),
+    'archive.shareRio': () => undefined,
     'archive.setWidth': (p: { width: number }, { windowId }) => setLibraryWidth(windowId, p.width),
     'archive.restore': (p: { archiveId: string }, { windowId }) => {
       const row = archived.find((r) => r.id === p.archiveId)
@@ -841,10 +995,29 @@ export function createFakeHost(seed: CluState = fakeSeed(), options: FakeHostOpt
     'archive.undoClear': (_p, { windowId }) => undoClear(windowId),
     // The harness has no on-device model, so Tidy Today falls back to its rules.
     'tabs.tidyToday': () => ({ status: 'no-model' }),
+    // Skills and Ask this page (beta.skills, beta.askOnPage) with a stand-in model: page skills answer in the bar,
+    // Extract hands the page text to the Ask assistant, Translate finds no selection.
+    'command.runSkill': (p: { sessionId: string; skillId: string }, { windowId }) => {
+      if (state.settings.global['beta.skills'] !== true) return { status: 'off' }
+      if (win(windowId)?.command?.sessionId !== p.sessionId) return fail('stale')
+      if (p.skillId === 'translate') return { status: 'empty' }
+      if (p.skillId === 'extract') return { status: 'handoff', text: 'Ana Silva, ana@example.test. Invoices go to billing.' }
+      return { status: 'answer', text: 'Annual plans are billed upfront.\nRefunds are pro rata within 30 days.\nMonthly plans renew each month.' }
+    },
+    'command.askPage': () =>
+      state.settings.global['beta.askOnPage'] === true
+        ? { status: 'answer', text: 'Yes. Annual plans are refunded pro rata if you cancel within 30 days.', quote: 'refunded pro rata within 30 days' }
+        : { status: 'off' },
+    'command.showOnPage': () => null,
     // Only the move form, as Tidy Today sends it: the tabs land together in the given order (TabStore.moveMany).
-    'tabs.bulk': (p: { tabIds: string[]; action: string; target?: DropTarget }, { windowId }) => {
+    'tabs.bulk': (p: { tabIds: string[]; action: string; target?: DropTarget; tidy?: boolean }, { windowId }) => {
       if (p.action !== 'move' || !p.target) return fail('not-implemented')
       const target = p.target
+      if (p.tidy && target.section === 'today') {
+        pendingClear = null
+        untidied = { spaceId: target.spaceId, ids: [...(state.spaces[target.spaceId]?.today ?? [])] }
+        toast(windowId, 'Tidied Today', 'archive.undoClear')
+      }
       p.tabIds.forEach((id, i) => moveTab(windowId, id, 'index' in target ? { ...target, index: target.index + i } : target))
       return { status: 'moved' }
     },
@@ -854,7 +1027,7 @@ export function createFakeHost(seed: CluState = fakeSeed(), options: FakeHostOpt
       if (p.ask && r.reason === 'favorites-full') toast(windowId, 'Favorites are full')
       return undefined
     },
-    // The browser answers these as CluDownloadHandler does (docs/chromium/m9.md): rows by id only, Chromium's
+    // The browser answers these as CluDownloadHandler does: rows by id only, Chromium's
     // bubble and Finder outside the WebUIs, so openPopover and openFolder draw nothing here.
     'download.openPopover': () => null,
     // The browser keeps the button's rect for the bubble's anchor; the harness has no native bubble.
@@ -896,14 +1069,45 @@ export function createFakeHost(seed: CluState = fakeSeed(), options: FakeHostOpt
         set(['app', 'appearance', 'mode'], p.value)
         set(['app', 'appearance', 'resolved'], p.value === 'dark' ? 'dark' : 'light')
       }
-      return p.scope === 'global' ? set(['settings', 'global', p.key], p.value) : set(['settings', 'byProfile', p.scope, p.key], p.value)
+      // State carries the resolved value, as the browser's does: a held key stays off.
+      const value = def.held ? def.default : p.value
+      return p.scope === 'global' ? set(['settings', 'global', p.key], value) : set(['settings', 'byProfile', p.scope, p.key], value)
+    },
+    // Every engine the fake profile offers: Rio's five and the ones the user added, the same for every profile.
+    'settings.readProfile': (p: { profileId: string }) => {
+      if (!state.profiles[p.profileId]) return fail('not-found')
+      const own = state.settings.byProfile[p.profileId] ?? {}
+      return {
+        archiveAfterHours: readSetting('tabs.archiveAfterHours', own['tabs.archiveAfterHours']),
+        engineId: readSetting('search.engineId', own['search.engineId']),
+        engines: [...ENGINES.map((e) => ({ id: e.id, name: e.name, own: false })), ...ownEngines]
+      }
+    },
+    // Work's tabs, or the window profile's from state.
+    'settings.readProfileTabs': (p: { profileId: string }) => {
+      if (!state.profiles[p.profileId]) return fail('not-found')
+      return { tabs: [{ id: 'fake-other-1', title: 'Harbor Mail', url: 'https://mail.harbor.test/' }, { id: 'fake-other-2', title: 'Release board', url: 'https://board.harbor.test/', spaceId: Object.values(state.spaces).find((s) => s.profileId === p.profileId)?.id ?? '' }] }
+    },
+    'settings.addEngine': (p: { name: string; url: string }) => {
+      const site = URL.canParse(p.url) ? new URL(p.url).hostname : ''
+      if (!site || !p.url.includes('%s')) return fail('rejected', 'engine-url')
+      const id = crypto.randomUUID()
+      ownEngines.push({ id, name: p.name || site, site, own: true })
+      return { id }
+    },
+    'settings.removeEngine': (p: { engineId: string }) => {
+      const at = ownEngines.findIndex((e) => e.id === p.engineId)
+      if (at < 0) return fail('rejected', 'no-engine')
+      ownEngines.splice(at, 1)
+      return undefined
     },
     'theme.setMode': (p: { mode: 'auto' | 'light' | 'dark' }) => {
       set(['app', 'appearance', 'mode'], p.mode)
       set(['app', 'appearance', 'resolved'], p.mode === 'dark' ? 'dark' : 'light')
       set(['settings', 'global', 'appearance.mode'], p.mode)
     },
-    // M8, as CluThemeHandler, CluOnboardingHandler, CluBrowsingDataHandler and CluImportHandler answer.
+    // Theme, onboarding, clear data and import, as CluThemeHandler, CluOnboardingHandler,
+    // CluBrowsingDataHandler and CluImportHandler answer.
     'theme.previewSpaceTheme': (p: { spaceId: string; theme: SpaceTheme }) => {
       const space = state.spaces[p.spaceId]
       if (!space) return { __fakeError: { code: 'not-found' } }
@@ -945,18 +1149,140 @@ export function createFakeHost(seed: CluState = fakeSeed(), options: FakeHostOpt
       toast(windowId, 'Browsing data cleared')
       return undefined
     },
+    // Settings > Agents. Three agents: one without Rio, one with it, one whose file Rio leaves alone.
+    'agent.allowSpace': (p: { spaceId: string; allow: boolean }) => {
+      const space = state.spaces[p.spaceId]
+      if (!space) return fail('not-found')
+      set(['spaces', p.spaceId, 'privacy'], { ...DEFAULT_SPACE_PRIVACY, ...(space.privacy ?? {}), allowAgents: p.allow })
+    },
+    'agent.listSetups': () => ({ agents: agentSetups, problem: null }),
+    'agent.planSetup': (p: { agentId: string; add: boolean }) => {
+      const agent = agentSetups.find((a) => a.id === p.agentId)
+      if (!agent) return fail('rejected', 'Rio doesn’t know that agent')
+      const entry = '    "rio": {\n      "type": "stdio",\n      "command": "/Applications/Rio.app/Contents/Helpers/rio",\n      "args": ["mcp"]\n    }'
+      return { changes: [{ path: agent.files[0], made: false, line: 12, removed: p.add ? '' : entry, added: p.add ? entry : '' }], token: `${p.agentId}:${p.add}` }
+    },
+    'agent.applySetup': (p: { agentId: string; add: boolean; token: string }) => {
+      if (p.token !== `${p.agentId}:${p.add}`) return fail('rejected', 'The file changed since you looked. Look again.')
+      agentSetups = agentSetups.map((a) => (a.id === p.agentId ? { ...a, state: p.add ? 'added' : 'absent' } : a))
+    },
+    'agent.listNotes': () => ({ notes: agentNotes }),
+    'agent.deleteNote': (p: { site: string }) => {
+      agentNotes = agentNotes.filter((n) => n.site !== p.site)
+    },
     'import.detect': (_p, { windowId }) => ({
+      seen: { chrome: options.chrome !== 'none', other: !!options.browsers, browsers: options.browsers ? ['edge', 'zen'] : [], system: !!options.browsers },
       chrome: {
-        profiles: [
-          { dir: 'Default', name: 'Personal', hasBookmarks: true, hasHistory: false },
-          { dir: 'Profile 1', name: 'Work', hasBookmarks: true, hasHistory: true }
-        ]
+        installed: options.chrome === 'none' ? [] : options.chrome === 'beta' ? ['stable', 'beta'] : ['stable'],
+        profiles:
+          options.chrome === 'none' || options.chrome === 'empty'
+            ? []
+            : [
+                { channel: 'stable', dir: 'Default', name: 'Personal', hasBookmarks: true, hasHistory: false },
+                { channel: 'stable', dir: 'Profile 1', name: 'Work', hasBookmarks: true, hasHistory: true },
+                ...(options.chrome === 'beta' ? [{ channel: 'beta' as const, dir: 'Default', name: 'Personal', hasBookmarks: false, hasHistory: true }] : [])
+              ]
       },
       // ?arc=0: no other browser's sidebar file, so setup has no switch screen and its Import step asks.
       arc: { found: !options.noArc, previous: imported.has('arc') ? 2 : 0 },
+      // ?browsers=1: two other browsers, one with passwords of its own to ask the keychain for, and macOS's behind Full Disk Access.
+      sources: options.browsers
+        ? [
+            {
+              browser: 'edge',
+              passwords: true,
+              siteData: true,
+              lastUsedAt: Date.UTC(2026, 11, 20),
+              profiles: [
+                { dir: 'Default', name: 'Personal', hasBookmarks: true, hasHistory: true, hasTabs: true },
+                { dir: 'Profile 1', name: 'Studio', hasBookmarks: false, hasHistory: true, hasTabs: false }
+              ]
+            },
+            {
+              browser: 'zen',
+              passwords: true,
+              siteData: false,
+              lastUsedAt: null,
+              profiles: [{ dir: 'x1.default-release', name: 'default-release', hasBookmarks: true, hasHistory: true, hasTabs: true, hasPasswords: true, hasSpaces: true }, { dir: 'x2.old', name: 'Old', hasBookmarks: true, hasHistory: true, hasTabs: false, hasPasswords: false, hasSpaces: false }]
+            }
+          ]
+        : [],
+      system: options.browsers ? 'denied' : 'none',
       currentSpaceId: win(windowId)?.activeSpaceId ?? null
     }),
-    'import.run': (p: { source: 'chrome' | 'arc'; passwords?: boolean; cookies?: boolean; replace?: boolean }) => {
+    'import.preview': () => ({
+      spaces: [
+        {
+          key: 'space:work', name: 'Work', emoji: '💼', pinned: 6, today: 2, profileKey: 'default',
+          theme: { colors: [{ h: 210, s: 0.7 }, { h: 260, s: 0.6 }], intensity: 0.6, grain: 0.1 },
+          pinnedRows: [
+            { title: 'Mail', folder: false, depth: 0, icon: null },
+            { title: 'Projects', folder: true, depth: 0, icon: '📁' },
+            { title: 'Roadmap', folder: false, depth: 1, icon: null },
+            { title: 'Calendar', folder: false, depth: 0, icon: null }
+          ],
+          todayRows: [{ title: 'Release notes', folder: false, depth: 0, icon: null }, { title: 'Pull requests', folder: false, depth: 0, icon: null }]
+        },
+        {
+          key: 'space:home', name: 'Home', emoji: null, pinned: 3, today: 1, profileKey: 'custom:Profile 1',
+          theme: { colors: [{ h: 20, s: 0.8 }], intensity: 0.5, grain: 0 },
+          pinnedRows: [{ title: 'Recipes', folder: false, depth: 0, icon: null }],
+          todayRows: [{ title: 'Weather', folder: false, depth: 0, icon: null }]
+        },
+        { key: 'space:trips', name: '', emoji: null, pinned: 1, today: 0, profileKey: 'default', theme: null, pinnedRows: [{ title: 'Trains', folder: false, depth: 0, icon: null }], todayRows: [] }
+      ],
+      profiles: [
+        { key: 'default', name: 'Personal', favorites: ['Mail', 'Calendar', 'Music'] },
+        { key: 'custom:Profile 1', name: '', favorites: [] }
+      ],
+      error: null
+    }),
+    'import.openDiskAccess': () => undefined,
+    'import.run': (p: {
+      source: 'chrome' | 'arc' | 'browser' | 'file' | 'system'
+      browser?: string
+      tabs?: boolean
+      spaces?: string[] | boolean
+      passwords?: boolean
+      cookies?: boolean
+      replace?: boolean
+      archive?: boolean
+      tweaks?: boolean
+      secretsOnly?: boolean
+    }) => {
+      if (p.source === 'browser' || p.source === 'file' || p.source === 'system') {
+        const key = `${p.source}/${p.browser ?? ''}`
+        const seen = imported.has(key)
+        imported.add(key)
+        const chromium = p.source === 'browser' && p.browser !== 'firefox' && p.browser !== 'zen'
+        const hasSpaces = !seen && p.spaces === true
+        const denied = options.keychainDenied === true && chromium && !!(p.passwords || p.cookies)
+        return {
+          bookmarks: seen ? 0 : 7,
+          history: seen ? 0 : 12,
+          tabs: seen || !p.tabs ? 0 : 3,
+          spaces: hasSpaces ? 2 : 0,
+          spaceTabs: hasSpaces ? 9 : 0,
+          favorites: hasSpaces ? 1 : 0,
+          passwords: seen || denied || (p.source === 'browser' && !p.passwords) || p.source === 'system' ? 0 : 2,
+          cookies: seen || denied || !p.cookies ? 0 : 5,
+          secretsDenied: denied,
+          skipped: 1,
+          skippedItems: [{ title: 'Reading helper', reason: 'address' as const }],
+          error: null
+        }
+      }
+      if (p.secretsOnly) {
+        return {
+          profiles: 0, spaces: 0, pinned: 0, today: 0, favorites: 0, history: 0, bookmarks: 0, searchEngine: null, extensions: [],
+          passwords: p.passwords ? 3 : 0,
+          cookies: p.cookies ? 2 : 0,
+          secretsDenied: false,
+          secretsSkipped: 0,
+          skipped: { unsupported: 0, missing: 0, cycles: 0, badUrls: 0, overCap: 0, duplicates: 0, historyFiles: 0 },
+          error: null
+        }
+      }
       // A replaced import comes over in full again.
       const again = imported.has(p.source) && !p.replace
       imported.add(p.source)
@@ -978,10 +1304,11 @@ export function createFakeHost(seed: CluState = fakeSeed(), options: FakeHostOpt
       const skipped = { unsupported: 2, missing: 1, cycles: 1, badUrls: 1, overCap: 0, duplicates: 1, historyFiles: 0 }
       // Site storage, permissions and addresses with the sign-ins.
       const site = !again && p.cookies ? 1 : 0
+      const arcDenied = options.keychainDenied === true && !!(p.passwords || p.cookies)
       const secrets = {
-        passwords: !again && p.passwords ? 3 : 0,
-        cookies: !again && p.cookies ? 2 : 0,
-        secretsDenied: false,
+        passwords: !again && !arcDenied && p.passwords ? 3 : 0,
+        cookies: !again && !arcDenied && p.cookies ? 2 : 0,
+        secretsDenied: arcDenied,
         secretsSkipped: p.passwords || p.cookies ? 2 : 0,
         siteStorage: site * 2,
         permissions: site,
@@ -989,11 +1316,32 @@ export function createFakeHost(seed: CluState = fakeSeed(), options: FakeHostOpt
       }
       return again
         ? { profiles: 0, spaces: 0, pinned: 0, today: 0, favorites: 0, history: 0, ...secrets, skipped, error: null }
-        : { profiles: 2, spaces: 4, pinned: 10, today: 3, favorites: 3, history: 3, ...secrets, skipped, extensions: [{ id: 'a'.repeat(32), name: 'Notes' }], error: null }
+        : {
+            profiles: 2,
+            spaces: Array.isArray(p.spaces) ? p.spaces.length : 4,
+            pinned: 10,
+            today: 3,
+            favorites: 3,
+            archived: p.archive === false ? 0 : 5,
+            history: 3,
+            tweaks: p.tweaks === false ? 0 : 2,
+            ...secrets,
+            skipped,
+            skippedItems: [
+              { title: 'Shopping list', reason: 'kind' as const },
+              { title: 'Reading helper', reason: 'address' as const }
+            ],
+            mainSpaceId: Object.keys(state.spaces).at(-1) ?? null,
+            extensions: [{ id: 'a'.repeat(32), name: 'Notes' }],
+            error: null
+          }
     },
     'import.openPasswords': () => undefined,
     'settings.open': () => undefined,
     'settings.openBrowser': () => undefined,
+    'settings.resetTranslatePrompts': () => undefined,
+    'settings.exportData': () => ({ file: 'Rio Data Export.md' }),
+    'settings.openProfilesHelp': () => undefined,
     'history.open': () => undefined
   }
 

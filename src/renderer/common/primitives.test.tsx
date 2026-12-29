@@ -5,7 +5,7 @@ import { IconButton } from './IconButton'
 import { MenuList, placeSubmenu } from './MenuList'
 import { TreeRow } from './TreeRow'
 
-describe('primitives carry design.md roles', () => {
+describe('primitives carry their design roles', () => {
   it('TreeRow is a treeitem with aria-selected and aria-level', () => {
     render(<div role="tree"><TreeRow selected level={2}>Row</TreeRow></div>)
     const row = screen.getByRole('treeitem')

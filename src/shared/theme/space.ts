@@ -1,4 +1,4 @@
-// Space theme model (docs/plan/01-shell.md F9, PLAN decision 20): HSL helpers, the 12 presets, the
+// Space theme model: HSL helpers, the 12 presets, the
 // default theme derived from a space's named color, the accent, and CSS for the frame background and its ink. The
 // validator is in schema.ts.
 import { SPACE_COLOR_HEX } from '../spaces'
@@ -54,10 +54,10 @@ export function mixRgb(a: Rgb, b: Rgb, t: number): Rgb {
 }
 
 /** Brightness is fixed by the resolved mode (HSL lightness). */
-export const THEME_LIGHTNESS: Record<ResolvedMode, number> = { light: 0.9, dark: 0.17 }
-/** Share of a color's saturation each mode keeps: a dark tint is a muted gray of the hue, never a saturated navy
- * (dark sidebar fills are white at low alphas over a near-neutral dark). */
-export const THEME_SATURATION: Record<ResolvedMode, number> = { light: 1, dark: 0.3 }
+export const THEME_LIGHTNESS: Record<ResolvedMode, number> = { light: 0.9, dark: 0.176 }
+/** Share of a color's saturation each mode keeps: a dark tint is a muted purple-gray of the hue, never a saturated
+ * navy. The untouched dark window runs `#242436` (s 0.2, l 0.176) at the top left. */
+export const THEME_SATURATION: Record<ResolvedMode, number> = { light: 1, dark: 0.4 }
 /** The window's vibrancy material the theme layer is painted over. */
 export const VIBRANCY_BASE: Record<ResolvedMode, string> = { light: '#ececec', dark: '#1e1e1e' }
 /** Text colors (tokens.css `--ink` light and dark). */
@@ -183,10 +183,17 @@ export function colorRgb(c: ThemeColor, mode: ResolvedMode, intensity: number = 
   return i > DEFAULT_INTENSITY ? deepenAboveDefault(out, i) : softenBelowDefault(out, mode, i)
 }
 
+/** The colors a theme paints with: in dark mode the legacy default's warm corner is DEFAULT_THEME's purple one. */
+function paintColors(theme: SpaceTheme, mode: ResolvedMode, legacy: boolean): ThemeColor[] {
+  if (!legacy || mode !== 'dark') return theme.colors
+  const { warm, warmDark } = DEFAULT_THEME
+  return theme.colors.map((c) => (c.h === warm.h && c.s === warm.s ? { ...warmDark } : c))
+}
+
 /** The theme's gradient as three stops: one color repeats, two colors put their sRGB midpoint in the middle. */
 export function themeStops(theme: SpaceTheme, mode: ResolvedMode, legacy = false): [Rgb, Rgb, Rgb] {
   const paint = legacy ? legacyColorRgb : colorRgb
-  const rgb = theme.colors.map((c) => paint(c, mode, theme.intensity))
+  const rgb = paintColors(theme, mode, legacy).map((c) => paint(c, mode, theme.intensity))
   const [a, b, c] = rgb as [Rgb, Rgb | undefined, Rgb | undefined]
   if (!b) return [a, a, a]
   if (!c) return [a, mixRgb(a, b, 0.5), b]
@@ -256,7 +263,7 @@ export interface ThemeCss { background: string; ink: string; inkMuted: string; a
 export function themeToCss(theme: SpaceTheme, mode: ResolvedMode, legacy = false): ThemeCss {
   const stops = themeStops(theme, mode, legacy)
   const paint = legacy ? legacyColorRgb : colorRgb
-  const hex = theme.colors.map((c) => rgbToHex(paint(c, mode, theme.intensity)))
+  const hex = paintColors(theme, mode, legacy).map((c) => rgbToHex(paint(c, mode, theme.intensity)))
   const background = hex.length === 1 ? (hex[0] as string) : `linear-gradient(120deg, ${hex.join(', ')})`
   const alpha = translucencyAlpha({ resolved: mode, intensity: theme.intensity, reduceTransparency: false, focused: true })
   // Both the translucent layer and the opaque one (inactive window, Reduce transparency) count.
@@ -267,8 +274,10 @@ export function themeToCss(theme: SpaceTheme, mode: ResolvedMode, legacy = false
 
 
 /** The default theme for a new space: a pastel of the space's hue (saturation at most 0.5, the
- * `#dadbf1` top left) running to a warm `#efe4e4` at the bottom right, with faint grain (sd about 0.6 levels). */
-export const DEFAULT_THEME = { maxSaturation: 0.5, warm: { h: 0, s: 0.3 }, grain: 0.25 } as const
+ * `#dadbf1` top left) running to a warm `#efe4e4` at the bottom right, with the least grain: the dial at 12 o'clock and
+ * a faint untouched noise (sd about 0.6 levels). In dark mode the warm corner is a
+ * purple `#322436` at the right edge (warmDark), so the window runs `#242436` to it through a `#292537` sidebar. */
+export const DEFAULT_THEME = { maxSaturation: 0.5, warm: { h: 0, s: 0.3 }, warmDark: { h: 287, s: 0.5 }, grain: 0 } as const
 
 /** The theme of a space with no (or an unreadable) theme row: the default gradient in its named color's hue. */
 export function defaultThemeFor(color: SpaceColor): SpaceTheme {
@@ -285,7 +294,7 @@ export function defaultThemeFor(color: SpaceColor): SpaceTheme {
  */
 export function editorThemeFor(color: SpaceColor, mode: ResolvedMode): SpaceTheme {
   const base = defaultThemeFor(color)
-  const colors = base.colors.map((c) => {
+  const colors = paintColors(base, mode, true).map((c) => {
     const [r, g, b] = legacyColorRgb(c, mode, base.intensity)
     let best = { s: c.s, d: Infinity }
     for (let i = 0; i <= 100; i++) {
@@ -298,9 +307,57 @@ export function editorThemeFor(color: SpaceColor, mode: ResolvedMode): SpaceThem
   return { ...base, colors }
 }
 
+const sameColors = (a: readonly ThemeColor[], b: readonly ThemeColor[]) =>
+  a.length === b.length && a.every((c, i) => c.h === b[i]?.h && c.s === b[i]?.s)
+
+/**
+ * True for a theme row that keeps the untouched space's colors (defaultThemeFor's): an edit that moved only the
+ * intensity or the grain. It still paints through the legacy tint, so the first edit moves no color (dark
+ * keeps the untouched purple-gray, which colorRgb's dark range can't reach).
+ */
+export function keepsDefaultColors(theme: SpaceTheme, color: SpaceColor): boolean {
+  return sameColors(theme.colors, defaultThemeFor(color).colors)
+}
+
+/**
+ * The row after spaces.update changes the named color from `from` to `to`: a row that kept `from`'s default colors
+ * takes `to`'s, keeping its intensity and grain, so it still paints the untouched tint (CluSpaceThemes::Recolor).
+ * Any other row, or no row, is returned as it is.
+ */
+export function recolorTheme<T extends SpaceTheme | null>(theme: T, from: SpaceColor, to: SpaceColor): T {
+  if (!theme || from === to || !keepsDefaultColors(theme, from)) return theme
+  return { ...theme, colors: defaultThemeFor(to).colors }
+}
+
+/** What a space paints with: its theme, or the default's legacy tint for no row or a row with the default's colors. */
+export function spacePaint(theme: SpaceTheme | null, color: SpaceColor): { theme: SpaceTheme; legacy: boolean } {
+  return theme ? { theme, legacy: keepsDefaultColors(theme, color) } : { theme: defaultThemeFor(color), legacy: true }
+}
+
+/** The theme the editor shows: a row with the default's colors opens on editorThemeFor's handles, like no row. */
+export function toEditorTheme(theme: SpaceTheme | null, color: SpaceColor, mode: ResolvedMode): SpaceTheme {
+  if (!theme) return editorThemeFor(color, mode)
+  return keepsDefaultColors(theme, color) ? { ...theme, colors: editorThemeFor(color, mode).colors } : theme
+}
+
+/** True when the editor opens on the untouched tint: no row, or a row with the default's colors. */
+export function opensUntouched(theme: SpaceTheme | null, color: SpaceColor): boolean {
+  return !theme || keepsDefaultColors(theme, color)
+}
+
+/**
+ * The theme the editor writes: when it opened on the untouched tint (opensUntouched), handles still on
+ * editorThemeFor's places write the default's colors back. A row the wheel wrote before is written as it is, even
+ * when its colors happen to equal editorThemeFor's, so an edit that moves no handle never changes its paint.
+ */
+export function fromEditorTheme(theme: SpaceTheme, color: SpaceColor, mode: ResolvedMode, untouched: boolean): SpaceTheme {
+  return untouched && sameColors(theme.colors, editorThemeFor(color, mode).colors) ? { ...theme, colors: defaultThemeFor(color).colors } : theme
+}
+
 /** `spaces[id].accent`: the theme's first color when a theme is set, the named color's hex otherwise. */
 export function spaceAccent(theme: SpaceTheme | null, color: SpaceColor): string {
-  const first = theme?.colors[0]
+  // A row that kept the default's colors keeps the named color's accent, as it keeps the untouched tint.
+  const first = theme && !keepsDefaultColors(theme, color) ? theme.colors[0] : undefined
   return first ? accentOf(first) : (SPACE_COLOR_HEX[color] ?? SPACE_COLOR_HEX.blue)
 }
 

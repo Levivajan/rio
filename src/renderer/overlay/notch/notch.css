@@ -1,0 +1,259 @@
+/* The notch host (chromium/clu/browser/notch). The notch is hardware black in every theme, so the rim and the now
+   playing pill are black in light and dark; the bar inside keeps its own theme. Motion springs and stops under reduced
+   motion. */
+.clu-overlay-root[data-host='notch'] {
+  background: transparent;
+}
+
+/* ---- the command bar ---------------------------------------------------------------------------------------- */
+.clu-notch-command {
+  position: fixed;
+  top: 0;
+  left: 50%;
+  width: calc(100% - 20px);
+  transform: translateX(-50%);
+  pointer-events: none;
+}
+.clu-notch-rim {
+  box-sizing: border-box;
+  padding: 34px 10px 10px;
+  border-radius: 0 0 26px 26px;
+  background: #000;
+  box-shadow: 0 30px 60px -20px rgb(0 0 0 / 0.6);
+  transform-origin: 50% 0;
+  animation: clu-notch-grow 320ms var(--spring) both;
+  pointer-events: auto;
+}
+/* No notch: the bar drops from the top center on its own, with no black shape drawn. */
+.clu-notch-command[data-notch='false'] .clu-notch-rim {
+  padding: 0;
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
+  animation-name: clu-notch-drop;
+}
+.clu-notch-command .clu-cmd-dim {
+  display: none;
+}
+.clu-notch-command .clu-cmd-frame {
+  position: static;
+  pointer-events: auto;
+}
+.clu-notch-command .clu-cmd {
+  width: 100%;
+  max-height: calc(100vh - 44px);
+  border-radius: 18px;
+}
+.clu-notch-command[data-notch='true'] .clu-cmd {
+  border: none;
+  box-shadow: none;
+}
+@keyframes clu-notch-grow {
+  from {
+    transform: scale(0.32, 0.08);
+    border-radius: 0 0 14px 14px;
+  }
+  to {
+    transform: none;
+  }
+}
+@keyframes clu-notch-drop {
+  from {
+    transform: translateY(-14px);
+    opacity: 0;
+  }
+  to {
+    transform: none;
+    opacity: 1;
+  }
+}
+
+/* ---- now playing -------------------------------------------------------------------------------------------- */
+.clu-notch-now {
+  position: fixed;
+  inset: 0;
+  font-family: var(--font);
+  color: #fff;
+}
+.clu-notch-pill {
+  position: absolute;
+  top: 0;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  box-sizing: border-box;
+  width: min(100%, var(--notch-pill-w));
+  height: var(--notch-pill-h);
+  padding: 0 12px;
+  border: none;
+  border-radius: 0 0 14px 14px;
+  background: #000;
+  color: inherit;
+  cursor: default;
+}
+.clu-notch-art {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  border-radius: 5px;
+  background: #2c2c2e;
+}
+.clu-notch-art img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.clu-notch-card-art .clu-notch-art {
+  border-radius: 12px;
+}
+.clu-notch-wave {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 14px;
+}
+.clu-notch-wave i {
+  width: 3px;
+  height: 40%;
+  border-radius: 2px;
+  background: #fff;
+  transform-origin: 50% 50%;
+}
+.clu-notch-wave[data-playing='true'] i {
+  animation: clu-notch-wave 900ms ease-in-out infinite alternate;
+}
+.clu-notch-wave i:nth-child(2) { height: 80%; animation-delay: -300ms; }
+.clu-notch-wave i:nth-child(3) { height: 60%; animation-delay: -600ms; }
+.clu-notch-wave i:nth-child(4) { height: 100%; animation-delay: -150ms; }
+.clu-notch-wave i:nth-child(5) { height: 35%; animation-delay: -450ms; }
+.clu-notch-wave[data-playing='false'] i {
+  height: 20%;
+  opacity: 0.6;
+}
+@keyframes clu-notch-wave {
+  from { transform: scaleY(0.35); }
+  to { transform: scaleY(1); }
+}
+.clu-notch-card {
+  position: absolute;
+  top: calc(var(--notch-pill-h) + 10px);
+  left: 0;
+  right: 0;
+  box-sizing: border-box;
+  padding: 16px;
+  border-radius: 26px;
+  background: #000;
+  box-shadow: 0 30px 60px -20px rgb(0 0 0 / 0.6);
+  transform-origin: 50% 0;
+  animation: clu-notch-card 280ms var(--spring) both;
+}
+@keyframes clu-notch-card {
+  from { transform: scale(0.6); opacity: 0; }
+  to { transform: none; opacity: 1; }
+}
+.clu-notch-card-head {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+.clu-notch-card-art {
+  padding: 0;
+  border: none;
+  background: none;
+}
+.clu-notch-card-text {
+  flex: 1;
+  min-width: 0;
+}
+.clu-notch-card-title {
+  overflow: hidden;
+  font-size: 15px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.clu-notch-card-detail {
+  overflow: hidden;
+  color: #a1a1a6;
+  font-size: 13px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.clu-notch-card-head .clu-notch-wave {
+  height: 22px;
+}
+.clu-notch-card-controls {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 30px;
+  margin-top: 16px;
+}
+.clu-notch-card-controls button {
+  display: inline-flex;
+  padding: 4px;
+  border: none;
+  border-radius: 8px;
+  background: none;
+  color: #fff;
+}
+.clu-notch-card-controls button:disabled {
+  opacity: 0.35;
+}
+.clu-notch-card-controls button:hover:not(:disabled) {
+  background: rgb(255 255 255 / 0.12);
+}
+.clu-notch-card-controls button:focus-visible {
+  outline: 2px solid rgb(255 255 255 / 0.6);
+}
+.clu-notch-card-controls .clu-notch-pip {
+  position: absolute;
+  right: 6px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .clu-notch-rim,
+  .clu-notch-card,
+  .clu-notch-wave i {
+    animation: none !important;
+  }
+}
+:root[data-reduced-motion='true'] .clu-notch-rim,
+:root[data-reduced-motion='true'] .clu-notch-card,
+:root[data-reduced-motion='true'] .clu-notch-wave i {
+  animation: none !important;
+}
+.clu-notch-scrub {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 14px;
+  color: rgb(255 255 255 / 0.6);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+.clu-notch-scrub input {
+  flex: 1;
+  height: 4px;
+  margin: 0;
+  border-radius: 2px;
+  background: linear-gradient(to right, #fff var(--notch-progress, 0%), rgb(255 255 255 / 0.22) var(--notch-progress, 0%));
+  appearance: none;
+  cursor: pointer;
+}
+.clu-notch-scrub input::-webkit-slider-thumb {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: #fff;
+  appearance: none;
+}
+.clu-notch-scrub input:focus-visible {
+  outline: 2px solid rgb(255 255 255 / 0.6);
+  outline-offset: 4px;
+}

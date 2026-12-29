@@ -102,6 +102,23 @@ TEST(CluTidyTest, ModelTopicsBecomeTidyOrder) {
   EXPECT_EQ(TidyOrderFromModel(" 1: A|2: B |3: a", 3), (std::vector<int>{0, 2, 1}));
 }
 
+TEST(CluTidyTest, ModelTopicsBecomePreviewGroups) {
+  // The Tidy Tabs preview: topics in tidy order with their tabs, the tabs left out last under an empty topic.
+  const std::optional<std::vector<TidyGroup>> groups =
+      TidyGroupsFromModel("1: Rust | 2: Rio | 3: Python | 4: rio | 6: Python", 6);
+  ASSERT_TRUE(groups);
+  ASSERT_EQ(groups->size(), 4u);
+  EXPECT_EQ((*groups)[0].topic, "rio");
+  EXPECT_EQ((*groups)[0].indexes, (std::vector<int>{1, 3}));
+  EXPECT_EQ((*groups)[1].topic, "python");
+  EXPECT_EQ((*groups)[1].indexes, (std::vector<int>{2, 5}));
+  EXPECT_EQ((*groups)[2].topic, "rust");
+  EXPECT_EQ((*groups)[3].topic, "");
+  EXPECT_EQ((*groups)[3].indexes, (std::vector<int>{4}));
+  EXPECT_FALSE(TidyGroupsFromModel("1: Rio | 2: Rio", 2));
+  EXPECT_FALSE(TidyGroupsFromModel("junk", 2));
+}
+
 TEST(CluTidyTest, ModelTopicsRefuseJunk) {
   EXPECT_FALSE(TidyOrderFromModel("", 3));
   EXPECT_FALSE(TidyOrderFromModel("1: Rio | 2: Rio | 3: Rio", 3));  // one topic: nothing to tidy

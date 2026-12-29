@@ -1,4 +1,4 @@
-// Archive panel model (02-tabs F7): day groups, row labels and page merging. Pure, so it is tested
+// Archive panel model: day groups, row labels and page merging. Pure, so it is tested
 // without a window.
 import type { ArchiveRow } from '../../../shared/archive'
 

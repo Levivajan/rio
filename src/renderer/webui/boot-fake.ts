@@ -5,7 +5,7 @@ import '../common/bridge/zod-jitless'
 import { chordKey, parseChord } from '../../shared/commands'
 import { customShortcuts, effectiveTable, keysOf, SHORTCUTS_KEY } from '../../shared/shortcuts'
 import { installBridge } from '../common/clu'
-import { createFakeHost, type FakeHost } from '../common/bridge/fake'
+import { createFakeHost, type FakeChrome, type FakeHost } from '../common/bridge/fake'
 import type { WebUiSurface } from './boot-mojo'
 
 declare global {
@@ -23,7 +23,10 @@ function hostFor(): FakeHost {
   } catch {
     // A cross-origin parent: fall through to this window's own host.
   }
-  window.cluFakeHost ??= createFakeHost()
+  // ?chrome=none|empty|beta, ?browsers=1, ?keychain=deny: what the imports find on a page opened alone.
+  const query = new URLSearchParams(window.location.search)
+  const chrome = (['none', 'empty', 'beta'] as const).find((c): c is FakeChrome => c === query.get('chrome'))
+  window.cluFakeHost ??= createFakeHost(undefined, { ...(chrome ? { chrome } : {}), browsers: query.get('browsers') === '1', keychainDenied: query.get('keychain') === 'deny' })
   return window.cluFakeHost
 }
 

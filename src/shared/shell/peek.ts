@@ -1,4 +1,4 @@
-// Hover peek timing (docs/plan/01-shell.md F4, PLAN 3.3 and decision 51). Pure: the UI's edge hot zone
+// Hover peek timing. Pure: the UI's edge hot zone
 // runs the dwell, the overlay's peek runs the leave grace, and both take their timers as an argument so tests drive
 // them by hand.
 import type { OverlaySurfaceState } from '../state'
@@ -159,6 +159,12 @@ export interface PeekHover {
    * it at once).
    */
   setHeld(held: boolean): void
+  /**
+   * A native row menu opened from the peek. The browser holds the peek while it runs and while the action it ran acts
+   * in the peek (Reveal Tab's scroll), and its closing sends a leave wherever the pointer is: main asks where the pointer
+   * is and slides the peek out through `leaving`. A leave after it starts no grace here until the pointer enters again.
+   */
+  menuOpened(): void
   readonly hovered: boolean
   dispose(): void
 }
@@ -174,9 +180,10 @@ export function createPeekHover(expire: () => void, opts: { graceMs?: number; ti
   let hovered = true
   let children = 0
   let held = false
-  // A hold ended and the pointer has not come onto the panel since: a leave now may be the panel
-  // narrowing or handing the keyboard back under a pointer still on it, so main decides by the system pointer and
-  // slides the peek out through `leaving`. The overlay's own grace waits for the pointer's next enter.
+  // A hold ended, or a native menu opened, and the pointer has not come onto the panel since: a leave
+  // now may be the panel narrowing, handing the keyboard back or the menu closing under a pointer still on it, so main
+  // decides by the system pointer and slides the peek out through `leaving`. The overlay's own grace waits for the
+  // pointer's next enter.
   let released = false
   const holding = () => children > 0 || held
   const stop = () => {
@@ -214,6 +221,10 @@ export function createPeekHover(expire: () => void, opts: { graceMs?: number; ti
       if (held && !on) released = true
       held = on
       if (held) stop()
+    },
+    menuOpened() {
+      released = true
+      stop()
     },
     get hovered() {
       return hovered

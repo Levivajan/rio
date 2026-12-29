@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -15,6 +16,9 @@
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/tabs/tab_enums.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
+#include "components/split_tabs/split_tab_id.h"
+#include "components/split_tabs/split_tab_visual_data.h"
+#include "components/tabs/public/split_tab_data.h"
 #include "components/url_formatter/url_formatter.h"
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/navigation_handle.h"
@@ -67,7 +71,15 @@ constexpr int kWideButton = 32;
 constexpr int kOutline = 1;
 
 // The split menu's items.
-enum SplitMenuCommand { kAddPane = 1, kSeparate, kClosePane };
+enum SplitMenuCommand {
+  kAddPane = 1,
+  kSeparate,
+  kClosePane,
+  kCopyLink,
+  kSwapPanes,
+  kStackPanes,
+  kSideBySide
+};
 constexpr int kButton = 24;
 // Every glyph is drawn 1:1 on a 16 pt canvas.
 constexpr int kGlyph = 16;
@@ -521,17 +533,45 @@ void CluPaneBar::SiteControls() {
   shell->client()->OpenSiteControls(anchor);
 }
 
-// Add a pane, separate this one into its own tab, or close it.
+std::optional<split_tabs::SplitTabId> CluPaneBar::Split() const {
+  TabStripModel* model = browser_ ? browser_->GetTabStripModel() : nullptr;
+  const int index = model && web_contents()
+                        ? model->GetIndexOfWebContents(web_contents())
+                        : TabStripModel::kNoTab;
+  return index == TabStripModel::kNoTab ? std::nullopt
+                                        : model->GetSplitForTab(index);
+}
+
+// Swap the panes or turn the split, copy this pane's link, add a pane, separate this one into its own tab, or close
+// it. The strip's change reaches the model as a divider's double click does (CluWindowMultitask::OnSplitTabChanged).
+std::unique_ptr<ui::SimpleMenuModel> CluPaneBar::BuildSplitMenu() {
+  auto menu = std::make_unique<ui::SimpleMenuModel>(this);
+  if (const std::optional<split_tabs::SplitTabId> split = Split()) {
+    const bool stacked = browser_->GetTabStripModel()
+                             ->GetSplitData(*split)
+                             ->visual_data()
+                             ->split_layout() ==
+                         split_tabs::SplitTabLayout::kStacked;
+    menu->AddItem(kSwapPanes, u"Swap Panes");
+    menu->AddItem(stacked ? kSideBySide : kStackPanes,
+                  stacked ? u"Place Side by Side" : u"Stack Panes");
+    menu->AddSeparator(ui::NORMAL_SEPARATOR);
+  }
+  menu->AddItem(kCopyLink, u"Copy Link");
+  menu->AddSeparator(ui::NORMAL_SEPARATOR);
+  menu->AddItem(kAddPane, u"Add Split View");
+  menu->AddItem(kSeparate, u"Separate Pane");
+  menu->AddSeparator(ui::NORMAL_SEPARATOR);
+  menu->AddItem(kClosePane, u"Close Pane");
+  return menu;
+}
+
 void CluPaneBar::SplitMenu() {
   Focus();
   if (!GetWidget()) {
     return;
   }
-  menu_model_ = std::make_unique<ui::SimpleMenuModel>(this);
-  menu_model_->AddItem(kAddPane, u"Add Split View");
-  menu_model_->AddItem(kSeparate, u"Separate Pane");
-  menu_model_->AddSeparator(ui::NORMAL_SEPARATOR);
-  menu_model_->AddItem(kClosePane, u"Close Pane");
+  menu_model_ = BuildSplitMenu();
   menu_runner_ = std::make_unique<views::MenuRunner>(
       menu_model_.get(), views::MenuRunner::CONTEXT_MENU);
   gfx::Rect bounds = menu_->GetLocalBounds();
@@ -548,8 +588,22 @@ bool CluPaneBar::IsCommandIdEnabled(int command_id) const {
 void CluPaneBar::ExecuteCommand(int command_id, int event_flags) {
   CluShell* shell = CluShell::From(browser_);
   CluShell::Client* client = shell ? shell->client() : nullptr;
+  const std::optional<split_tabs::SplitTabId> split = Split();
   if (command_id == kClosePane) {
     Close();
+  } else if (command_id == kSwapPanes) {
+    if (split) {
+      browser_->GetTabStripModel()->ReverseTabsInSplit(*split);
+    }
+  } else if (command_id == kStackPanes || command_id == kSideBySide) {
+    if (split) {
+      browser_->GetTabStripModel()->UpdateSplitLayout(
+          *split, command_id == kStackPanes
+                      ? split_tabs::SplitTabLayout::kStacked
+                      : split_tabs::SplitTabLayout::kSideBySide);
+    }
+  } else if (client && command_id == kCopyLink) {
+    client->RunCommand("edit.copyUrl");
   } else if (client && command_id == kSeparate) {
     client->RunCommand("split.separate");
   } else if (client && command_id == kAddPane) {

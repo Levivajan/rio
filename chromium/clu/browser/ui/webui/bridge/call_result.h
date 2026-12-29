@@ -21,7 +21,7 @@ mojom::CallResultPtr ValueResult(base::Value value);
 mojom::CallResultPtr ErrorResult(mojom::ErrorCode code,
                                  std::string_view message = {});
 
-// kRejected with a lane-defined `reason` the UI can branch on.
+// kRejected with a feature-defined `reason` the UI can branch on.
 mojom::CallResultPtr RejectedResult(std::string_view reason);
 
 }  // namespace clu

@@ -1,4 +1,4 @@
-// Sidebar tween math (docs/plan/01-shell.md F3). Pure, shared by main's bounds tween and the UI's slide,
+// Sidebar tween math. Pure, shared by main's bounds tween and the UI's slide,
 // so both read progress from (now - startAt) / ms on the same 16 ms ticks: tick k means the same time in both.
 import { LOOK } from '../look/tokens'
 import type { Rect } from '../types'

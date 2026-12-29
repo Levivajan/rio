@@ -2,6 +2,8 @@
 
 #include "clu/browser/ui/views/frame/clu_look.h"
 
+#include <optional>
+
 #include "chrome/browser/ui/color/chrome_color_id.h"
 #include "clu/browser/ui/views/frame/clu_layout.h"
 #include "clu/browser/ui/views/frame/clu_look_tokens.h"
@@ -11,7 +13,7 @@
 #include "ui/color/color_provider.h"
 #include "ui/color/color_provider_key.h"
 
-// The native half of the look (M11) at the service layer: the generated tokens and the color mixer. The hooks need a
+// The native half of the look at the service layer: the generated tokens and the color mixer. The hooks need a
 // browser window and are covered by CluLookBrowserTest.CluLookHooksLeaveOtherWindowsAlone.
 namespace clu {
 namespace {
@@ -30,6 +32,9 @@ TEST(CluLookTest, GeneratedTokensMatchTheDesign) {
   // The layout reads the same numbers.
   EXPECT_EQ(kCardInset, look::kCardInset);
   EXPECT_FLOAT_EQ(kCardRadius, look::kCardRadius);
+  // The full-screen bar's buttons center on the frame's top row: --top-row-y 7.5 plus half of --top-row-h 32.
+  EXPECT_FLOAT_EQ(look::kTopRowCenterY, 23.5f);
+  EXPECT_FLOAT_EQ(kTopRowCenter, look::kTopRowCenterY);
   // ARGB: the popover background is opaque, the separator is black at 15%.
   EXPECT_EQ(look::kLight.popover_bg, SkColorSetRGB(0xfa, 0xfb, 0xff));
   EXPECT_EQ(SkColorGetA(look::kLight.separator), 0x26u);
@@ -88,6 +93,48 @@ TEST(CluLookTest, MixerOutlinesOnlyTheFocusedSplitPaneInTheAccent) {
               accent.value_or(SkColorSetRGB(0x20, 0x28, 0xf2)));
     EXPECT_EQ(provider.GetColor(kColorMultiContentsViewInactiveContentOutline),
               SK_ColorTRANSPARENT);
+  }
+}
+
+// A two-pane split's native gap shows the pill the frame draws for 3 and 4 panes (split.css): #a9a3a8 in
+// light, white at 38% in dark, whatever the accent.
+TEST(CluLookTest, TwoPaneSplitHandleIsTheNeutralPill) {
+  EXPECT_EQ(NativeColorsFor(ColorMode::kLight).split_handle, SkColorSetRGB(0xa9, 0xa3, 0xa8));
+  EXPECT_EQ(NativeColorsFor(ColorMode::kLight, SkColorSetRGB(0x21, 0x2a, 0xfb)).split_handle,
+            SkColorSetRGB(0xa9, 0xa3, 0xa8));
+  EXPECT_EQ(NativeColorsFor(ColorMode::kDark).split_handle, SkColorSetARGB(0x61, 0xff, 0xff, 0xff));
+}
+
+// The pill follows the frame's chrome set for the space's tint, as split.css does for 3 and 4 panes: a
+// pastel space in dark mode wears light chrome (#a9a3a8), a dark space in light mode dark chrome (white at 38%).
+// Before the frame has said, the window's color mode.
+TEST(CluLookTest, TwoPaneSplitHandleFollowsTheFrameChrome) {
+  const SkColor light = SkColorSetRGB(0xa9, 0xa3, 0xa8);
+  const SkColor dark = SkColorSetARGB(0x61, 0xff, 0xff, 0xff);
+  EXPECT_EQ(SplitHandleColor(ColorMode::kLight, ColorMode::kDark), light);
+  EXPECT_EQ(SplitHandleColor(ColorMode::kDark, ColorMode::kLight), dark);
+  EXPECT_EQ(SplitHandleColor(std::nullopt, ColorMode::kLight), light);
+  EXPECT_EQ(SplitHandleColor(std::nullopt, ColorMode::kDark), dark);
+}
+
+// The pill reads the window's mode from its color provider (Widget::GetColorProviderKey() is
+// protected), through the page color the mixer sets from the key's mode, so it never drifts from the key, whatever
+// the accent.
+TEST(CluLookTest, WindowColorModeComesFromTheProvider) {
+  for (ColorMode mode : {ColorMode::kLight, ColorMode::kDark}) {
+    for (std::optional<SkColor> accent :
+         {std::optional<SkColor>(), std::optional<SkColor>(SkColorSetRGB(0x21, 0x2a, 0xfb)),
+          std::optional<SkColor>(SkColorSetRGB(0xf6, 0xe7, 0xa1))}) {
+      ui::ColorProviderKey key;
+      key.color_mode = mode;
+      key.user_color = accent;
+      ui::ColorProvider provider;
+      CluColorSupplier::Get()->AddColorMixers(&provider, key);
+      provider.GenerateColorMapForTesting();
+      EXPECT_EQ(WindowColorMode(provider), mode);
+      EXPECT_EQ(SplitHandleColor(std::nullopt, WindowColorMode(provider)),
+                NativeColorsFor(mode).split_handle);
+    }
   }
 }
 

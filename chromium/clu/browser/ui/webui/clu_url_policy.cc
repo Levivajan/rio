@@ -30,7 +30,7 @@ bool IsLoadableInnerUrl(const GURL& url) {
     return false;
   }
   if (url.SchemeIs(content::kChromeUIScheme)) {
-    // Rio's settings page shows only in the app settings window (docs/chromium/parity-settings.md).
+    // Rio's settings page shows only in the app settings window.
     return url.host() != kCluFrameHost && url.host() != kCluOverlayHost &&
            url.host() != kCluSettingsHost;
   }
@@ -44,7 +44,7 @@ struct Alias {
   // A page the alias opens (rio://about is the About page of Chromium's settings, chrome://settings/help).
   const char* path;
 };
-// rio://settings is Chromium's own settings (docs/chromium/parity-settings.md section 5); Rio's app settings are a
+// rio://settings is Chromium's own settings; Rio's app settings are a
 // window of their own with no address.
 constexpr Alias kAliases[] = {
     {"settings", "settings", ""},
@@ -82,6 +82,21 @@ std::string DisplayUrl(std::string_view spec) {
 
 GURL ResolveCluUrl(const GURL& url) {
   const std::string& spec = url.possibly_invalid_spec();
+  // A typed about: page is its chrome:// page, as the omnibox's fixup makes it (about:flags is chrome://flags).
+  // Navigate() expects that: only about:blank and about:srcdoc reach it with the about: scheme.
+  if (url.is_valid() && url.SchemeIs(url::kAboutScheme) && !url.IsAboutBlank() &&
+      !url.IsAboutSrcdoc()) {
+    const std::string_view page =
+        std::string_view(spec).substr(sizeof(url::kAboutScheme));
+    // The host gets its path slash here, as the aliases below do, so about:flags is chrome://flags/ in every process.
+    const size_t host_end = page.find_first_of("/?#");
+    const std::string_view host = page.substr(0, host_end);
+    const std::string_view rest =
+        host_end == std::string_view::npos ? "" : page.substr(host_end);
+    return host.empty() ? GURL()
+                        : GURL(base::StrCat({kChromeScheme, host,
+                                             rest.starts_with('/') ? "" : "/", rest}));
+  }
   if (!url.SchemeIs("rio") || !spec.starts_with(kRioScheme)) {
     return url;
   }

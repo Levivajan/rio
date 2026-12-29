@@ -1,16 +1,80 @@
 diff --git a/components/remote_cocoa/app_shim/browser_native_widget_window_mac.mm b/components/remote_cocoa/app_shim/browser_native_widget_window_mac.mm
-index ae93fe9bd90c4d63983cf824cf2c23ef39b36eed..7f8581f6bca27c3213ef5e1238fd260ae6e26461 100644
+index ae93fe9bd90c4d63983cf824cf2c23ef39b36eed..a744b02552cc1c97481ce5cc38df518b82cbd6c4 100644
 --- a/components/remote_cocoa/app_shim/browser_native_widget_window_mac.mm
 +++ b/components/remote_cocoa/app_shim/browser_native_widget_window_mac.mm
-@@ -84,8 +84,9 @@ - (CGFloat)_minXTitlebarWidgetInset {
+@@ -13,6 +13,21 @@
+ namespace {
+ // Workaround for https://crbug.com/1369643
+ const double kThinControllerHeight = 0.5;
++
++// Clu: a window in its own plain (not immersive) full screen that carries
++// Clu's titlebar watch (clu/browser/ui/views/frame/clu_window_buttons_mac.mm)
++// keeps its titlebar height on the revealed bar, so the window buttons there
++// center on the sidebar's top row as they do in a window.
++bool KeepsTitlebarHeightInFullScreen(NSWindow* window) {
++  Class watch = NSClassFromString(@"CluTitlebarRevealController");
++  for (NSTitlebarAccessoryViewController* controller in window
++           .titlebarAccessoryViewControllers) {
++    if (watch && [controller isKindOfClass:watch]) {
++      return true;
++    }
++  }
++  return false;
++}
+ }  // namespace
+ @interface NSWindow (PrivateBrowserNativeWidgetAPI)
+ + (Class)frameViewClassForStyleMask:(NSUInteger)windowStyle;
+@@ -55,7 +70,8 @@ - (CGFloat)_titlebarHeight {
+   // The titlebar will be the same size during non-fullscreen and immersive
+   // fullscreen. During content fullscreen the toolbar is hidden and the
+   // titlebar will be smaller default height.
+-  if (!_inFullScreen || bridge->ShouldUseCustomTitlebarHeightForFullscreen()) {
++  if (!_inFullScreen || bridge->ShouldUseCustomTitlebarHeightForFullscreen() ||
++      KeepsTitlebarHeightInFullScreen(window)) {
+     bool overrideTitlebarHeight = false;
+     float titlebarHeight = 0;
+     bridge->host()->GetWindowFrameTitlebarHeight(&overrideTitlebarHeight,
+@@ -84,8 +100,11 @@ - (CGFloat)_minXTitlebarWidgetInset {
  // _getCachedWindowCornerRadius.
  - (CGFloat)_getCachedWindowCornerRadius {
    if (@available(macOS 26, *)) {
 -    return 13.0 /* widget position from top and left */ +
 -           7.0 /* widget radius */;
 +    // Clu: the look's window radius (kWindowCornerRadius in
-+    // clu/browser/ui/views/frame/clu_look_tokens.h).
-+    return 16.5;
++    // clu/browser/ui/views/frame/clu_look_tokens.h), none in full screen.
++    // Under a camera housing AppKit rounds a full-screen window's top
++    // corners with it (-_topCornerSize skips -_cornerRadius's check).
++    return _inFullScreen ? 0 : 16.5;
    }
    // Don't mess with the window radius before macOS 26, as concentricity was not
    // a design element for those releases.
+@@ -188,6 +207,29 @@ - (void)dealloc {
+   [NSNotificationCenter.defaultCenter removeObserver:self];
+ }
+ 
++// Clu: each space change re-themes the widget (the
++// space's accent is the user color), and Widget::ThemeChanged() hands the
++// window its appearance again. AppKit redraws the titlebar for every set, so
++// the window buttons flickered; a set to the appearance the window already
++// has is dropped, and observers hear only real changes.
+++ (BOOL)automaticallyNotifiesObserversForKey:(NSString*)key {
++  return [key isEqualToString:@"appearance"]
++             ? NO
++             : [super automaticallyNotifiesObserversForKey:key];
++}
++
++- (void)setAppearance:(NSAppearance*)appearance {
++  NSAppearance* current = self.appearance;
++  if (appearance == current ||
++      (appearance && current &&
++       [appearance.name isEqualToString:current.name])) {
++    return;
++  }
++  [self willChangeValueForKey:@"appearance"];
++  [super setAppearance:appearance];
++  [self didChangeValueForKey:@"appearance"];
++}
++
+ - (void)windowDidBecomeKey:(NSNotification*)notify {
+   // NSToolbarFullScreenWindow should never become the key window, otherwise
+   // the browser window will appear inactive. Activate the browser window

@@ -5,11 +5,16 @@
 
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "base/callback_list.h"
 #include "base/functional/callback.h"
 #include "clu/browser/ui/webui/clu_site_state.h"
+
+namespace ui {
+class MenuModel;
+}  // namespace ui
 
 class BrowserWindowInterface;
 class Profile;
@@ -18,7 +23,7 @@ namespace content {
 class WebContents;
 }  // namespace content
 
-// The action row and the extensions menu over Chromium's own toolbar actions (docs/chromium/m7.md): the profile's
+// The action row and the extensions menu over Chromium's own toolbar actions: the profile's
 // ToolbarActionsModel lists the actions and keeps the pins (Chromium's pinned_extensions pref), the window's hidden
 // extensions container runs them, so popups, side panels, action clicks and permission requests behave exactly as in
 // Chrome. Clu's component extension is left out.
@@ -33,6 +38,22 @@ std::optional<ActionRowSnapshot> BuildActionRow(BrowserWindowInterface* browser,
 
 // profiles[id].extensions: every extension chrome://extensions would list, enabled or not.
 std::vector<ExtensionInfoSnapshot> BuildExtensionInfos(Profile* profile);
+
+// The extensions whose action can run on the page `active` shows, as (id, name) by name: the command bar's "Run <name>".
+std::vector<std::pair<std::string, std::u16string>> RunnableExtensions(
+    BrowserWindowInterface* browser,
+    Profile* profile,
+    content::WebContents* active);
+
+// The menu a right-click on the action of extension `id` shows in Chromium: its name, site access, Options, Pin or
+// Unpin, Remove and Manage Extension. The action owns the model and makes a new one per call; null for an unknown or
+// Clu's own extension.
+ui::MenuModel* ExtensionActionMenu(BrowserWindowInterface* browser,
+                                   const std::string& id);
+
+// False where the action of extension `id` does nothing on the window's page (its icon is dimmed), or for no action.
+bool IsExtensionActionEnabled(BrowserWindowInterface* browser,
+                              const std::string& id);
 
 // Runs the action of extension `id` on the window's page, as a click on its toolbar button would: its popup, its side
 // panel or its onClicked event. False for an unknown or Clu's own extension.

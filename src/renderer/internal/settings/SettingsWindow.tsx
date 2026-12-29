@@ -1,16 +1,18 @@
-// The app settings window (docs/chromium/parity-settings.md): the row of icon tabs under the window's title, and the
+// The app settings window: the row of icon tabs under the window's title, and the
 // selected tab's pane. The browser shows this document in a window of its own; the window's title is the page title,
 // so it reads the tab's name, and it reopens on the last tab used. Each pane renders inside an error boundary, so one that throws shows an
 // inline error and the tabs stay usable. The hash picks the tab (settings.open loads `#<tab>`).
 import { Component, useCallback, useEffect, useState, type ErrorInfo, type ReactNode } from 'react'
 import { Button, Card, Row } from '../../common/controls'
 import { AdvancedPane } from './panes/AdvancedPane'
+import { AgentsPane } from './panes/AgentsPane'
 import { AiPane } from './panes/AiPane'
 import { GeneralPane } from './panes/GeneralPane'
 import { IconPane } from './panes/IconPane'
 import { LinksPane } from './panes/LinksPane'
 import { ProfilesPane } from './panes/ProfilesPane'
 import { ShortcutsPane } from './panes/ShortcutsPane'
+import { SettingsSearch } from './SettingsSearch'
 import { SETTINGS_TABS, TAB_ICONS, TAB_LABELS, tabFromHash, type SettingsTab } from './tabs'
 
 class PaneBoundary extends Component<{ tab: SettingsTab; children: ReactNode }, { failed: boolean }> {
@@ -44,6 +46,8 @@ function Pane({ tab, go }: { tab: SettingsTab; go: (tab: SettingsTab) => void })
       return <ProfilesPane />
     case 'ai':
       return <AiPane />
+    case 'agents':
+      return <AgentsPane />
     case 'links':
       return <LinksPane />
     case 'shortcuts':
@@ -123,6 +127,7 @@ export function SettingsWindow() {
           </button>
         ))}
       </div>
+      <SettingsSearch tab={tab} go={go} />
       <main id="clu-sw-pane" className="clu-sw-body" role="tabpanel" aria-labelledby={`clu-sw-tab-${tab}`} data-pane={tab}>
         <PaneBoundary tab={tab}>
           <Pane tab={tab} go={go} />

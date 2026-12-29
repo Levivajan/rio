@@ -1,4 +1,4 @@
-/* Hover peek (docs/plan/01-shell.md F4; M11 floating sidebar): a panel floating 5 in from the window's
+/* Hover peek (floating sidebar): a panel floating 5 in from the window's
    edges with radius 12, its tint a shade lighter than the docked one, a 1 pt light inner rim and a soft outward
    shadow, which falls into the 16 px bleed of its overlay view. It slides in on the design's spring (its right edge
    at 31%, 64%, 80%, 91%, 97% of the way on 17 ms frames, 3.5 past the end at 117 ms, settled by 250 ms) and out in

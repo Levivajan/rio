@@ -51,10 +51,12 @@ source_set("state") {
   public_deps = [
     ":url_policy",
     "//base",
+    "//clu/browser/agent:sessions",
     "//clu/browser/capabilities:core",
     "//clu/browser/model:core",
     "//clu/browser/theme:core",
     "//clu/browser/multitask:core",
+    "//clu/browser/reading:rules",
     "//clu/browser/ui/views/frame:layout_math",
     "//clu/browser/updater:rules",
     "//ui/gfx/geometry",
@@ -62,6 +64,33 @@ source_set("state") {
   deps = [
     ":bridge",
     "//clu/browser/spaces:core",
+    "//url",
+  ]
+}
+
+# settings.openBrowser's pages: each page's URL and the window it opens in for a profile.
+# No browser objects, so the unit tests run without a profile.
+source_set("browser_pages") {
+  sources = [
+    "clu_browser_pages.cc",
+    "clu_browser_pages.h",
+  ]
+  public_deps = [
+    ":bridge",
+    "//base",
+    "//url",
+  ]
+  deps = [ "//clu/browser/spaces:core" ]
+}
+
+# The per-page icon colors a window's rows ring in. No browser objects, so the unit tests run without a profile.
+source_set("icon_colors") {
+  sources = [
+    "clu_icon_colors.cc",
+    "clu_icon_colors.h",
+  ]
+  public_deps = [
+    "//base",
     "//url",
   ]
 }
@@ -78,6 +107,62 @@ source_set("sidebar_peek") {
     "//clu/browser/ui/views/frame:layout_math",
     "//ui/gfx/geometry",
   ]
+}
+
+# A sidebar drag's slot tick: the setting and the once-a-frame cap. No browser objects, so the unit tests run without a
+# profile.
+source_set("haptic_rules") {
+  sources = [
+    "clu_haptic_rules.cc",
+    "clu_haptic_rules.h",
+  ]
+  public_deps = [ "//base" ]
+}
+
+# What a key does while the Ctrl+Tab switcher runs. Only //ui/events, so the unit tests run without a window.
+source_set("switcher_keys") {
+  sources = [
+    "clu_switcher_keys.cc",
+    "clu_switcher_keys.h",
+  ]
+  deps = [
+    "//ui/events",
+    "//ui/events:dom_keycode_converter",
+  ]
+}
+
+# Capture Full Page's messages and the size it captures. No page, so the unit tests run without a browser.
+source_set("full_page_capture_rules") {
+  sources = [
+    "clu_full_page_capture_rules.cc",
+    "clu_full_page_capture_rules.h",
+  ]
+  public_deps = [
+    "//base",
+    "//ui/gfx/geometry",
+  ]
+}
+
+# Capture with Background's picture: skia and a color rule only.
+source_set("framed_picture") {
+  sources = [
+    "clu_framed_picture.cc",
+    "clu_framed_picture.h",
+  ]
+  public_deps = [
+    "//skia",
+    "//ui/gfx/geometry",
+  ]
+  deps = [ "//ui/gfx" ]
+}
+
+# Where a drag on a page moves the window.
+source_set("page_top_drag_rules") {
+  sources = [
+    "clu_page_top_drag_rules.cc",
+    "clu_page_top_drag_rules.h",
+  ]
+  deps = [ "//clu/browser/ui/views/frame:layout_math" ]
 }
 
 # clu::IsPlaceholderTab() for the extensions tabs and windows APIs (patches chrome-browser-extensions-*). No deps, so
@@ -109,12 +194,24 @@ source_set("wheel_lift_watcher") {
 # //chrome/browser:chrome_browser_interface_binders_webui_parts_desktop.
 source_set("webui") {
   sources = [
+    # The agent controller drives windows, so it builds with them.
+    "//clu/browser/agent/clu_agent_controller.cc",
+    "//clu/browser/agent/clu_agent_controller.h",
+    "//clu/browser/agent/clu_agent_controller_page.cc",
+    "//clu/browser/agent/clu_agent_tabs.cc",
+    "//clu/browser/agent/clu_agent_tabs.h",
+    "clu_ask_page.cc",
+    "clu_ask_page.h",
     "clu_bridge_host.cc",
     "clu_bridge_host.h",
     "clu_capabilities_handlers.cc",
     "clu_capabilities_handlers.h",
     "clu_command_bar.cc",
     "clu_command_bar.h",
+    "clu_container_guard.cc",
+    "clu_container_guard.h",
+    "clu_crash_notice.cc",
+    "clu_crash_notice.h",
     "clu_platform_handler.cc",
     "clu_platform_handler.h",
     "clu_data_handlers.cc",
@@ -123,12 +220,20 @@ source_set("webui") {
     "clu_default_browser.h",
     "clu_extension_actions.cc",
     "clu_extension_actions.h",
+    "clu_framed_capture.cc",
+    "clu_framed_capture.h",
+    "clu_full_page_capture.cc",
+    "clu_full_page_capture.h",
     "clu_gmail_feed.cc",
     "clu_gmail_feed.h",
     "clu_icon_backfill.cc",
     "clu_icon_backfill.h",
     "clu_live_folders.cc",
     "clu_live_folders.h",
+    "clu_link_space_menu.cc",
+    "clu_link_space_menu.h",
+    "clu_reading_handlers.cc",
+    "clu_reading_handlers.h",
     "clu_site_handlers.cc",
     "clu_site_handlers.h",
     "clu_mini_windows.cc",
@@ -140,13 +245,23 @@ source_set("webui") {
     "clu_settings_window.cc",
     "clu_settings_window.h",
     "clu_space_actions.cc",
+    "clu_space_history_guard.cc",
+    "clu_space_history_guard.h",
     "clu_space_actions.h",
+    "clu_group_handlers.cc",
+    "clu_group_handlers.h",
     "clu_space_menu.cc",
     "clu_space_menu.h",
     "clu_tab_id.cc",
+    "clu_page_watch.cc",
+    "clu_page_watch.h",
     "clu_tab_id.h",
+    "clu_tab_group_mirror.cc",
+    "clu_tab_group_mirror.h",
     "clu_tab_menu.cc",
     "clu_tab_menu.h",
+    "clu_tab_thumbnails.cc",
+    "clu_tab_thumbnails.h",
     "clu_webui.cc",
     "clu_webui.h",
     "clu_window_app_state.cc",
@@ -154,6 +269,8 @@ source_set("webui") {
     "clu_window_commands.cc",
     "clu_window_handlers.cc",
     "clu_window_handlers.h",
+    "clu_window_reading.cc",
+    "clu_window_reading.h",
     "clu_window_site.cc",
     "clu_window_site.h",
     "clu_window_multitask.cc",
@@ -167,10 +284,12 @@ source_set("webui") {
   ]
   public_deps = [
     ":bridge",
+    ":icon_colors",
     ":sidebar_peek",
     ":state",
     ":tab_hooks",
     ":wheel_lift_watcher",
+    "//chrome/browser/history",
     "//chrome/browser/image_editor",
     "//chrome/browser/ui/tabs:tab_strip_model_observer",
     "//clu/browser/ai",
@@ -182,7 +301,12 @@ source_set("webui") {
     "//clu/browser/model:service",
     "//clu/browser/settings:hooks",
     "//clu/browser/settings:service",
+    "//clu/browser/reading",
+    "//clu/browser/reading:hooks",
+    "//clu/browser/reading:translator",
     "//clu/browser/site",
+    "//clu/browser/site:dev_mode",
+    "//clu/browser/system:open_at_login",
     "//clu/browser/multitask:core",
     "//clu/browser/multitask:hooks",
     "//clu/browser/spaces:core",
@@ -192,24 +316,36 @@ source_set("webui") {
     "//components/omnibox/browser",
     "//content/public/browser",
     "//ui/base",
+    "//ui/base/idle",
     "//ui/events",
     "//ui/menus",
     "//ui/webui",
   ]
   deps = [
+    ":browser_pages",
+    ":framed_picture",
+    ":full_page_capture_rules",
     "//base",
     "//base/version_info",
+    "//chrome/browser/ui:singleton_tabs",
     "//chrome/app:command_ids",
     "//chrome/browser/autocomplete",
+    "//chrome/browser/browsing_data:constants",
     "//chrome/browser/content_settings",
     "//chrome/browser/content_settings:content_settings_factory",
+    "//chrome/browser/devtools",
     "//chrome/browser/extensions",
     "//chrome/browser/favicon",
+    "//chrome/browser/notifications",
     "//chrome/browser/picture_in_picture",
     "//chrome/browser/profiles:profile",
     "//chrome/browser/profiles:profile_manager",
+    "//chrome/browser/resource_coordinator",
     "//chrome/browser/search_engines",
     "//chrome/browser/sessions",
+    "//chrome/browser:certificate_viewer",
+    "//chrome/browser/ui/select_file_policy",
+    "//chrome/browser/translate",
     "//chrome/browser:shell_integration",
     "//chrome/browser/ui:browser_commands",
     "//chrome/browser/ui:chrome_pages",
@@ -218,21 +354,37 @@ source_set("webui") {
     "//chrome/browser/ui/extensions",
     "//chrome/browser/ui/find_bar",
     "//chrome/browser/ui/navigator",
+    "//chrome/browser/ui/sharing_hub",
     "//chrome/browser/ui/tabs:tab_enums",
+    "//chrome/browser/ui/tabs:tab_group",
     "//chrome/browser/ui/tabs:tab_model",
     "//chrome/browser/ui/tabs:tab_strip",
+    "//chrome/browser/ui/thumbnails",
     "//chrome/browser/ui/toolbar",
     "//chrome/browser/ui/tabs:tabs",
     "//chrome/browser/ui/webui:favicon_source",
     "//chrome/browser/ui/webui:webui_util",
+    "//chrome/browser/ui/webui/flags",
     "//chrome/common",
+    "//clu/browser/agent:capture",
+    "//clu/browser/agent:handler",
+    "//clu/browser/agent:icon",
+    "//clu/browser/agent:notes",
+    "//clu/browser/agent:page",
+    "//clu/browser/agent:scripts",
+    "//clu/browser/agent:server",
+    "//clu/browser/agent:text",
+    "//clu/browser/agent:tools",
     "//clu/browser/capabilities:site_permissions",
     "//clu/browser/command:core",
     "//clu/browser/command:history",
     "//clu/browser/commands",
+    "//clu/browser/model:container_partitions",
     "//clu/browser/model:core",
     "//clu/browser/model:row_stamp",
+    "//clu/browser/settings:actions",
     "//clu/browser/settings:prefs",
+    "//clu/browser/system:focus",
     "//clu/browser/updater:service",
     "//clu/browser/data:browsing_data",
     "//clu/browser/theme:core",
@@ -240,19 +392,29 @@ source_set("webui") {
     "//clu/resources",
     "//components/favicon/core",
     "//components/favicon_base",
+    "//components/history/core/browser",
     "//components/history/core/common",
     "//components/keyed_service/core",
+    "//components/language/core/browser",
+    "//components/metrics",
     "//components/prefs",
+    "//components/viz/common",
     "//components/input",
+    "//components/blocked_content",
     "//components/content_settings/browser",
+    "//components/download/public/common:public",
     "//components/content_settings/core/browser",
     "//components/content_settings/core/common",
     "//components/find_in_page",
     "//components/permissions",
     "//components/search_engines",
     "//components/sessions",
+    "//content/public/common",
     "//components/split_tabs",
+    "//components/tab_groups",
     "//components/tabs:public",
+    "//components/translate/core/browser",
+    "//components/webui/flags",
     "//components/zoom",
     "//extensions/browser",
     "//extensions/common",
@@ -265,15 +427,18 @@ source_set("webui") {
     "//third_party/blink/public/common",
     "//third_party/metrics_proto",
     "//skia",
+    "//ui/accessibility",
     "//ui/base/clipboard",
     "//ui/base/dragdrop:types",
     "//ui/base/mojom:ui_base_types",
+    "//ui/message_center/public/cpp",
     "//ui/compositor",
     "//ui/content_accelerators",
     "//ui/display",
     "//ui/gfx",
     "//ui/gfx/codec",
     "//ui/native_theme",
+    "//ui/shell_dialogs",
     "//ui/views",
     "//ui/views/controls/webview",
     "//url",
@@ -281,23 +446,45 @@ source_set("webui") {
   if (is_mac) {
     sources += [
       "clu_haptic.h",
+      "clu_desktop_picture.h",
+      "clu_desktop_picture_mac.mm",
       "clu_haptic_mac.mm",
+      "clu_key_tap.h",
+      "clu_key_tap_mac.mm",
       "clu_library_drag.h",
       "clu_library_drag_mac.mm",
       "clu_menu_appearance.h",
       "clu_menu_appearance_mac.mm",
+      "clu_page_top_drag.h",
+      "clu_page_top_drag_mac.mm",
       "clu_quit_mac.mm",
       "clu_settings_window_mac.mm",
       "clu_share_services.h",
       "clu_share_services_mac.mm",
+      "clu_space_menu_icon.h",
+      "clu_space_menu_icon_mac.mm",
+      "clu_space_symbol_paths.h",
       "clu_text_recognizer.h",
       "clu_text_recognizer_mac.mm",
+
+      # The notch (beta.notchCommandBar, beta.notchNowPlaying).
+      "//clu/browser/notch/clu_notch_controller.h",
+      "//clu/browser/notch/clu_notch_controller_mac.mm",
     ]
     deps += [
+      ":haptic_rules",
+      ":page_top_drag_rules",
+      ":switcher_keys",
+      "//chrome/browser/media/webrtc",
+      "//clu/browser/notch:rules",
+      "//clu/browser/settings:registry",
       "//clu/browser/ui/cocoa:main_menu",
+      "//ui/base/accelerators/global_accelerator_listener",
     ]
     frameworks = [
       "Cocoa.framework",
+      "CoreGraphics.framework",
+      "ImageIO.framework",
       "Vision.framework",
     ]
   }
@@ -309,21 +496,36 @@ source_set("unit_tests") {
     "bridge/bridge_validators_unittest.cc",
     "bridge/site_validators_unittest.cc",
     "bridge/validation_unittest.cc",
+    "clu_browser_pages_unittest.cc",
+    "clu_framed_picture_unittest.cc",
+    "clu_full_page_capture_rules_unittest.cc",
+    "clu_haptic_rules_unittest.cc",
+    "clu_icon_colors_unittest.cc",
     "clu_overlay_rects_unittest.cc",
+    "clu_page_top_drag_rules_unittest.cc",
     "clu_sidebar_peek_unittest.cc",
     "clu_site_state_unittest.cc",
     "clu_state_builder_unittest.cc",
+    "clu_switcher_keys_unittest.cc",
     "clu_url_policy_unittest.cc",
     "clu_wheel_lift_watcher_unittest.cc",
   ]
   deps = [
     ":bridge",
+    ":browser_pages",
+    ":framed_picture",
+    ":full_page_capture_rules",
+    ":haptic_rules",
+    ":icon_colors",
+    ":page_top_drag_rules",
     ":sidebar_peek",
     ":state",
+    ":switcher_keys",
     ":url_policy",
     ":wheel_lift_watcher",
     "//base",
     "//base/test:test_support",
+    "//clu/browser/spaces:core",
     "//testing/gtest",
     "//ui/gfx/geometry",
     "//url",
@@ -334,19 +536,28 @@ source_set("browser_tests") {
   testonly = true
   defines = [ "HAS_OUT_OF_PROC_TEST_RUNNER" ]
   sources = [
+    "//clu/browser/agent/clu_agent_browsertest.cc",
+    "clu_agent_icon_browsertest.mm",
     "clu_ai_browsertest.cc",
+    "clu_beta_ai_browsertest.cc",
+    "clu_beta_l5_browsertest.cc",
     "clu_blocker_browsertest.cc",
     "clu_command_browsertest.cc",
+    "clu_containers_browsertest.cc",
+    "clu_crash_notice_browsertest.cc",
     "clu_data_browsertest.cc",
     "clu_extensions_browsertest.cc",
     "clu_library_browsertest.cc",
     "clu_multitask_browsertest.cc",
     "clu_motion_browsertest.cc",
     "clu_native_browsertest.cc",
+    "clu_page_render_browsertest.cc",
+    "clu_reading_browsertest.cc",
     "clu_restore_browsertest.cc",
     "clu_shell_browsertest.cc",
     "clu_sidebar_browsertest.cc",
     "clu_spaces_browsertest.cc",
+    "clu_tab_groups_browsertest.cc",
     "clu_tabs_browsertest.cc",
     "clu_update_browsertest.cc",
     "clu_theme_browsertest.cc",
@@ -354,24 +565,41 @@ source_set("browser_tests") {
     "clu_zoom_browsertest.cc",
   ]
   data = [ "//clu/test/data/" ]
+
+  # clu_agent_browsertest.cc runs the rio tool from rio_cli/rio next to the test binary, and its stand-in for an
+  # agent's program, clu_agent_test_program.
+  data_deps = [
+    "//clu/browser/agent:rio_cli",
+    "//clu/browser/agent:test_program",
+  ]
   deps = [
     ":sidebar_peek",
     ":webui",
+    "//clu/browser/agent:capture",
+    "//clu/browser/agent:icon",
+    "//clu/browser/agent:page",
+    "//clu/browser/agent:server",
+    "//clu/browser/agent:sessions",
     "//clu/browser/ai",
     "//base",
     "//base/test:test_support",
+    "//base/version_info",
     "//chrome/app:command_ids",
     "//chrome/browser:browser_process",
     "//chrome/browser:shell_integration",
     "//chrome/browser/bookmarks",
+    "//chrome/browser/browsing_data:constants",
     "//chrome/browser/devtools:test_support",
     "//chrome/browser/extensions",
     "//chrome/browser/extensions:test_support",
+    "//chrome/browser/favicon",
     "//chrome/browser/history",
     "//chrome/browser/infobars",
     "//chrome/browser/password_manager/factories",
+    "//chrome/browser/performance_manager",
     "//chrome/browser/picture_in_picture",
     "//chrome/browser/search_engines",
+    "//chrome/browser/sessions:test_support",
     "//chrome/browser/profiles:profile",
     "//chrome/browser/profiles:profile_manager",
     "//chrome/browser/resource_coordinator",
@@ -382,7 +610,9 @@ source_set("browser_tests") {
     "//chrome/browser/ui/browser_window:create_browser_window",
     "//chrome/browser/ui/find_bar",
     "//chrome/browser/ui/navigator",
+    "//chrome/browser/ui/profiles",
     "//chrome/browser/ui/tabs:tab_enums",
+    "//chrome/browser/ui/tabs:tab_group",
     "//chrome/browser/ui/side_panel",
     "//chrome/browser/ui/tabs:tab_model",
     "//chrome/browser/ui/tabs:tab_strip",
@@ -394,6 +624,7 @@ source_set("browser_tests") {
     "//chrome/browser/ui/views/frame:browser_view_header",
     "//chrome/browser/ui/views/frame:contents_container_view",
     "//chrome/browser/ui/views/frame:contents_web_view",
+    "//chrome/browser/ui/views/frame:multi_contents_resize_area",
     "//chrome/browser/ui/views/frame:multi_contents_view",
     "//chrome/browser/ui/views/frame:multi_contents_view_mini_toolbar",
     "//chrome/browser/ui/views/frame:toolbar_button_provider",
@@ -404,8 +635,10 @@ source_set("browser_tests") {
     "//chrome/common:constants",
     "//chrome/common:non_code_constants",
     "//chrome/common",
+    "//chrome/browser/notifications:test_support",
+    "//chrome/browser/renderer_context_menu:test_support",
     "//chrome/test:test_support",
-    "//chrome/test:test_support_ui",
+    "//clu:test_support_ui",
     "//clu/browser/command:core",
     "//clu/browser/command:history",
     "//clu/browser/commands",
@@ -413,14 +646,21 @@ source_set("browser_tests") {
     "//clu/browser/importer:service",
     "//clu/browser/importer:site_storage",
     "//services/network:test_support",
+    "//services/network/public/cpp",
     "//clu/browser/importer:test_support",
+    "//components/password_manager/core/browser:password_form",
+    "//components/password_manager/core/browser:password_string",
     "//components/password_manager/core/browser/password_store:password_store_interface",
     "//components/password_manager/core/browser/password_store:test_support",
+    "//clu/browser/model:container_partitions",
     "//clu/browser/model:service",
+    "//clu/browser/reading",
+    "//clu/browser/reading:translator",
     "//clu/browser/settings:prefs",
     "//clu/browser/settings:registry",
     "//clu/browser/settings:service",
     "//clu/browser/site",
+    "//clu/browser/multitask:auto_pip_space_filter",
     "//clu/browser/multitask:core",
     "//clu/browser/spaces:core",
     "//clu/browser/spaces:service",
@@ -431,6 +671,8 @@ source_set("browser_tests") {
     "//clu/common:urls",
     "//components/bookmarks/browser",
     "//components/bookmarks/test",
+    "//components/favicon/core",
+    "//components/favicon_base",
     "//components/history/core/browser",
     "//components/find_in_page",
     "//components/history/core/common",
@@ -440,10 +682,12 @@ source_set("browser_tests") {
     "//components/input",
     "//components/javascript_dialogs",
     "//components/keyed_service/core",
+    "//components/performance_manager",
     "//components/prefs",
     "//components/search_engines",
     "//components/services/storage/public/mojom",
     "//components/split_tabs",
+    "//components/tab_groups",
     "//components/translate/core/browser:translate_pref_names",
     "//components/tabs:public",
     "//components/viz/common",
@@ -457,14 +701,19 @@ source_set("browser_tests") {
     "//net",
     "//net:test_support",
     "//services/network/public/mojom",
+    "//sql",
+    "//sql:test_support",
     "//testing/gmock",
     "//testing/gtest",
     "//third_party/blink/public/common",
+    "//ui/accessibility",
     "//ui/base",
     "//ui/base/clipboard",
     "//ui/base/clipboard:clipboard_test_support",
     "//ui/base/dragdrop:types",
+    "//ui/message_center/public/cpp",
     "//ui/compositor",
+    "//ui/compositor:test_support",
     "//skia",
     "//ui/display",
     "//ui/events",
@@ -480,7 +729,7 @@ source_set("browser_tests") {
     "//ui/views/controls/webview",
     "//url",
 
-    # The native Chrome layer (CluNative*, M9).
+    # The native Chrome layer (CluNative*).
     "//chrome/browser/autofill",
     "//chrome/browser/autofill:test_support",
     "//chrome/browser/content_settings:content_settings_factory",
@@ -519,7 +768,7 @@ source_set("browser_tests") {
     "//device/fido:test_support",
     "//google_apis",
 
-    # Restored tabs back in their rows (CluRestore*, docs/chromium/fixes.md).
+    # Restored tabs back in their rows (CluRestore*).
     "//chrome/browser/prefs:util",
     "//chrome/browser/sessions",
     "//chrome/browser/ui:browser_live_tab_context",
@@ -531,16 +780,21 @@ source_set("browser_tests") {
   ]
   if (is_mac) {
     # The Mac key path with real NSEvents (CluKeys*), links from other apps through AppController (CluMini*), the
-    # look (CluLook*: window buttons, NSWindow geometry), and the app icon in the Dock (CluAppIcon*).
+    # look (CluLook*: window buttons, NSWindow geometry), the app icon in the Dock (CluAppIcon*), Cmd+Q's hold
+    # through AppController (CluQuit*), and the compiled Touch ID keychain group (CluSigning*).
     sources += [
       "clu_app_icon_browsertest.mm",
       "clu_keys_browsertest.mm",
       "clu_look_browsertest.mm",
       "clu_mini_browsertest.mm",
       "clu_quit_browsertest.mm",
+      "clu_signing_browsertest.mm",
+      "//clu/browser/notch/clu_notch_browsertest.mm",
     ]
     deps += [
       "//chrome/browser:app_controller_mac",
+      "//clu/browser/notch:rules",
+      "//chrome/browser/lifetime",
       "//clu/browser/app_icon",
       "//clu/browser/settings:hooks",
       "//chrome/browser/themes",
@@ -549,6 +803,7 @@ source_set("browser_tests") {
       "//chrome/browser/extensions:test_support",
       "//chrome/browser/ui/cocoa",
       "//chrome/browser/ui/find_bar",
+      "//chrome/common:version_header",
       "//components/policy/core/common",
       "//components/web_modal",
       "//extensions/common",
@@ -560,7 +815,7 @@ source_set("browser_tests") {
   }
 }
 
-# CluInteractive* (docs/chromium/interactive.md): real keyboard and mouse input through the WindowServer, so Mac only.
+# CluInteractive*: real keyboard and mouse input through the WindowServer, so Mac only.
 source_set("interactive_ui_tests") {
   testonly = true
   if (is_mac) {
@@ -577,8 +832,8 @@ source_set("interactive_ui_tests") {
       "//chrome/browser/ui/browser_window",
       "//chrome/browser/ui/views/overlay",
       "//chrome/test:test_support",
-      "//chrome/test:test_support_ui",
       "//chrome/test/base:interactive_test_utils",
+      "//clu:test_support_ui",
       "//clu/browser/model:service",
       "//clu/browser/settings:service",
       "//clu/browser/spaces:core",

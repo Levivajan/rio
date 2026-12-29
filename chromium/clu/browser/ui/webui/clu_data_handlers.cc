@@ -2,6 +2,7 @@
 
 #include "clu/browser/ui/webui/clu_data_handlers.h"
 
+#include <memory>
 #include <optional>
 #include <set>
 #include <string>
@@ -9,8 +10,14 @@
 #include <utility>
 #include <vector>
 
+#include "base/command_line.h"
+#include "base/files/file_path.h"
 #include "base/functional/bind.h"
+#include "base/functional/callback_helpers.h"
+#include "base/memory/scoped_refptr.h"
 #include "base/no_destructor.h"
+#include "base/notreached.h"
+#include "base/task/sequenced_task_runner.h"
 #include "base/time/time.h"
 #include "base/values.h"
 #include "chrome/app/chrome_command_ids.h"
@@ -18,23 +25,34 @@
 #include "chrome/browser/ui/browser_commands.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/browser_window/public/create_browser_window.h"
+#include "chrome/browser/ui/select_file_policy/chrome_select_file_policy.h"
+#include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "clu/browser/data/clu_browsing_data.h"
+#include "clu/browser/importer/clu_browser_export.h"
+#include "clu/browser/importer/clu_import_detect.h"
+#include "clu/browser/importer/clu_import_rules.h"
 #include "clu/browser/importer/clu_import_service.h"
+#include "clu/browser/importer/clu_import_sources.h"
+#include "clu/browser/model/clu_model_service.h"
 #include "clu/browser/settings/clu_app_settings.h"
 #include "clu/browser/settings/clu_settings_registry.h"
 #include "clu/browser/spaces/clu_spaces_service.h"
 #include "clu/browser/theme/clu_theme_math.h"
 #include "clu/browser/ui/webui/bridge/call_result.h"
+#include "clu/browser/ui/webui/clu_settings_window.h"
 #include "clu/browser/ui/webui/clu_space_actions.h"
 #include "clu/browser/ui/webui/clu_window_state.h"
 #include "components/tabs/public/tab_interface.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_contents_observer.h"
+#include "content/public/common/content_switches.h"
 #include "ui/base/base_window.h"
 #include "ui/gfx/geometry/rect.h"
 #include "ui/gfx/geometry/rect_conversions.h"
 #include "ui/gfx/geometry/rect_f.h"
+#include "ui/shell_dialogs/select_file_dialog.h"
+#include "ui/shell_dialogs/selected_file_info.h"
 #include "url/gurl.h"
 
 namespace clu {
@@ -117,6 +135,7 @@ SpaceTheme ThemeOf(const mojom::SpaceTheme& in) {
   }
   theme.intensity = in.intensity;
   theme.grain = in.grain;
+  theme.noise = in.noise.value_or(0);
   return theme;
 }
 
@@ -148,6 +167,20 @@ ClearRange RangeOf(mojom::BrowsingDataClearInputRange range) {
   return ClearRange::kHour;
 }
 
+ChromeChannel ChromeChannelFrom(mojom::ImportRunInputChromeChannel channel) {
+  switch (channel) {
+    case mojom::ImportRunInputChromeChannel::kStable:
+      return ChromeChannel::kStable;
+    case mojom::ImportRunInputChromeChannel::kBeta:
+      return ChromeChannel::kBeta;
+    case mojom::ImportRunInputChromeChannel::kDev:
+      return ChromeChannel::kDev;
+    case mojom::ImportRunInputChromeChannel::kCanary:
+      return ChromeChannel::kCanary;
+  }
+  NOTREACHED();
+}
+
 mojom::CallResultPtr StartError(ImportStartError error) {
   return error == ImportStartError::kBusy
              ? RejectedResult("busy")
@@ -158,10 +191,142 @@ base::Value OptionalString(const std::optional<std::string>& value) {
   return value ? base::Value(*value) : base::Value();
 }
 
+base::ListValue SkippedItems(const std::vector<ImportSkippedItem>& items) {
+  base::ListValue list;
+  for (const ImportSkippedItem& item : items) {
+    list.Append(base::DictValue().Set("title", item.title).Set("reason", ImportSkipReasonName(item.reason)));
+  }
+  return list;
+}
+
+// The clu_import_sources.h key of the contract's browser.
+const char* BrowserKey(mojom::ImportRunInputBrowserBrowser browser) {
+  using enum mojom::ImportRunInputBrowserBrowser;
+  switch (browser) {
+    case kBrave:
+      return "brave";
+    case kBraveBeta:
+      return "braveBeta";
+    case kBraveNightly:
+      return "braveNightly";
+    case kEdge:
+      return "edge";
+    case kVivaldi:
+      return "vivaldi";
+    case kOpera:
+      return "opera";
+    case kOperaGx:
+      return "operaGx";
+    case kChromium:
+      return "chromium";
+    case kDia:
+      return "dia";
+    case kHelium:
+      return "helium";
+    case kYab:
+      return "yab";
+    case kArdia:
+      return "ardia";
+    case kPhi:
+      return "phi";
+    case kCrest:
+      return "crest";
+    case kFirefox:
+      return "firefox";
+    case kZen:
+      return "zen";
+  }
+  NOTREACHED();
+}
+
+base::ListValue PreviewRowsValue(const std::vector<SidebarSpacePreview::Row>& rows) {
+  base::ListValue list;
+  for (const SidebarSpacePreview::Row& row : rows) {
+    list.Append(base::DictValue()
+                    .Set("title", row.title)
+                    .Set("folder", row.folder)
+                    .Set("depth", row.depth)
+                    .Set("icon", OptionalString(row.icon)));
+  }
+  return list;
+}
+
+// import.run's answer for a profile, a file or macOS's own browser.
+void AnswerProfileImport(CluImportHandler::RunCallback callback,
+                         base::expected<ChromeImportResult, ImportStartError> result) {
+  if (!result.has_value()) {
+    std::move(callback).Run(StartError(result.error()));
+    return;
+  }
+  const ChromeImportResult& r = result.value();
+  std::move(callback).Run(ValueResult(base::Value(
+      base::DictValue()
+          .Set("bookmarks", r.bookmarks)
+          .Set("history", r.history)
+          .Set("tabs", r.tabs)
+          .Set("spaces", r.spaces)
+          .Set("spaceTabs", r.space_tabs)
+          .Set("archivedTabs", r.archived)
+          .Set("favorites", r.favorites)
+          .Set("passwordsLocked", r.passwords_locked)
+          .Set("passwords", r.passwords)
+          .Set("cookies", r.cookies)
+          .Set("secretsDenied", r.secrets_denied)
+          .Set("siteStorage", r.site_storage)
+          .Set("permissions", r.permissions)
+          .Set("addresses", r.addresses)
+          .Set("searchEngine", OptionalString(r.search_engine))
+          .Set("skipped", r.skipped)
+          .Set("skippedItems", SkippedItems(r.skipped_items))
+          .Set("error", OptionalString(r.error)))));
+}
+
+// The open panel for a file or folder a browser exported. It answers once and deletes itself; the page never sees the
+// path.
+class ExportPicker : public ui::SelectFileDialog::Listener {
+ public:
+  using Callback = base::OnceCallback<void(std::optional<base::FilePath>)>;
+
+  static void Show(CluWindowState* window, bool folder, Callback done) {
+    content::WebContents* contents = window->browser()->GetTabStripModel()->GetActiveWebContents();
+    auto* picker = new ExportPicker(std::move(done));
+    // Enterprise policy can forbid file dialogs; the panel then answers as canceled.
+    picker->dialog_ = ui::SelectFileDialog::Create(picker, std::make_unique<ChromeSelectFilePolicy>(contents));
+    ui::SelectFileDialog::FileTypeInfo types;
+    types.extensions = {{"html", "htm", "zip"}};
+    // Over the settings window when the click was there, so its result line is on screen as the panel closes.
+    CluSettingsWindow* settings = CluSettingsWindow::Get();
+    picker->dialog_->SelectFile(
+        folder ? ui::SelectFileDialog::SELECT_EXISTING_FOLDER : ui::SelectFileDialog::SELECT_OPEN_FILE,
+        std::u16string(), base::FilePath(), folder ? nullptr : &types, 0, base::FilePath::StringType(),
+        settings && settings->widget()->IsActive() ? settings->widget()->GetNativeWindow()
+                                                   : window->browser()->GetWindow()->GetNativeWindow());
+  }
+
+  // ui::SelectFileDialog::Listener:
+  void FileSelected(const ui::SelectedFileInfo& file, int index) override { Answer(file.path()); }
+  void FileSelectionCanceled() override { Answer(std::nullopt); }
+
+ private:
+  explicit ExportPicker(Callback done) : done_(std::move(done)) {}
+  ~ExportPicker() override { dialog_->ListenerDestroyed(); }
+
+  void Answer(std::optional<base::FilePath> path) {
+    std::move(done_).Run(std::move(path));
+    // The dialog is still in the call that ran this.
+    base::SequencedTaskRunner::GetCurrentDefault()->DeleteSoon(FROM_HERE, this);
+  }
+
+  friend class base::DeleteHelper<ExportPicker>;
+
+  Callback done_;
+  scoped_refptr<ui::SelectFileDialog> dialog_;
+};
+
 // The window on screen: `preferred` when it shows, else the first regular window that does.
 CluWindowState* ShownWindow(CluWindowState* preferred) {
   auto shown = [](CluWindowState* w) {
-    return w && !w->is_private() && !w->hidden_by_switch() &&
+    return w && !w->has_own_tabs() && !w->hidden_by_switch() &&
            !w->browser()->IsDeleteScheduled();
   };
   if (shown(preferred)) {
@@ -189,7 +354,7 @@ void OpenWindowOnSpace(const std::string& space_id) {
   if (!entry) {
     return;
   }
-  spaces->LoadProfile(
+  spaces->LoadProfileForWindow(
       entry->profile_id,
       base::BindOnce(
           [](std::string space_id, Profile* profile) {
@@ -213,13 +378,59 @@ void OpenWindowOnSpace(const std::string& space_id) {
 
 // The window on screen shows `space_id`. A space of another profile is in that profile's window, and the window it
 // left closes instead of hiding (the import left the original window hidden, so no Rio window showed).
-void ShowImportedSpace(CluWindowState* preferred, const std::string& space_id) {
+void ShowImportedSpace(CluWindowState* preferred,
+                       const std::string& space_id,
+                       base::OnceCallback<void(bool)> done = base::NullCallback()) {
   CluWindowState* target = ShownWindow(preferred);
   if (!target) {
     OpenWindowOnSpace(space_id);
   } else if (target->space_id() != space_id) {
-    space_actions::SwitchWindowToSpace(target, space_id, /*close_source=*/true);
+    space_actions::SwitchWindowToSpace(target, space_id, /*close_source=*/true, std::move(done));
+  } else if (done) {
+    std::move(done).Run(true);
   }
+}
+
+// How often, and how many times, setup's end looks whether the starter space is left.
+constexpr base::TimeDelta kStarterRetry = base::Milliseconds(500);
+constexpr int kStarterTries = 20;
+
+// The fresh install's own space goes once an import during setup brought the user's: nothing was ever in it. It waits
+// for the window that showed it to close (the switch fades), and a space with any row, or shown somewhere, stays.
+void RemoveStarterSpace(const std::string& space_id, int tries) {
+  if (tries <= 0 || !SpaceExists(space_id)) {
+    return;
+  }
+  for (CluWindowState* w : space_actions::AllWindows()) {
+    if (w->space_id() == space_id) {
+      base::SequencedTaskRunner::GetCurrentDefault()->PostDelayedTask(
+          FROM_HERE, base::BindOnce(&RemoveStarterSpace, space_id, tries - 1), kStarterRetry);
+      return;
+    }
+  }
+  CluSpacesService* spaces = CluSpacesService::Get();
+  const SpaceEntry* entry = spaces->list().FindSpace(space_id);
+  // The starter's profile can go with its last window: loaded again, its rows are read before it is judged empty.
+  spaces->LoadProfile(
+      entry->profile_id,
+      base::BindOnce(
+          [](std::string space_id, Profile* profile) {
+            CluModelService* model = profile ? CluModelService::Get(profile) : nullptr;
+            if (!model) {
+              return;
+            }
+            // Unretained: the model owns the callback it runs.
+            model->WhenLoaded(base::BindOnce(
+                [](std::string space_id, CluModelService* model) {
+                  if (!model->loaded() || !SpaceExists(space_id) || !model->tree().Pinned(space_id).empty() ||
+                      !model->tree().Today(space_id).empty()) {
+                    return;
+                  }
+                  space_actions::DeleteSpace(space_id, base::DoNothing());
+                },
+                space_id, base::Unretained(model)));
+          },
+          space_id));
 }
 
 // After a Replace that brought no main space (it stopped, or found nothing), a window opens on the first space left
@@ -269,6 +480,10 @@ void AnswerSidebarImport(
           .Set("pinned", r.pinned)
           .Set("today", r.today)
           .Set("favorites", r.favorites)
+          .Set("archived", r.archived)
+          .Set("tweaks", r.tweaks)
+          .Set("mainSpaceId", r.main_space_id.empty() ? base::Value() : base::Value(r.main_space_id))
+          .Set("skippedItems", SkippedItems(r.skipped_items))
           .Set("history", r.history)
           .Set("passwords", r.passwords)
           .Set("cookies", r.cookies)
@@ -288,7 +503,8 @@ void AnswerSidebarImport(
                    .Set("badUrls", r.skipped.bad_urls)
                    .Set("overCap", r.skipped.over_cap)
                    .Set("duplicates", r.skipped.duplicates)
-                   .Set("historyFiles", r.skipped.history_files))
+                   .Set("historyFiles", r.skipped.history_files)
+                   .Set("archive", r.skipped.archive))
           .Set("error", OptionalString(r.error)))));
 }
 
@@ -327,6 +543,35 @@ void RemoveImportedProfiles(std::vector<std::string> ids, base::OnceClosure done
   // The user said yes to the Replace and its windows moved off (hidden), where no one could answer a page's prompt.
   std::ignore = spaces->DeleteProfile(id, /*skip_beforeunload=*/true);
   RemoveImportedProfiles(std::move(ids), std::move(done));
+}
+
+// The user said yes to replacing the previous import, and the new one is read and fits: its profiles and the
+// "Imported N" ones a broken run left go, with their spaces.
+void ReplaceImportedProfiles(std::vector<std::string> previous, base::OnceClosure done) {
+  // A window of a profile that goes moves first to a space that stays, so it never chains through spaces that go too.
+  // The marks outlive a close a quit cuts short: the next launch removes what is left.
+  if (CluSpacesService* spaces = CluSpacesService::Get()) {
+    spaces->MarkProfilesForRemoval(previous);
+    const std::set<std::string> going(previous.begin(), previous.end());
+    const SpaceEntry* stays = nullptr;
+    for (const SpaceEntry& space : spaces->list().spaces()) {
+      // Never a space whose profile forced sign-in locked: no window opens there.
+      if (!going.contains(space.profile_id) &&
+          !spaces->IsProfileLocked(space.profile_id)) {
+        stays = &space;
+        break;
+      }
+    }
+    const std::string stays_id = stays ? stays->id : std::string();
+    for (CluWindowState* w : space_actions::AllWindows()) {
+      // By the window's profile, not its space: a window opened from outside may show none of its profile's spaces.
+      if (!stays_id.empty() && !w->has_own_tabs() && !w->hidden_by_switch() &&
+          going.contains(spaces->ProfileIdOf(w->profile()))) {
+        space_actions::SwitchWindowToSpace(w, stays_id, /*close_source=*/false);
+      }
+    }
+  }
+  RemoveImportedProfiles(std::move(previous), std::move(done));
 }
 
 }  // namespace
@@ -431,34 +676,77 @@ CluImportHandler::CluImportHandler(base::WeakPtr<CluWindowState> window)
     : window_(std::move(window)) {}
 CluImportHandler::~CluImportHandler() = default;
 
-void CluImportHandler::Detect(DetectCallback callback) {
+void CluImportHandler::Detect(mojom::ImportDetectInputPtr input, DetectCallback callback) {
   CluImportService* service = CluImportService::Get();
   if (!window_ || !service) {
     std::move(callback).Run(WindowGone());
     return;
   }
-  // The settings tab's space is the default target; a private window has none Clu keeps.
+  // The settings tab's space is the default target; a private or Blank window has none Clu keeps.
   const std::optional<std::string> current =
-      window_->is_private() ? std::nullopt
+      window_->has_own_tabs() ? std::nullopt
                             : std::optional<std::string>(window_->space_id());
-  service->Detect(base::BindOnce(
+  service->Detect(input->quick.value_or(false), base::BindOnce(
       [](std::optional<std::string> current, DetectCallback callback,
          ImportDetection detection) {
         base::ListValue profiles;
-        for (const ChromeProfileInfo& p : detection.chrome) {
+        for (const ChromeProfileInfo& p : detection.chrome.profiles) {
           profiles.Append(base::DictValue()
+                              .Set("channel", ChromeChannelOf(p.channel).key)
                               .Set("dir", p.dir)
                               .Set("name", p.name)
                               .Set("hasBookmarks", p.has_bookmarks)
                               .Set("hasHistory", p.has_history));
         }
+        base::ListValue installed;
+        for (ChromeChannel channel : detection.chrome.installed) {
+          installed.Append(ChromeChannelOf(channel).key);
+        }
+        base::ListValue sources;
+        for (const ImportSourceDetection& source : detection.sources) {
+          base::ListValue of;
+          for (const ImportSourceProfile& p : source.profiles) {
+            of.Append(base::DictValue()
+                          .Set("dir", p.dir)
+                          .Set("name", p.name)
+                          .Set("hasBookmarks", p.has_bookmarks)
+                          .Set("hasHistory", p.has_history)
+                          .Set("hasTabs", p.has_tabs)
+                          .Set("hasPasswords", p.has_passwords)
+                          .Set("hasSpaces", p.has_spaces));
+          }
+          const bool chromium = source.engine == ImportEngine::kChromium;
+          sources.Append(base::DictValue()
+                             .Set("browser", source.key)
+                             .Set("passwords", std::ranges::any_of(source.profiles, &ImportSourceProfile::has_passwords))
+                             .Set("siteData", chromium)
+                             .Set("profiles", std::move(of))
+                             .Set("lastUsedAt", source.last_used_at > 0
+                                                    ? base::Value(static_cast<double>(source.last_used_at))
+                                                    : base::Value()));
+        }
+        base::ListValue browsers_seen;
+        for (const std::string& key : detection.browsers_seen) {
+          browsers_seen.Append(key);
+        }
         std::move(callback).Run(ValueResult(base::Value(
             base::DictValue()
+                .Set("sources", std::move(sources))
+                .Set("system", detection.system == SystemBrowserAccess::kReadable ? "readable"
+                               : detection.system == SystemBrowserAccess::kDenied ? "denied"
+                                                                                  : "none")
                 .Set("chrome",
-                     base::DictValue().Set("profiles", std::move(profiles)))
+                     base::DictValue()
+                         .Set("installed", std::move(installed))
+                         .Set("profiles", std::move(profiles)))
                 .Set("arc", base::DictValue()
                                 .Set("found", detection.sidebar)
                                 .Set("previous", detection.previous))
+                .Set("seen", base::DictValue()
+                                 .Set("chrome", detection.chrome_seen)
+                                 .Set("other", detection.other_seen)
+                                 .Set("browsers", std::move(browsers_seen))
+                                 .Set("system", detection.system_seen))
                 .Set("currentSpaceId", OptionalString(current)))));
       },
       current, std::move(callback)));
@@ -474,6 +762,7 @@ void CluImportHandler::Run(mojom::ImportRunInputPtr input,
   if (input->is_chrome()) {
     const mojom::ImportRunInputChrome& chrome = *input->get_chrome();
     ChromeImportRequest request;
+    request.channel = ChromeChannelFrom(chrome.channel);
     request.profile_dir = chrome.profile_dir;
     request.bookmarks = chrome.bookmarks;
     request.history = chrome.history;
@@ -482,31 +771,61 @@ void CluImportHandler::Run(mojom::ImportRunInputPtr input,
     request.autofill = chrome.autofill;
     request.search_engine = chrome.search_engine;
     request.target_space_id = chrome.target_space_id;
-    service->RunChrome(
-        std::move(request),
+    request.tabs = chrome.tabs.value_or(false);
+    service->RunChrome(std::move(request), base::BindOnce(&AnswerProfileImport, std::move(callback)));
+    return;
+  }
+  if (input->is_browser()) {
+    const mojom::ImportRunInputBrowser& browser = *input->get_browser();
+    ChromeImportRequest request;
+    request.origin = ImportOrigin::kBrowser;
+    request.browser = BrowserKey(browser.browser);
+    request.profile_dir = browser.profile_dir;
+    request.bookmarks = browser.bookmarks;
+    request.history = browser.history;
+    request.tabs = browser.tabs;
+    request.spaces = browser.spaces.value_or(false);
+    request.passwords = browser.passwords;
+    request.cookies = browser.cookies;
+    request.autofill = browser.autofill;
+    request.search_engine = browser.search_engine;
+    request.target_space_id = browser.target_space_id;
+    service->RunChrome(std::move(request), base::BindOnce(&AnswerProfileImport, std::move(callback)));
+    return;
+  }
+  if (input->is_system()) {
+    ChromeImportRequest request;
+    request.origin = ImportOrigin::kSystem;
+    request.bookmarks = true;
+    request.history = true;
+    request.target_space_id = input->get_system()->target_space_id;
+    service->RunChrome(std::move(request), base::BindOnce(&AnswerProfileImport, std::move(callback)));
+    return;
+  }
+  if (input->is_file()) {
+    if (service->running()) {
+      std::move(callback).Run(StartError(ImportStartError::kBusy));
+      return;
+    }
+    ExportPicker::Show(
+        window_.get(), input->get_file()->folder,
         base::BindOnce(
-            [](RunCallback callback,
-               base::expected<ChromeImportResult, ImportStartError> result) {
-              if (!result.has_value()) {
-                std::move(callback).Run(StartError(result.error()));
+            [](std::string space_id, RunCallback callback, std::optional<base::FilePath> path) {
+              CluImportService* service = CluImportService::Get();
+              if (!path || !service) {
+                std::move(callback).Run(RejectedResult("cancelled"));
                 return;
               }
-              const ChromeImportResult& r = result.value();
-              std::move(callback).Run(ValueResult(base::Value(
-                  base::DictValue()
-                      .Set("bookmarks", r.bookmarks)
-                      .Set("history", r.history)
-                      .Set("passwords", r.passwords)
-                      .Set("cookies", r.cookies)
-                      .Set("secretsDenied", r.secrets_denied)
-                      .Set("siteStorage", r.site_storage)
-                      .Set("permissions", r.permissions)
-                      .Set("addresses", r.addresses)
-                      .Set("searchEngine", OptionalString(r.search_engine))
-                      .Set("skipped", r.skipped)
-                      .Set("error", OptionalString(r.error)))));
+              ChromeImportRequest request;
+              request.origin = ImportOrigin::kFile;
+              request.file = *path;
+              request.bookmarks = true;
+              request.history = true;
+              request.passwords = true;
+              request.target_space_id = space_id;
+              service->RunChrome(std::move(request), base::BindOnce(&AnswerProfileImport, std::move(callback)));
             },
-            std::move(callback)));
+            input->get_file()->target_space_id, std::move(callback)));
     return;
   }
   const mojom::ImportRunInputArc& arc = *input->get_arc();
@@ -524,52 +843,61 @@ void CluImportHandler::Run(mojom::ImportRunInputPtr input,
                                .bookmarks = arc.bookmarks.value_or(true),
                                .search_engine = arc.search_engine.value_or(true),
                                .extensions = arc.extensions.value_or(true),
+                               .tweaks = arc.tweaks.value_or(true),
                                .autofill = arc.autofill.value_or(true),
-                               .replace = arc.replace.value_or(false)};
-  // The run outlives this handler when a replaced profile's window (this one, say) closes on the way.
-  base::OnceClosure run = base::BindOnce(
-      [](SidebarImportOptions options, base::WeakPtr<CluWindowState> window,
-         RunCallback callback) {
-        CluImportService* service = CluImportService::Get();
-        if (!service) {
-          std::move(callback).Run(WindowGone());
-          return;
-        }
-        service->RunSidebar(
-            options, base::BindOnce(&AnswerSidebarImport, std::move(window),
-                                    std::move(callback)));
-      },
-      options, window_, std::move(callback));
-  if (!options.replace) {
-    std::move(run).Run();
+                               .replace = arc.replace.value_or(false),
+                               .archive = arc.archive.value_or(true),
+                               .spaces = arc.spaces,
+                               .secrets_only = arc.secrets_only.value_or(false),
+                               .secret_profiles = arc.secret_profiles};
+  service->RunSidebar(std::move(options), base::BindOnce(&ReplaceImportedProfiles),
+                      base::BindOnce(&AnswerSidebarImport, window_, std::move(callback)));
+}
+
+void CluImportHandler::Preview(PreviewCallback callback) {
+  CluImportService* service = CluImportService::Get();
+  if (!window_ || !service) {
+    std::move(callback).Run(WindowGone());
     return;
   }
-  // The user said yes to replacing the previous import, so its profiles and the "Imported N" ones a broken
-  // run left go first, with their spaces, and the map that found them is forgotten.
-  std::vector<std::string> previous = service->PreviousSidebarProfiles();
-  service->ForgetSidebarImport();
-  // A window of a profile that goes moves first to a space that stays, so it never chains through spaces that go too.
-  // The marks outlive a close a quit cuts short: the next launch removes what is left.
-  if (CluSpacesService* spaces = CluSpacesService::Get()) {
-    spaces->MarkProfilesForRemoval(previous);
-    const std::set<std::string> going(previous.begin(), previous.end());
-    const SpaceEntry* stays = nullptr;
-    for (const SpaceEntry& space : spaces->list().spaces()) {
-      if (!going.contains(space.profile_id)) {
-        stays = &space;
-        break;
-      }
-    }
-    const std::string stays_id = stays ? stays->id : std::string();
-    for (CluWindowState* w : space_actions::AllWindows()) {
-      // By the window's profile, not its space: a window opened from outside may show none of its profile's spaces.
-      if (!stays_id.empty() && !w->is_private() && !w->hidden_by_switch() &&
-          going.contains(spaces->ProfileIdOf(w->profile()))) {
-        space_actions::SwitchWindowToSpace(w, stays_id, /*close_source=*/false);
-      }
-    }
+  service->Preview(base::BindOnce(
+      [](PreviewCallback callback, SidebarPreview preview) {
+        base::ListValue spaces;
+        for (const SidebarSpacePreview& s : preview.spaces) {
+          spaces.Append(base::DictValue()
+                            .Set("key", s.key)
+                            .Set("name", s.name)
+                            .Set("emoji", OptionalString(s.emoji))
+                            .Set("pinned", s.pinned)
+                            .Set("today", s.today)
+                            .Set("profileKey", s.profile_key)
+                            .Set("theme", s.theme ? base::Value(SpaceThemeValue(*s.theme)) : base::Value())
+                            .Set("pinnedRows", PreviewRowsValue(s.pinned_rows))
+                            .Set("todayRows", PreviewRowsValue(s.today_rows)));
+        }
+        base::ListValue profiles;
+        for (const SidebarProfilePreview& p : preview.profiles) {
+          base::ListValue favorites;
+          for (const std::string& title : p.favorites) {
+            favorites.Append(title);
+          }
+          profiles.Append(
+              base::DictValue().Set("key", p.key).Set("name", p.name).Set("favorites", std::move(favorites)));
+        }
+        std::move(callback).Run(ValueResult(base::Value(base::DictValue()
+                                                            .Set("spaces", std::move(spaces))
+                                                            .Set("profiles", std::move(profiles))
+                                                            .Set("error", OptionalString(preview.error)))));
+      },
+      std::move(callback)));
+}
+
+void CluImportHandler::OpenDiskAccess(OpenDiskAccessCallback callback) {
+  // No test opens System Settings.
+  if (!base::CommandLine::ForCurrentProcess()->HasSwitch(switches::kTestType)) {
+    OpenFullDiskAccessSettings();
   }
-  RemoveImportedProfiles(std::move(previous), std::move(run));
+  std::move(callback).Run(NullResult());
 }
 
 void CluImportHandler::OpenPasswords(OpenPasswordsCallback callback) {
@@ -680,7 +1008,7 @@ void CluThemeHandler::OpenPicker(mojom::ThemeOpenPickerInputPtr input,
     std::move(callback).Run(WindowGone());
     return;
   }
-  if (!SpaceExists(input->space_id) || window_->is_private()) {
+  if (!SpaceExists(input->space_id) || window_->has_own_tabs()) {
     std::move(callback).Run(NoSpace());
     return;
   }
@@ -710,7 +1038,32 @@ void CluOnboardingHandler::Complete(mojom::OnboardingCompleteInputPtr input,
   // An import during setup moves the window to its main space now.
   const std::string space_id = std::exchange(PendingImportSpace(), std::string());
   if (!space_id.empty() && SpaceExists(space_id)) {
-    ShowImportedSpace(window_.get(), space_id);
+    const std::string starter = window_->space_id();
+    // The command bar opens in the window that ends up on screen: this one closes when the space is another profile's.
+    ShowImportedSpace(window_.get(), space_id,
+                      base::BindOnce(
+                          [](std::string space_id, std::string starter, bool skipped, bool shown) {
+                            if (!shown) {
+                              return;
+                            }
+                            // A new window reads its profile's rows first and names no space until then.
+                            for (CluWindowState* w : space_actions::AllWindows()) {
+                              if (!skipped && !w->is_private() && !w->hidden_by_switch() &&
+                                  !w->browser()->IsDeleteScheduled()) {
+                                w->WhenFrameReady(base::BindOnce(
+                                    [](base::WeakPtr<CluWindowState> w, std::string space_id) {
+                                      if (w && w->space_id() == space_id && !w->command_session()) {
+                                        w->OpenCommandBar(CommandBarMode::kNewTab);
+                                      }
+                                    },
+                                    w->GetWeakPtr(), space_id));
+                              }
+                            }
+                            if (starter != space_id) {
+                              RemoveStarterSpace(starter, kStarterTries);
+                            }
+                          },
+                          space_id, starter, input->skipped));
   }
   std::move(callback).Run(NullResult());
 }

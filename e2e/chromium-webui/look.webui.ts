@@ -1,4 +1,4 @@
-// M11 look suite on the WebUI harness (docs/chromium/m11.md section 4): every design.md section 5 state the frame and
+// Look suite on the WebUI harness: every styled state the frame and
 // overlay WebUIs draw, measured with chromium/clu/test/data/look/measure.js and judged against the target values
 // (src/shared/look/targets.ts) by the shared comparator. Pixels come from the screenshot of the state, which goes to
 // $CLU_SHOTS_DIR/chromium-m11 with a JSON report beside it. clu_browsertests CluLook* run the same probes in Chromium.
@@ -160,4 +160,21 @@ test('look: hover and press timings come from the motion tokens', async ({ ui })
   // The command bar opens in one frame: no animation on the panel.
   await openCommandBar(ui)
   await expect(ui.overlay.locator('.clu-cmd')).toHaveCSS('animation-name', 'none')
+})
+
+test('look: in a short window 20 favorites scroll in place and the space name row stays whole (issue #3)', async ({ ui }) => {
+  await ui.page.setViewportSize({ width: 1000, height: 400 })
+  await favorites(ui, 20)
+  const nav = ui.frame.locator('nav.clu-sidebar')
+  const grid = await nav.locator('.clu-favorites').evaluate((el) => ({ scrolls: el.scrollHeight > el.clientHeight + 1 }))
+  const header = nav.locator('.clu-space-slider .clu-space-header').first()
+  const row = await header.boundingBox()
+  const slider = await nav.locator('.clu-space-slider').boundingBox()
+  await ui.page.screenshot({ path: `${SHOTS}/short-window-20-favorites.png` })
+  expect(grid.scrolls).toBe(true)
+  if (!row || !slider) throw new Error('no space header')
+  // The whole 36 row sits inside the slider's clip.
+  expect(row.height).toBeGreaterThanOrEqual(35.5)
+  expect(row.y).toBeGreaterThanOrEqual(slider.y - 0.5)
+  expect(row.y + row.height).toBeLessThanOrEqual(slider.y + slider.height + 0.5)
 })

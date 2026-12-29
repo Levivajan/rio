@@ -1,7 +1,10 @@
-/* Visual tokens. Lanes use these variables and never hardcode
-   a size, color, radius, shadow or duration that has a token. M11 (docs/chromium/m11.md) set the values from the
+/* Visual tokens. Modules use these variables and never hardcode
+   a size, color, radius, shadow or duration that has a token. The values come from the
    design measurements; src/shared/look/tokens.ts is their source and tokens.test.ts keeps the two equal. Fills and
-   glyphs on the sidebar are black (white in dark mode) at an alpha, so they follow any space tint. */
+   glyphs on the sidebar are black (white in dark mode) at an alpha, so they follow any space tint.
+   A space's pane in the sidebar strip wears its own space's set (data-chrome, SpaceSlider), so
+   a dark space's light text is light as it swipes in over a light one. */
+[data-chrome='light'],
 :root {
   /* Sidebar rows: 36 high on a 41 pitch, favicon 10 in, title 11 after it, radius 14 active and 12.5 on hover */
   --row-h: 36px;
@@ -140,6 +143,27 @@
   --press-scale: 0.985;
   --tip-delay: 450ms;
   --hover-card-delay: 1500ms;
+  /* Preview cards, measured at 2x: the card 239 x 263 with a half point edge (one device pixel, drawn as an inset ring
+     because Blink rounds a 0.5px border up to 1px), 15 corners; a 36 header band, 44 rows split by half point
+     hairlines, 7 under the last; text 14.5 in from both sides. Header 13 semibold, sender 13 medium, time 11.5,
+     subject 12. Light set: the near-opaque frosted white (249 243 244 over the sidebar), ink #201e1f, grays #6f5e5c
+     (time) and #6c5b5b (subject). */
+  --preview-r: 15px;
+  --preview-px: 14.5px;
+  --preview-line: 18.5px;
+  --preview-fs-head: 13px;
+  --preview-fw-head: 600;
+  --preview-fs-from: 13px;
+  --preview-fw-from: 500;
+  --preview-fs-time: 11.5px;
+  --preview-fs-subject: 12px;
+  --preview-bg: rgb(249 246 248 / 98%);
+  --preview-border: rgb(0 0 0 / 25%);
+  --preview-hairline: rgb(0 0 0 / 8%);
+  --preview-shadow: 0 1px 8px rgb(0 0 0 / 17%);
+  --preview-ink: #201e1f;
+  --preview-time: #6f5e5c;
+  --preview-subject: #6c5b5b;
   /* Shadows */
   --shadow-card: 0 1.5px 7px rgb(0 0 0 / 23%);
   --shadow-row: 0 1px 1.5px rgb(0 0 0 / 15%);
@@ -191,7 +215,7 @@
   --drag-hint: rgb(0 0 0 / 20%);
   --loading-ink: rgb(0 0 0 / 80%);
   --loading-track: rgb(0 0 0 / 20%);
-  /* Text on the tint keeps contrast 4.5 (design.md section 4), except the secondary labels: the space
+  /* Text on the tint keeps contrast 4.5, except the secondary labels: the space
      header (--label), New Tab (--ink3), the pill placeholder and Clear (--pill-placeholder) take softer grays. */
   --text-on-tint: rgb(0 0 0 / 60%);
   /* The empty card's grain opacity against the window's: overlay moves the near-white card far less than the tint, and
@@ -211,7 +235,7 @@
   --shadow-2: 0 8px 24px var(--popover-shadow);
   --scrim: rgb(0 0 0 / 12%);
   --focus: 2px solid var(--focus-ring);
-  /* Controls and Rio's own pages and dialogs (docs/chromium/ui-polish.md, macOS System Settings): one set per mode,
+  /* Controls and Rio's own pages and dialogs (macOS System Settings): one set per mode,
      so a control, its card and the window always come from the same family. Buttons, selects and inputs share one
      28 pt height and one hairline, carry no shadow, and nest their 7 pt radius inside the 10 pt card. */
   --control-h: 28px;
@@ -237,10 +261,12 @@
   --primary: #2a6fdb;
   --danger: #d93025;
   --control-focus: 3px solid color-mix(in srgb, var(--focus-ring) 50%, transparent);
-  color-scheme: light;
+  /* "only": Rio's own pages are never drawn dark by Show websites dark (darkPages.ts). */
+  color-scheme: only light;
 }
 
 /* Dark set: the named colors of the dark theme. */
+[data-chrome='dark'],
 :root[data-theme='dark'] {
   --accent: #9095fb;
   --accent-strong: #6a70ff;
@@ -286,7 +312,7 @@
   --loading-ink: rgb(255 255 255 / 80%);
   --loading-track: rgb(255 255 255 / 20%);
   --text-on-tint: rgb(255 255 255 / 66%);
-  /* A dark card takes overlay about as strongly as the dark tint (an estimate: no dark capture). */
+  /* A dark card takes overlay about as strongly as the dark tint (an estimate, not measured). */
   --card-grain-scale: 0.7;
   --tint: #2c2b36;
   --ink: #f2f2f7;
@@ -312,7 +338,8 @@
   color-scheme: dark;
 }
 
-/* Reduced motion: every duration becomes 0 except cross-fades, which become 120 ms. */
+/* Reduced motion: every duration becomes 0 except cross-fades, which become 120 ms (in a pane's own set too). */
+:root[data-reduced-motion='true'] [data-chrome],
 :root[data-reduced-motion='true'] {
   --t-fast: 0ms;
   --t-base: 0ms;

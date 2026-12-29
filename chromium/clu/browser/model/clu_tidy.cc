@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <array>
+#include <utility>
 #include <vector>
 
 #include "base/strings/string_number_conversions.h"
@@ -271,13 +272,13 @@ std::optional<std::string> TidyDownloadName(std::string_view file_name,
   return out;
 }
 
-std::optional<std::vector<int>> TidyOrderFromModel(std::string_view answer,
-                                                   int count) {
+std::optional<std::vector<TidyGroup>> TidyGroupsFromModel(
+    std::string_view answer,
+    int count) {
   if (count <= 0 || count > 500 || answer.size() > 8000) {
     return std::nullopt;
   }
-  std::vector<std::string> topics;
-  std::vector<std::vector<int>> groups;
+  std::vector<TidyGroup> groups;
   std::vector<bool> seen(count, false);
   for (const std::string_view item : base::SplitStringPiece(
            answer, "|", base::TRIM_WHITESPACE, base::SPLIT_WANT_NONEMPTY)) {
@@ -298,33 +299,47 @@ std::optional<std::vector<int>> TidyOrderFromModel(std::string_view answer,
       return std::nullopt;
     }
     seen[n - 1] = true;
-    const auto at = std::ranges::find(topics, topic);
-    if (at == topics.end()) {
-      topics.push_back(topic);
-      groups.push_back({n - 1});
+    const auto at = std::ranges::find(groups, topic, &TidyGroup::topic);
+    if (at == groups.end()) {
+      groups.push_back({topic, {n - 1}});
     } else {
-      groups[at - topics.begin()].push_back(n - 1);
+      at->indexes.push_back(n - 1);
     }
   }
   // One topic, or a topic per tab (the model copied the titles): nothing grouped, so the rules tidy instead.
-  if (groups.size() < 2 ||
-      std::ranges::none_of(groups, [](const auto& g) { return g.size() > 1; })) {
+  if (groups.size() < 2 || std::ranges::none_of(groups, [](const TidyGroup& g) {
+        return g.indexes.size() > 1;
+      })) {
     return std::nullopt;
   }
-  for (std::vector<int>& group : groups) {
-    std::ranges::sort(group);
+  for (TidyGroup& group : groups) {
+    std::ranges::sort(group.indexes);
   }
-  std::ranges::stable_sort(groups, [](const auto& a, const auto& b) {
-    return a.size() > b.size();
+  std::ranges::stable_sort(groups, [](const TidyGroup& a, const TidyGroup& b) {
+    return a.indexes.size() > b.indexes.size();
   });
-  std::vector<int> order;
-  for (const std::vector<int>& group : groups) {
-    order.insert(order.end(), group.begin(), group.end());
-  }
+  TidyGroup rest;
   for (int i = 0; i < count; ++i) {
     if (!seen[i]) {
-      order.push_back(i);
+      rest.indexes.push_back(i);
     }
+  }
+  if (!rest.indexes.empty()) {
+    groups.push_back(std::move(rest));
+  }
+  return groups;
+}
+
+std::optional<std::vector<int>> TidyOrderFromModel(std::string_view answer,
+                                                   int count) {
+  std::optional<std::vector<TidyGroup>> groups =
+      TidyGroupsFromModel(answer, count);
+  if (!groups) {
+    return std::nullopt;
+  }
+  std::vector<int> order;
+  for (const TidyGroup& group : *groups) {
+    order.insert(order.end(), group.indexes.begin(), group.indexes.end());
   }
   return order;
 }

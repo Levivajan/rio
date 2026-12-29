@@ -20,6 +20,15 @@ export const ReloadIcon = (p: SVGProps<SVGSVGElement>) => (
 export const CloseIcon = (p: SVGProps<SVGSVGElement>) => (
   <svg {...base} {...p}><path d="m4.5 4.5 7 7m0-7-7 7" /></svg>
 )
+/** Tidy Today's broom, on the Today divider and inline in the AI tab's Tidy Tabs line; 14 px at stroke 1.4. */
+export const BroomIcon = (p: SVGProps<SVGSVGElement>) => (
+  <svg {...base} width={14} height={14} strokeWidth={1.4} {...p}>
+    <path d="M13.5 2.5 8.6 7.4" />
+    <path d="M7.4 6.6 9.4 8.6c.4.4.4 1 0 1.4l-.6.6-3.4-3.4.6-.6c.4-.4 1-.4 1.4 0Z" />
+    <path d="M5.4 7.2 2.5 10.1c1 1.8 2.2 3 4 3.9l2.9-2.9" />
+    <path d="m4.2 11.9 1.4-1.4M6.1 13.2l1-1" />
+  </svg>
+)
 export const PlusIcon = (p: SVGProps<SVGSVGElement>) => (
   <svg {...base} {...p}><path d="M8 3.5v9M3.5 8h9" /></svg>
 )

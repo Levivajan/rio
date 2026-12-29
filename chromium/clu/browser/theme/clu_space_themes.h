@@ -47,6 +47,12 @@ class CluSpaceThemes {
   bool RevertPreview(std::string_view space_id);
   // Spaces that are gone take their themes and previews along. True when anything was dropped.
   bool Retain(const std::set<std::string>& space_ids);
+  // spaces.update changed a space's named color: a committed theme that kept DefaultThemeFor(old_color)'s colors
+  // (only its intensity or grain was edited) takes DefaultThemeFor(new_color)'s, keeping its intensity and grain, so it
+  // still paints the untouched tint in the new color. True when the committed value changed.
+  bool Recolor(std::string_view space_id,
+               std::string_view old_color,
+               std::string_view new_color);
 
  private:
   std::map<std::string, SpaceTheme, std::less<>> committed_;

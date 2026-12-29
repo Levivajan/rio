@@ -1,4 +1,4 @@
-// Find bar (06 2.6): a passive surface at the top right of the page, so the page stays clickable.
+// Find bar: a passive surface at the top right of the page, so the page stays clickable.
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { IconButton } from '../../common/IconButton'
 import { CloseIcon } from '../../common/icons'

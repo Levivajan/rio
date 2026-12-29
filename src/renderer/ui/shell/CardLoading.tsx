@@ -1,6 +1,6 @@
-// Page loading (M11): a pill in the margin above the page card, centered on it. It pulses while the
+// Page loading: a pill in the margin above the page card, centered on it. It pulses while the
 // page waits for its first bytes, then widens into a 128 point track whose segment drains and refills until the load
-// finishes; then the track fills, shrinks to its center and fades (docs/chromium/motion.md). While
+// finishes; then the track fills, shrinks to its center and fades. While
 // the page is not loading the same spot shows a grabber: a 48 x 4 pill in the window's
 // drag area, so the card's top edge reads as a handle. It draws only while the pointer is in the margin
 // above the card: at rest the margin is empty.

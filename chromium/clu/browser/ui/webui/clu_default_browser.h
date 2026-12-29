@@ -26,7 +26,7 @@ std::string_view DefaultBrowserRequestStatus(
     bool can_set);
 
 // Whether Rio is the default browser (app.defaultBrowser in every window), and the request from onboarding and
-// Settings (docs/chromium/fixes.md). Both run Chromium's shell_integration workers, which do the LaunchServices work
+// Settings. Both run Chromium's shell_integration workers, which do the LaunchServices work
 // off the UI thread. macOS asks the user itself, so a request only starts the change; the answer shows at the next
 // Refresh(). UI thread only.
 class CluDefaultBrowser {

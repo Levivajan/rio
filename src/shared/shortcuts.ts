@@ -1,9 +1,12 @@
-// Custom shortcuts (docs/chromium/parity-settings.md section 4): the `shortcuts.custom` setting maps a command id to a
+// Custom shortcuts: the `shortcuts.custom` setting maps a command id to a
 // chord in the table's syntax (`Cmd+Shift+K`) or null (no key). One resolution turns it and the key table into the
 // keys each command answers to now; chromium/clu/browser/commands/clu_shortcuts.cc does the same with the same cases.
-import { chordKey, commandTable, parseChord, type Chord, type CommandEntry, type Variant } from './commands'
+import { chordKey, commandTable, FUNCTION_KEY, parseChord, type Chord, type CommandEntry, type Variant } from './commands'
 
 export const SHORTCUTS_KEY = 'shortcuts.custom'
+/** Who gets a key first: `page` (a page takes a menu key before Rio) or `browser` (Rio runs every key of the table
+ *  first); clu_command_routes.cc IsReservedEntry() reads it. */
+export const SHORTCUTS_PRIORITY_KEY = 'shortcuts.priority'
 export type CustomShortcuts = Record<string, string | null>
 
 const MAX_ENTRIES = 256
@@ -54,12 +57,28 @@ const meet = (a: Variant, b: Variant) => a === 'both' || b === 'both' || a === b
 
 interface Claim { key: string; variant: Variant }
 
+/** A pinned tab or favorite takes a key too: `tab:<row id>` in the same map. The row keeps it through a rename, a move
+ *  and a new URL. It works in windows of the row's profile. */
+export const TAB_SHORTCUT_PREFIX = 'tab:'
+export const tabShortcutId = (rowId: string): string => TAB_SHORTCUT_PREFIX + rowId
+export const isTabShortcutId = (id: string): boolean => id.startsWith(TAB_SHORTCUT_PREFIX) && id.length > TAB_SHORTCUT_PREFIX.length
+
+/** The chords rows answer to, by `tab:` id. A command's custom key keeps its chord, and of two rows on one chord the
+ *  first by id does. */
+export function tabShortcuts(custom: CustomShortcuts, table: readonly CommandEntry[] = commandTable): Map<string, string> {
+  return resolve(custom, table).tabs
+}
+
 /**
  * The table with the user's keys in it. A custom entry replaces the command's chord and its alternates (null leaves it
  * none); a command without one keeps its own, minus any chord a custom entry took where both can run (main and both,
  * mini and both); of two custom entries on one chord the first in table order keeps it.
  */
 export function effectiveTable(custom: CustomShortcuts, table: readonly CommandEntry[] = commandTable): CommandEntry[] {
+  return resolve(custom, table).entries
+}
+
+function resolve(custom: CustomShortcuts, table: readonly CommandEntry[]): { entries: CommandEntry[]; tabs: Map<string, string> } {
   const claims: Claim[] = []
   const taken = (key: string, variant: Variant) => claims.some((c) => c.key === key && meet(c.variant, variant))
   const own = new Map<string, string | null>()
@@ -79,7 +98,17 @@ export function effectiveTable(custom: CustomShortcuts, table: readonly CommandE
     claims.push({ key, variant: e.variant })
     own.set(e.id, chord)
   }
-  return table.map((e) => {
+  // Rows live in the sidebar, so their keys meet a main window's and never a Mini window's.
+  const tabs = new Map<string, string>()
+  for (const id of Object.keys(custom).filter(isTabShortcutId).sort()) {
+    const chord = custom[id]
+    if (!isAssignableChord(chord)) continue
+    const key = chordKey(parseChord(chord))
+    if (taken(key, 'main')) continue
+    claims.push({ key, variant: 'main' })
+    tabs.set(id, chord)
+  }
+  const entries = table.map((e) => {
     if (own.has(e.id)) {
       const chord = own.get(e.id)
       const { accelerator: _a, alt: _alt, ...rest } = e
@@ -90,6 +119,7 @@ export function effectiveTable(custom: CustomShortcuts, table: readonly CommandE
     const alts = (alt ?? []).filter((a) => free(a.keys))
     return { ...rest, ...(accelerator && free(accelerator) ? { accelerator } : {}), ...(alts.length ? { alt: alts } : {}) }
   })
+  return { entries, tabs }
 }
 
 const cache = new WeakMap<object, Map<string, CommandEntry>>()
@@ -120,19 +150,54 @@ export function chordOwner(chord: string, forId: string, effective: readonly Com
   return effective.find((e) => e.id !== forId && meet(e.variant, me.variant) && keysOf(e).some((k) => chordKey(parseChord(k)) === key))
 }
 
-const CODE_KEYS: Record<string, string> = {
+/** Keys that make no character: the same on every layout. */
+const NAMED_KEYS: Record<string, string> = {
+  ArrowLeft: 'Left', ArrowRight: 'Right', ArrowUp: 'Up', ArrowDown: 'Down', Tab: 'Tab', Backspace: 'Backspace', Enter: 'Enter',
+  Escape: 'Escape', Space: 'Space'
+}
+/** What the punctuation keys make on a US keyboard. */
+const US_KEYS: Record<string, string> = {
   BracketLeft: '[', BracketRight: ']', Equal: '=', Minus: '-', Period: '.', Comma: ',', Slash: '/', Semicolon: ';', Quote: "'",
-  Backquote: '`', Backslash: '\\', ArrowLeft: 'Left', ArrowRight: 'Right', ArrowUp: 'Up', ArrowDown: 'Down', Tab: 'Tab',
-  Backspace: 'Backspace', Enter: 'Enter', Escape: 'Escape', Space: 'Space'
+  Backquote: '`', Backslash: '\\'
+}
+const PUNCTUATION = new Set(Object.values(US_KEYS))
+
+/** A KeyboardEvent's part in a chord. `key` is the typed character. */
+export interface KeyLike { code: string; key?: string; keyCode?: number; metaKey: boolean; ctrlKey: boolean; altKey: boolean; shiftKey: boolean }
+/** navigator.keyboard's map of the user's layout: a key's `code` to the character it makes without modifiers. */
+export type KeyLayout = ReadonlyMap<string, string>
+
+const nameOf = (character: string | undefined): string | undefined =>
+  character && /^[a-z0-9]$/i.test(character) ? character.toUpperCase() : character && PUNCTUATION.has(character) ? character : undefined
+
+/** The table's name for a printing key: the character on it in the user's own layout, as the menus match it. `e.code`
+ *  names the key's place on a US keyboard, so by itself it reads Cmd+A on AZERTY as Cmd+Q. */
+function printedKey(e: KeyLike, layout: KeyLayout | undefined): string | undefined {
+  // Option and Shift change the character (å, ?), so what the key makes without them comes first there; a letter and a
+  // shifted digit (AZERTY) still name themselves under Shift.
+  const typed = e.shiftKey && e.key && PUNCTUATION.has(e.key) ? undefined : nameOf(e.key)
+  const plain = nameOf(layout?.get(e.code))
+  const us = /^Key([A-Z])$/.exec(e.code)?.[1] ?? /^Digit([0-9])$/.exec(e.code)?.[1] ?? US_KEYS[e.code]
+  return e.altKey ? (plain ?? typed ?? us) : (typed ?? plain ?? us)
 }
 
-export interface KeyLike { code: string; metaKey: boolean; ctrlKey: boolean; altKey: boolean; shiftKey: boolean }
+/** `KeyboardEvent.keyCode` of the punctuation keys (Chromium's VKEY_OEM_*). */
+const PUNCTUATION_VKEYS: Record<number, string> = { 186: ';', 187: '=', 188: ',', 189: '-', 190: '.', 191: '/', 192: '`', 219: '[', 220: '\\', 221: ']', 222: "'" }
+
+/** The letter or punctuation key by its `keyCode`, the VKEY the browser matches a chord with (KeyboardCodeFromNSEvent),
+ *  so a key records as the one it fires on. A digit goes by its place, there and here. Undefined for the rest, and for
+ *  Ctrl with a letter where it reports a control key: `printedKey` names those. */
+function matchedKey(e: KeyLike): string | undefined {
+  const digit = /^Digit([0-9])$/.exec(e.code)?.[1]
+  if (digit) return e.keyCode === undefined ? undefined : digit
+  const vkey = e.keyCode ?? 0
+  return vkey >= 65 && vkey <= 90 ? String.fromCharCode(vkey) : PUNCTUATION_VKEYS[vkey]
+}
 
 /** The chord a key press makes, in the table's syntax (Cmd, Ctrl, Option, Shift, then the key), or null for a lone modifier or a key the table cannot name. */
-export function chordFromKey(e: KeyLike): string | null {
-  const letter = /^Key([A-Z])$/.exec(e.code)
-  const digit = /^Digit([0-9])$/.exec(e.code)
-  const key = letter?.[1] ?? digit?.[1] ?? CODE_KEYS[e.code]
+export function chordFromKey(e: KeyLike, layout?: KeyLayout): string | null {
+  // The number pad's keys are their own keys, which the table has no names for.
+  const key = NAMED_KEYS[e.code] ?? (e.code.startsWith('Numpad') ? undefined : (FUNCTION_KEY.test(e.code) ? e.code : (matchedKey(e) ?? printedKey(e, layout))))
   if (!key) return null
   const mods = [e.metaKey && 'Cmd', e.ctrlKey && 'Ctrl', e.altKey && 'Option', e.shiftKey && 'Shift'].filter(Boolean)
   return [...mods, key].join('+')

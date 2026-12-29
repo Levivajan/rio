@@ -1,4 +1,4 @@
-// Site controls button (docs/plan/08-extensions.md): a sliders glyph (16.2 x 16.2 drawn,
+// Site controls button: a sliders glyph (16.2 x 16.2 drawn,
 // no box at rest; a 28 x 26 rounded box on hover and while its panel is open) at the right end of the URL pill and in the Mini window toolbar. The page's blocked count is in its name and
 // in the popover, not drawn (the glyph shows alone). Opens the Site controls popover under itself.
 import { siteControlsPage } from '../../../shared/state/extensions'

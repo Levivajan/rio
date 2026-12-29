@@ -13,6 +13,27 @@ source_set("layout_math") {
   ]
 }
 
+# Where the handle between a page and its docked DevTools goes. Pure, so clu_unittests links it alone.
+source_set("devtools_handle_rules") {
+  sources = [
+    "clu_devtools_handle_rules.cc",
+    "clu_devtools_handle_rules.h",
+  ]
+  public_deps = [
+    "//base",
+    "//ui/gfx/geometry",
+  ]
+}
+
+# The rules the hover card's live pages are kept by (clu_live_preview.h). Pure, so clu_unittests links it alone.
+source_set("live_preview") {
+  sources = [
+    "clu_live_preview.cc",
+    "clu_live_preview.h",
+  ]
+  public_deps = [ "//base" ]
+}
+
 # The hooks upstream targets call (clu_shell_hooks.h), declared here and implemented in :frame, which reaches chrome
 # through //chrome/browser/ui/views/frame:browser_view_layout_core_impl.
 source_set("hooks") {
@@ -34,6 +55,7 @@ source_set("look") {
   deps = [
     "//base",
     "//chrome/browser/ui/color:color_headers",
+    "//ui/gfx",
   ]
 }
 
@@ -46,6 +68,8 @@ source_set("frame") {
     "browser_view_clu_layout_impl.h",
     "clu_anchor_view.cc",
     "clu_anchor_view.h",
+    "clu_devtools_handle.cc",
+    "clu_devtools_handle.h",
     "clu_key_equivalent.h",
     "clu_look_hooks.cc",
     "clu_pane_bar.cc",
@@ -58,14 +82,17 @@ source_set("frame") {
     "clu_ui_zoom.h",
   ]
   public_deps = [
+    ":devtools_handle_rules",
     ":hooks",
     ":layout_math",
+    ":live_preview",
     ":look",
     "//base",
     "//chrome/browser/ui/views/frame:browser_view_layout",
     "//chrome/browser/ui/views/frame:browser_view_layout_delegate",
     "//chrome/browser/ui/views/frame:browser_view_layout_impl",
     "//chrome/browser/ui/views/frame:browser_view_layout_params",
+    "//components/split_tabs",
     "//content/public/browser",
     "//ui/base",
     "//ui/base/unowned_user_data",
@@ -74,7 +101,9 @@ source_set("frame") {
     "//ui/views/controls/webview",
   ]
   deps = [
+    "//cc/paint",
     "//chrome/app:command_ids",
+    "//chrome/browser/lifetime",
     "//chrome/browser/profiles:profile",
     "//chrome/browser/ui/browser_window",
     "//chrome/browser/ui/color:color_headers",
@@ -84,6 +113,7 @@ source_set("frame") {
     "//chrome/browser/ui/views/frame:contents_container_view",
     "//chrome/browser/ui/views/frame:contents_web_view",
     "//chrome/browser/ui/views/frame:frame",
+    "//chrome/browser/ui/views/frame:multi_contents_resize_area",
     "//chrome/browser/ui/views/frame:multi_contents_view",
     "//chrome/browser/ui/views/frame:vertical_tab_strip_background_blur_backdrop",
     "//chrome/browser/ui/views/frame:vertical_tab_strip_region_view",
@@ -91,10 +121,12 @@ source_set("frame") {
     "//chrome/browser/ui/views/side_panel",
     "//chrome/browser/ui/views/tabs/organizer",
     "//chrome/browser/ui/webui:webui_util",
+    "//chrome/common",
     "//clu/browser/commands",
     "//clu/browser/multitask:core",
     "//clu/common:urls",
     "//components/input",
+    "//components/tabs:public",
     "//components/url_formatter",
     "//components/vector_icons",
     "//skia",
@@ -111,6 +143,7 @@ source_set("frame") {
       "clu_key_equivalent_mac.mm",
       "clu_window_buttons_mac.mm",
     ]
+    deps += [ "//components/remote_cocoa/app_shim" ]
     frameworks = [ "AppKit.framework" ]
   }
 }
@@ -118,11 +151,15 @@ source_set("frame") {
 source_set("unit_tests") {
   testonly = true
   sources = [
+    "clu_devtools_handle_rules_unittest.cc",
     "clu_layout_unittest.cc",
+    "clu_live_preview_unittest.cc",
     "clu_look_unittest.cc",
   ]
   deps = [
+    ":devtools_handle_rules",
     ":layout_math",
+    ":live_preview",
     ":look",
     "//chrome/browser/ui/color:color_headers",
     "//skia",

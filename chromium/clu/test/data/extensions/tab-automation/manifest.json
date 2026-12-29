@@ -1,0 +1,9 @@
+{
+  "manifest_version": 3,
+  "name": "Clu Tab Automation Fixture",
+  "version": "1.0.0",
+  "description": "Runs the call order of a browser-automation extension (B93).",
+  "background": { "service_worker": "background.js" },
+  "permissions": ["tabs", "tabGroups", "debugger", "scripting", "sessions"],
+  "host_permissions": ["<all_urls>"]
+}

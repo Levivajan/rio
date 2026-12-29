@@ -16,7 +16,7 @@
 
 class GURL;
 
-// The command bar's history index sync (04-command "History index sync"). The browser keeps the profile's last read
+// The command bar's history index sync. The browser keeps the profile's last read
 // of its top history rows and a change log, so an overlay that already holds the index at `rev` gets only the rows
 // changed since.
 namespace clu {

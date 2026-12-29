@@ -1,33 +1,44 @@
 // Copyright 2026 The Rio Authors. All rights reserved.
 
 #include <algorithm>
+#include <array>
 #include <memory>
 #include <optional>
 #include <set>
 #include <string>
+#include <string_view>
 #include <tuple>
 #include <utility>
 #include <vector>
 
 #include "base/base_paths.h"
+#include "base/containers/span.h"
 #include "base/files/file_enumerator.h"
 #include "base/files/file_util.h"
 #include "base/files/scoped_temp_dir.h"
 #include "base/json/json_reader.h"
+#include "base/numerics/byte_conversions.h"
 #include "base/path_service.h"
 #include "base/run_loop.h"
 #include "base/strings/strcat.h"
+#include "base/strings/stringprintf.h"
+#include "base/synchronization/waitable_event.h"
 #include "base/task/cancelable_task_tracker.h"
 #include "base/test/run_until.h"
 #include "base/test/test_future.h"
+#include "base/test/test_timeouts.h"
+#include "base/threading/platform_thread.h"
 #include "base/threading/thread_restrictions.h"
+#include "base/time/time.h"
 #include "base/values.h"
 #include "chrome/app/chrome_command_ids.h"
 #include "chrome/browser/autofill/personal_data_manager_factory.h"
 #include "chrome/browser/browser_process.h"
+#include "chrome/browser/browsing_data/chrome_browsing_data_remover_constants.h"
 #include "chrome/browser/content_settings/host_content_settings_map_factory.h"
 #include "chrome/browser/profiles/profile_manager.h"
 #include "chrome/browser/password_manager/factories/profile_password_store_factory.h"
+#include "chrome/browser/favicon/favicon_service_factory.h"
 #include "chrome/browser/history/history_service_factory.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/search_engines/template_url_service_factory.h"
@@ -48,19 +59,28 @@
 #include "clu/browser/commands/command_table.h"
 #include "clu/browser/importer/clu_import_detect.h"
 #include "clu/browser/importer/clu_import_service.h"
+#include "clu/browser/importer/clu_import_sources.h"
 #include "clu/browser/importer/clu_import_test_util.h"
+#include "clu/browser/importer/clu_sidebar_icon_file.h"
 #include "clu/browser/importer/clu_site_storage.h"
 #include "components/autofill/core/browser/data_manager/addresses/address_data_manager.h"
 #include "components/autofill/core/browser/data_manager/personal_data_manager.h"
 #include "components/autofill/core/browser/data_model/addresses/autofill_profile.h"
 #include "components/content_settings/core/browser/host_content_settings_map.h"
 #include "components/keyed_service/core/service_access_type.h"
+#include "components/password_manager/core/browser/password_form.h"
+#include "components/password_manager/core/browser/password_store/mock_password_store_interface.h"
+#include "components/password_manager/core/browser/password_store/password_store_backend_error.h"
+#include "components/password_manager/core/browser/password_store/password_store_consumer.h"
 #include "components/password_manager/core/browser/password_store/password_store_interface.h"
 #include "components/password_manager/core/browser/password_store/password_store_results_observer.h"
 #include "components/password_manager/core/browser/password_store/stored_credential.h"
+#include "components/password_manager/core/browser/password_string.h"
 #include "components/services/storage/public/mojom/local_storage_control.mojom.h"
 #include "components/services/storage/public/mojom/storage_usage_info.mojom.h"
 #include "third_party/blink/public/common/storage_key/storage_key.h"
+#include "clu/browser/model/clu_container_partitions.h"
+#include "clu/browser/model/clu_containers.h"
 #include "clu/browser/model/clu_model_service.h"
 #include "clu/browser/model/clu_model_service_factory.h"
 #include "clu/browser/model/clu_store.h"
@@ -68,7 +88,11 @@
 #include "clu/browser/multitask/clu_split_rules.h"
 #include "clu/browser/settings/clu_app_settings.h"
 #include "clu/browser/settings/clu_settings_prefs.h"
+#include "clu/browser/settings/clu_settings_registry.h"
 #include "components/translate/core/browser/translate_pref_names.h"
+#include "content/public/browser/browsing_data_filter_builder.h"
+#include "content/public/browser/browsing_data_remover.h"
+#include "content/public/test/browsing_data_remover_test_util.h"
 #include "clu/browser/spaces/clu_space_rules.h"
 #include "clu/browser/spaces/clu_spaces_service.h"
 #include "clu/browser/ui/views/frame/clu_shell.h"
@@ -87,14 +111,20 @@
 #include "net/cookies/cookie_partition_key.h"
 #include "services/network/public/mojom/cookie_manager.mojom.h"
 #include "services/network/test/test_cookie_manager.h"
+#include "sql/database.h"
+#include "sql/meta_table.h"
+#include "sql/test/test_helpers.h"
 #include "testing/gmock/include/gmock/gmock.h"
+#include "components/favicon/core/favicon_service.h"
+#include "components/favicon_base/favicon_types.h"
 #include "components/history/core/browser/history_backend.h"
 #include "components/history/core/browser/history_service.h"
 #include "components/history/core/browser/history_types.h"
 #include "components/history/core/test/history_service_test_util.h"
-#include "components/keyed_service/core/service_access_type.h"
 #include "components/prefs/pref_service.h"
 #include "components/prefs/scoped_user_pref_update.h"
+#include "components/search_engines/template_url.h"
+#include "components/search_engines/template_url_data.h"
 #include "components/search_engines/template_url_service.h"
 #include "components/tabs/public/tab_interface.h"
 #include "content/public/browser/web_contents.h"
@@ -104,19 +134,22 @@
 #include "content/public/test/test_navigation_observer.h"
 #include "net/test/embedded_test_server/embedded_test_server.h"
 #include "ui/base/accelerators/accelerator.h"
+#include "ui/base/base_window.h"
 #include "ui/base/page_transition_types.h"
 #include "ui/events/event_constants.h"
 #include "ui/events/keycodes/keyboard_codes.h"
+#include "third_party/skia/include/core/SkBitmap.h"
+#include "third_party/skia/include/core/SkColor.h"
+#include "ui/gfx/codec/png_codec.h"
 #include "ui/gfx/geometry/rect.h"
 #include "ui/gfx/geometry/size.h"
 #include "ui/gfx/geometry/vector2d.h"
+#include "ui/shell_dialogs/fake_select_file_dialog.h"
 #include "ui/views/widget/widget.h"
 #include "url/gurl.h"
 
-// The CluData* checks of docs/PLAN.md 12.13 (M8, docs/chromium/m8.md): the store's recovery, history and Cmd+Y, the
-// settings page, clear browsing data and both imports, against real pages, Chromium's HistoryService and
-// BrowsingDataRemover, and the handlers the bridge calls. The boxes each test covers are in
-// docs/chromium/acceptance-map.md.
+// Data: the store's recovery, history and Cmd+Y, the settings page, clear browsing data and both imports, against
+// real pages, Chromium's HistoryService and BrowsingDataRemover, and the handlers the bridge calls.
 namespace clu {
 namespace {
 
@@ -154,6 +187,87 @@ mojom::ErrorCode Code(const mojom::CallResultPtr& result) {
 base::Value Json(const mojom::CallResultPtr& result) {
   return base::JSONReader::Read(result->get_value_json(), base::JSON_PARSE_RFC)
       .value();
+}
+
+// Settings > Profiles' links, by their label in the settings window, and the page each names,
+// spelled with Chromium's own constants (clu_browser_pages.cc spells them out).
+std::vector<std::pair<std::string, GURL>> ProfileLinks() {
+  const auto settings = [](std::string_view sub_page) {
+    return GURL(base::StrCat({chrome::kChromeUISettingsURL, sub_page}));
+  };
+  return {
+      {"Privacy and Security", settings(chrome::kPrivacySubPage)},
+      {"Passwords", GURL(base::StrCat({chrome::kChromeUIPasswordManagerURL, "/",
+                                       chrome::kPasswordManagerSubPage}))},
+      {"Credit Cards", settings(chrome::kPaymentsSubPage)},
+      {"Notifications", settings(base::StrCat(
+                            {chrome::kContentSettingsSubPage, "/notifications"}))},
+      {"Search Settings\xE2\x80\xA6", settings(chrome::kSearchSubPage)},
+      {"Downloads\xE2\x80\xA6", settings(chrome::kDownloadsSubPage)},
+  };
+}
+
+// Picks the profile named `name` in the Profiles tab's list, as the user does.
+bool PickProfile(content::WebContents* page, const std::string& name) {
+  return content::EvalJs(page, content::JsReplace(R"(
+    new Promise(resolve => {
+      const check = () => {
+        const option = [...document.querySelectorAll('[role=option]')].find((o) =>
+            o.querySelector('.clu-sw-profile-name')?.textContent === $1);
+        if (!option) return setTimeout(check, 20);
+        if (option.getAttribute('aria-selected') === 'true') return resolve(true);
+        option.click();
+        setTimeout(check, 20);
+      };
+      check();
+    }))", name)) == true;
+}
+
+// The settings window of `profile`'s window on its Profiles tab, with the profile named `name` picked in the list.
+content::WebContents* ShowProfilesPicking(Profile* profile,
+                                          const std::string& name) {
+  if (!ShowAppSettingsForProfile(profile) ||
+      !base::test::RunUntil([] { return CluSettingsWindow::Get(); })) {
+    return nullptr;
+  }
+  content::WebContents* page = CluSettingsWindow::Get()->contents();
+  EXPECT_TRUE(content::WaitForLoadStop(page));
+  EXPECT_EQ(true, content::EvalJs(page, content::JsReplace(
+                                            kWaitForSelector, "#clu-sw-tab-profiles")));
+  EXPECT_TRUE(content::ExecJs(page, "document.getElementById('clu-sw-tab-profiles').click()"));
+  EXPECT_TRUE(PickProfile(page, name));
+  return page;
+}
+
+// Clicks the Profiles pane's button labelled `label`, as the user does.
+bool ClickProfilesButton(content::WebContents* page, const std::string& label) {
+  return content::EvalJs(page, content::JsReplace(R"(
+    (() => {
+      const button = [...document.querySelectorAll('.clu-sw-profile-settings button')]
+          .find((b) => b.textContent === $1);
+      if (!button) return false;
+      button.click();
+      return true;
+    })())", label)) == true;
+}
+
+// The shown main window of `profile`, else null.
+CluWindowState* ShownWindowOf(Profile* profile) {
+  for (CluWindowState* w : space_actions::AllWindows()) {
+    if (w->profile() == profile && !w->is_private() && !w->hidden_by_switch() &&
+        !w->shell().is_mini() && w->model() &&
+        w->browser()->GetWindow()->IsVisible()) {
+      return w;
+    }
+  }
+  return nullptr;
+}
+
+// The page `w` shows once it is `url`, else null.
+content::WebContents* ShownPage(CluWindowState* w, const GURL& url) {
+  tabs::TabInterface* tab = w ? w->ActiveTab() : nullptr;
+  content::WebContents* contents = tab ? tab->GetContents() : nullptr;
+  return contents && contents->GetLastCommittedURL() == url ? contents : nullptr;
 }
 
 class CluDataBrowserTest : public InProcessBrowserTest {
@@ -391,7 +505,7 @@ IN_PROC_BROWSER_TEST_F(CluDataBrowserTest,
                         "Sync and Google services", "Turn on sync",
                         "settings-sync-page", "settings-google-services-page",
                         "settings-ai-page", "settings-account-page"};
-  // Rio's app settings window (docs/chromium/parity-settings.md).
+  // Rio's app settings window.
   ASSERT_TRUE(window().OpenAppSettings("general"));
   content::WebContents* app = CluSettingsWindow::Get()->contents();
   ASSERT_TRUE(content::WaitForLoadStop(app));
@@ -433,7 +547,7 @@ IN_PROC_BROWSER_TEST_F(CluDataBrowserTest,
             std::string::npos);
 }
 
-// Fix pass (docs/chromium/fixes.md, leftovers 2): Chromium's own pages keep no leftover that leads to Google. A
+// Fix pass (leftovers 2): Chromium's own pages keep no leftover that leads to Google. A
 // settings search with no hits offers no "Google Chrome help" link, autofill offers no suggestions from Gemini, the
 // Settings row shows the gear, and chrome://history shows no "Sync history" card (Rio has no account to sync to).
 IN_PROC_BROWSER_TEST_F(CluDataBrowserTest,
@@ -462,9 +576,8 @@ IN_PROC_BROWSER_TEST_F(CluDataBrowserTest,
   EXPECT_EQ(content::EvalJs(page, R"(
       import('chrome://resources/js/load_time_data.js').then(({loadTimeData}) =>
           [loadTimeData.getString('searchNoResultsHelp'),
-           loadTimeData.getBoolean('showSuggestionsFromGeminiSettings'),
-           loadTimeData.getBoolean('isAtMemoryEnabled')].join('|')))"),
-            "|false|false");
+           loadTimeData.getBoolean('showSuggestionsFromGeminiSettings')].join('|')))"),
+            "|false");
   const std::string search = DeepText(page, "No search results found");
   EXPECT_EQ(search.find("Chrome help"), std::string::npos);
   ASSERT_TRUE(window()
@@ -520,7 +633,7 @@ IN_PROC_BROWSER_TEST_F(CluDataBrowserTest,
             "purple");
 
   // settings.open shows the app settings window at a tab; a second open brings the same window to its tab. No row
-  // opens for it (docs/chromium/parity-settings.md).
+  // opens for it.
   CluSettingsHandler settings(window().GetWeakPtr());
   CallFuture opened;
   settings.Open(
@@ -538,6 +651,10 @@ IN_PROC_BROWSER_TEST_F(CluDataBrowserTest,
             "Shortcuts");
   ASSERT_TRUE(base::test::RunUntil(
       [&] { return settings_window->GetWindowTitle() == u"Shortcuts"; }));
+  CallFuture agents;
+  settings.Open(mojom::SettingsOpenInput::New(mojom::SettingsOpenInputSection::kAgents), agents.GetCallback());
+  ASSERT_TRUE(IsOk(agents.Take()));
+  ASSERT_TRUE(base::test::RunUntil([&] { return page->GetLastCommittedURL() == GURL("chrome://clu-settings/#agents"); }));
   CallFuture again;
   settings.Open(
       mojom::SettingsOpenInput::New(mojom::SettingsOpenInputSection::kProfiles),
@@ -589,7 +706,7 @@ IN_PROC_BROWSER_TEST_F(CluDataBrowserTest,
   EXPECT_EQ(*State().FindStringByDottedPath("app.appearance.mode"), "dark");
 }
 
-// Parity: Rio's two settings (docs/chromium/parity-settings.md) -------------------------------
+// Parity: Rio's two settings -------------------------------
 
 // Cmd+, (Chromium's IDC_OPTIONS, the app menu's Settings…) opens the app settings window: 684 x 650, fixed, its title
 // the tab's name, no row in the sidebar. Cmd+, again and the app menu's path with the window in front bring the same
@@ -613,11 +730,11 @@ IN_PROC_BROWSER_TEST_F(CluDataBrowserTest, CluSettingsCmdCommaOpensTheAppSetting
       [&] { return settings_window->GetWindowTitle() == u"General"; }));
   EXPECT_EQ(model().tree().All().size(), rows);
   EXPECT_TRUE(RowsOn(kCluSettingsHost).empty());
-  // The page runs under the WebUI CSP and draws the seven tabs, with no account tab.
+  // The page runs under the WebUI CSP and draws the eight tabs, with no account tab.
   WaitForSelector(page, "[role=tab]");
   EXPECT_EQ(content::EvalJs(page, "[...document.querySelectorAll('[role=tab]')]"
                                   ".map(t => t.textContent).join(',')"),
-            "General,Profiles,AI features,Links,Shortcuts,Icon,Advanced");
+            "General,Profiles,New features (beta),Agents,Links,Shortcuts,Icon,Advanced");
 
   chrome::ExecuteCommand(browser(), IDC_OPTIONS);
   EXPECT_EQ(CluSettingsWindow::Get(), settings_window);
@@ -713,7 +830,7 @@ IN_PROC_BROWSER_TEST_F(CluDataBrowserTest, CluSettingsAiInnovationsOpensTheAppSe
   Navigate(&params);
   ASSERT_TRUE(base::test::RunUntil([] { return CluSettingsWindow::Get(); }));
   ASSERT_TRUE(base::test::RunUntil([] {
-    return CluSettingsWindow::Get()->GetWindowTitle() == u"AI features";
+    return CluSettingsWindow::Get()->GetWindowTitle() == u"New features (beta)";
   }));
   EXPECT_EQ(browser()->tab_strip_model()->count(), tabs);
   EXPECT_EQ(RowsOn("settings").size(), 1u);
@@ -738,13 +855,170 @@ IN_PROC_BROWSER_TEST_F(CluDataBrowserTest, CluSettingsWindowFollowsItsRioWindow)
   ASSERT_TRUE(base::test::RunUntil([] { return !CluSettingsWindow::Get(); }));
 }
 
+// Settings asked for from another profile's window moves there: that window's state and profile,
+// in the one settings window. Asked for again from the first window, it comes back.
+IN_PROC_BROWSER_TEST_F(CluDataBrowserTest, CluSettingsWindowMovesToTheWindowThatAsks) {
+  CluProfilesHandler profiles(window().GetWeakPtr());
+  CallFuture made;
+  profiles.Create(mojom::ProfilesCreateInput::New("Client"), made.GetCallback());
+  ASSERT_TRUE(IsOk(made.Get()));
+  const std::string client = *Json(made.Get()).GetDict().FindString("profileId");
+  CluSpacesService* spaces = CluSpacesService::Get();
+  ASSERT_TRUE(spaces->CreateSpace("Elsewhere", std::nullopt, "violet", client).has_value());
+  base::test::TestFuture<Profile*> loaded;
+  spaces->LoadProfile(client, loaded.GetCallback());
+  Profile* client_profile = loaded.Get();
+  ASSERT_TRUE(client_profile);
+  BrowserWindowInterface* second = CreateBrowser(client_profile);
+  ASSERT_TRUE(base::test::RunUntil([&] { return CluShell::From(second); }));
+
+  ASSERT_TRUE(window().OpenAppSettings("links"));
+  CluSettingsWindow* settings_window = CluSettingsWindow::Get();
+  ASSERT_TRUE(content::WaitForLoadStop(settings_window->contents()));
+  ASSERT_TRUE(CluWindowState::GetOrCreate(second)->OpenAppSettings(""));
+  EXPECT_EQ(CluSettingsWindow::Get(), settings_window);
+  EXPECT_EQ(settings_window->browser(), second);
+  EXPECT_EQ(settings_window->contents()->GetBrowserContext(), client_profile);
+  ASSERT_TRUE(content::WaitForLoadStop(settings_window->contents()));
+  EXPECT_EQ(settings_window->contents()->GetLastCommittedURL().ref(), "links");
+
+  ASSERT_TRUE(window().OpenAppSettings("profiles"));
+  EXPECT_EQ(settings_window->browser(), browser());
+  EXPECT_EQ(settings_window->contents()->GetBrowserContext(), profile());
+  ASSERT_TRUE(content::WaitForLoadStop(settings_window->contents()));
+  EXPECT_EQ(settings_window->contents()->GetLastCommittedURL().ref(), "profiles");
+  settings_window->Close();
+  ASSERT_TRUE(base::test::RunUntil([] { return !CluSettingsWindow::Get(); }));
+}
+
+// A Blank Window has no spaces, so Settings asked for there opens on, and an open one stays with, the main window of its
+// profile. Alone it still opens Settings.
+IN_PROC_BROWSER_TEST_F(CluDataBrowserTest, CluSettingsFromABlankWindowKeepsTheMainWindow) {
+  ASSERT_TRUE(window().OpenAppSettings("profiles"));
+  ASSERT_TRUE(window().RunCommand("window.newBlank"));
+  CluWindowState* blank = nullptr;
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    for (CluWindowState* w : space_actions::AllWindows()) {
+      if (w->is_blank()) {
+        blank = w;
+      }
+    }
+    return blank && blank->frame_ready_for_testing();
+  }));
+  ASSERT_TRUE(blank->OpenAppSettings("profiles"));
+  EXPECT_EQ(CluSettingsWindow::Get()->browser(), browser());
+  CluSettingsWindow::Get()->Close();
+  ASSERT_TRUE(base::test::RunUntil([] { return !CluSettingsWindow::Get(); }));
+  ASSERT_TRUE(blank->OpenAppSettings("profiles"));
+  EXPECT_EQ(CluSettingsWindow::Get()->browser(), browser());
+  CloseBrowserSynchronously(browser());
+  ASSERT_TRUE(blank->OpenAppSettings("profiles"));
+  ASSERT_TRUE(CluSettingsWindow::Get());
+  EXPECT_EQ(CluSettingsWindow::Get()->browser(), blank->browser());
+}
+
+// settings.readProfile answers another profile's real values, a custom default engine
+// under its own id and name, and settings.set takes that id back.
+IN_PROC_BROWSER_TEST_F(CluDataBrowserTest, CluSettingsReadProfileAnswersAnotherProfilesValues) {
+  CluProfilesHandler profiles(window().GetWeakPtr());
+  CallFuture made;
+  profiles.Create(mojom::ProfilesCreateInput::New("Client"), made.GetCallback());
+  ASSERT_TRUE(IsOk(made.Get()));
+  const std::string client = *Json(made.Get()).GetDict().FindString("profileId");
+  CluSettingsHandler settings(window().GetWeakPtr());
+  const auto set = [&](const char* key, const std::string& value) {
+    CallFuture done;
+    settings.Set(mojom::SettingsSetInput::New(key, client, value), done.GetCallback());
+    return IsOk(done.Take());
+  };
+  const auto read = [&] {
+    CallFuture done;
+    settings.ReadProfile(mojom::SettingsReadProfileInput::New(client), done.GetCallback());
+    return Json(done.Take()).TakeDict();
+  };
+  ASSERT_TRUE(set("search.engineId", "\"duckduckgo\""));
+  ASSERT_TRUE(set("tabs.archiveAfterHours", "168"));
+  base::DictValue values = read();
+  EXPECT_EQ(*values.FindString("engineId"), "duckduckgo");
+  EXPECT_EQ(values.FindInt("archiveAfterHours"), 168);
+
+  base::test::TestFuture<Profile*> loaded;
+  CluSpacesService::Get()->LoadProfile(client, loaded.GetCallback());
+  TemplateURLService* engines = TemplateURLServiceFactory::GetForProfile(loaded.Get());
+  ASSERT_TRUE(engines && engines->loaded());
+  TemplateURLData data;
+  data.SetShortName(u"Harbor Search");
+  data.SetKeyword(u"harbor");
+  data.SetURL("https://search.harbor.test/?q={searchTerms}");
+  data.is_active = TemplateURLData::ActiveStatus::kTrue;
+  TemplateURL* harbor = engines->Add(std::make_unique<TemplateURL>(data));
+  ASSERT_TRUE(harbor);
+  const std::string id = harbor->sync_guid();
+  ASSERT_TRUE(set("search.engineId", "\"" + id + "\""));
+  EXPECT_EQ(engines->GetDefaultSearchProvider(), harbor);
+  values = read();
+  EXPECT_EQ(*values.FindString("engineId"), id);
+  bool listed = false;
+  for (const base::Value& engine : *values.FindList("engines")) {
+    listed |= *engine.GetDict().FindString("id") == id &&
+              *engine.GetDict().FindString("name") == "Harbor Search";
+  }
+  EXPECT_TRUE(listed);
+  EXPECT_FALSE(set("search.engineId", "\"00000000-0000-4000-8000-00000000dead\""));
+}
+
+// settings.addEngine takes a web address with %s, settings.removeEngine an engine
+// the user added that isn't the default.
+IN_PROC_BROWSER_TEST_F(CluDataBrowserTest, CluSettingsAddsAndRemovesASearchEngine) {
+  const std::string profile = CluModelService::Get(this->profile())->profile_id();
+  CluSettingsHandler settings(window().GetWeakPtr());
+  const auto add = [&](const char* name, const char* url) {
+    CallFuture done;
+    settings.AddEngine(mojom::SettingsAddEngineInput::New(profile, name, url), done.GetCallback());
+    return done.Take();
+  };
+  const auto remove = [&](const std::string& id) {
+    CallFuture done;
+    settings.RemoveEngine(mojom::SettingsRemoveEngineInput::New(profile, id), done.GetCallback());
+    return IsOk(done.Take());
+  };
+  EXPECT_FALSE(IsOk(add("Docs", "https://docs.harbor.test/")));
+  EXPECT_FALSE(IsOk(add("Docs", "javascript:alert(%s)")));
+  EXPECT_FALSE(IsOk(add("Docs", "file:///tmp/%s")));
+  mojom::CallResultPtr made = add(" Harbor  Docs ", "https://docs.harbor.test/?q=%s");
+  ASSERT_TRUE(IsOk(made));
+  const std::string id = *Json(made).GetDict().FindString("id");
+  TemplateURLService* engines = TemplateURLServiceFactory::GetForProfile(this->profile());
+  const TemplateURL* docs = engines->GetTemplateURLForKeyword(u"docs.harbor.test");
+  ASSERT_TRUE(docs);
+  EXPECT_EQ(docs->sync_guid(), id);
+  EXPECT_EQ(docs->short_name(), u"Harbor Docs");
+  EXPECT_EQ(docs->url(), "https://docs.harbor.test/?q={searchTerms}");
+  // A second one on the same site is another engine, not the first one changed.
+  mojom::CallResultPtr second = add("Images", "https://docs.harbor.test/images?q=%s");
+  ASSERT_TRUE(IsOk(second));
+  EXPECT_NE(*Json(second).GetDict().FindString("id"), id);
+  EXPECT_TRUE(engines->GetTemplateURLForKeyword(u"docs.harbor.test-2"));
+
+  CallFuture picked;
+  settings.Set(mojom::SettingsSetInput::New("search.engineId", profile, "\"" + id + "\""), picked.GetCallback());
+  ASSERT_TRUE(IsOk(picked.Take()));
+  EXPECT_FALSE(remove(id));
+  CallFuture back;
+  settings.Set(mojom::SettingsSetInput::New("search.engineId", profile, "\"google\""), back.GetCallback());
+  ASSERT_TRUE(IsOk(back.Take()));
+  EXPECT_FALSE(remove("google"));
+  EXPECT_TRUE(remove(id));
+  EXPECT_FALSE(engines->GetTemplateURLForKeyword(u"docs.harbor.test"));
+}
+
 // rio://settings is Chromium's own settings again, as a normal row: settings.openBrowser opens it at a page in this
 // space and moves the same row on; About says Rio. Rio's own page never loads in a tab.
 IN_PROC_BROWSER_TEST_F(CluDataBrowserTest, CluSettingsBrowserSettingsAreChromiumsPageInARow) {
   CluSettingsHandler settings(window().GetWeakPtr());
   CallFuture privacy;
   settings.OpenBrowser(mojom::SettingsOpenBrowserInput::New(
-                           mojom::SettingsOpenBrowserInputPage::kPrivacy),
+                           mojom::SettingsOpenBrowserInputPage::kPrivacy, std::nullopt),
                        privacy.GetCallback());
   ASSERT_TRUE(IsOk(privacy.Take()));
   ASSERT_EQ(RowsOn("settings").size(), 1u);
@@ -758,7 +1032,7 @@ IN_PROC_BROWSER_TEST_F(CluDataBrowserTest, CluSettingsBrowserSettingsAreChromium
 
   CallFuture about;
   settings.OpenBrowser(mojom::SettingsOpenBrowserInput::New(
-                           mojom::SettingsOpenBrowserInputPage::kAbout),
+                           mojom::SettingsOpenBrowserInputPage::kAbout, std::nullopt),
                        about.GetCallback());
   ASSERT_TRUE(IsOk(about.Take()));
   EXPECT_EQ(RowsOn("settings"), std::vector<std::string>{row});
@@ -777,6 +1051,250 @@ IN_PROC_BROWSER_TEST_F(CluDataBrowserTest, CluSettingsBrowserSettingsAreChromium
   EXPECT_EQ(ResolveCluUrl(GURL("rio://about")), GURL("chrome://settings/help"));
   EXPECT_FALSE(
       window().CreateRow(GURL("chrome://clu-settings/"), std::nullopt, true).has_value());
+}
+
+// Settings, Profiles: the intro's Learn more. opens Rio's page about spaces and profiles as a new Today row of
+// this space, shown; the settings surface is the only caller the guard lets through.
+IN_PROC_BROWSER_TEST_F(CluDataBrowserTest, CluSettingsProfilesLearnMoreOpensRiosPageInARow) {
+  const GURL help("https://riobrowser.app/blog/spaces-and-profiles");
+  const auto rows_on_help = [&] {
+    std::vector<std::string> out;
+    for (const TabNode* node : model().tree().All()) {
+      if (node->is_tab() && model().IsInSpace(node->id, space()) &&
+          GURL(node->url) == help) {
+        out.push_back(node->id);
+      }
+    }
+    return out;
+  };
+  CluSettingsHandler settings(window().GetWeakPtr());
+  CallFuture learn;
+  settings.OpenProfilesHelp(learn.GetCallback());
+  ASSERT_TRUE(IsOk(learn.Take()));
+  ASSERT_EQ(rows_on_help().size(), 1u);
+  ASSERT_TRUE(ActiveContents());
+  EXPECT_EQ(ActiveContents()->GetVisibleURL(), help);
+}
+
+// Settings asked for in a private window (Cmd+, there) belongs to the main window of its profile, whose spaces and tabs
+// the panes show. Learn more. asked of the private window still opens the page there, and the private window gets no tab.
+IN_PROC_BROWSER_TEST_F(CluDataBrowserTest, CluSettingsProfilesLearnMoreFromAPrivateWindowOpensInTheMainWindow) {
+  const GURL help("https://riobrowser.app/blog/spaces-and-profiles");
+  BrowserWindowInterface* incognito = CreateIncognitoBrowser(profile());
+  CluWindowState* private_window = CluWindowState::GetOrCreate(incognito);
+  ASSERT_TRUE(private_window);
+  ASSERT_TRUE(private_window->is_private());
+  ASSERT_TRUE(private_window->OpenAppSettings("profiles"));
+  ASSERT_TRUE(CluSettingsWindow::Get());
+  EXPECT_EQ(CluSettingsWindow::Get()->browser(), browser());
+  const int private_tabs = incognito->GetTabStripModel()->count();
+  CluSettingsHandler settings(private_window->GetWeakPtr());
+  CallFuture learn;
+  settings.OpenProfilesHelp(learn.GetCallback());
+  ASSERT_TRUE(IsOk(learn.Take()));
+  int rows = 0;
+  for (const TabNode* node : model().tree().All()) {
+    if (node->is_tab() && model().IsInSpace(node->id, space()) && GURL(node->url) == help) {
+      ++rows;
+    }
+  }
+  EXPECT_EQ(rows, 1);
+  ASSERT_TRUE(ActiveContents());
+  EXPECT_EQ(ActiveContents()->GetVisibleURL(), help);
+  EXPECT_EQ(incognito->GetTabStripModel()->count(), private_tabs);
+  CluSettingsWindow::Get()->Close();
+  ASSERT_TRUE(base::test::RunUntil([] { return !CluSettingsWindow::Get(); }));
+}
+
+// Clicked in the settings window with this window's profile picked, each Profiles link opens
+// the page it names in this space. Passwords is Chromium's Password Manager, never the first page of its settings
+// (chrome://settings/passwords is no page in Chromium 158).
+IN_PROC_BROWSER_TEST_F(CluDataBrowserTest, CluSettingsProfilesLinksOpenTheirPagesInThisProfile) {
+  const std::string name =
+      *State().FindDict("profiles")->FindDict(window().state_profile_id())->FindString("name");
+  content::WebContents* page = ShowProfilesPicking(profile(), name);
+  ASSERT_TRUE(page);
+  for (const auto& [label, url] : ProfileLinks()) {
+    ASSERT_TRUE(ClickProfilesButton(page, label)) << label;
+    ASSERT_TRUE(base::test::RunUntil([&] { return ShownPage(&window(), url); })) << label;
+    EXPECT_EQ(ShownPage(&window(), url)->GetBrowserContext(), profile()) << label;
+  }
+  // The settings pages share one row; Password Manager has its own.
+  EXPECT_EQ(RowsOn("settings").size(), 1u);
+  EXPECT_EQ(RowsOn("password-manager").size(), 1u);
+  CluSettingsWindow::Get()->Close();
+  ASSERT_TRUE(base::test::RunUntil([] { return !CluSettingsWindow::Get(); }));
+}
+
+// Another profile picked in the list, with no window open: the first link opens a window of
+// that profile on its space, and every link opens its page there, in that profile. This window gets none of them.
+IN_PROC_BROWSER_TEST_F(CluDataBrowserTest, CluSettingsProfilesLinksOpenInThePickedProfilesWindow) {
+  CluProfilesHandler profiles(window().GetWeakPtr());
+  CallFuture made;
+  profiles.Create(mojom::ProfilesCreateInput::New("Client"), made.GetCallback());
+  ASSERT_TRUE(IsOk(made.Get()));
+  const std::string client = *Json(made.Get()).GetDict().FindString("profileId");
+  CluSpacesService* spaces = CluSpacesService::Get();
+  const std::string elsewhere =
+      spaces->CreateSpace("Elsewhere", std::nullopt, "violet", client).value();
+  base::test::TestFuture<Profile*> loaded;
+  spaces->LoadProfile(client, loaded.GetCallback());
+  Profile* client_profile = loaded.Get();
+  ASSERT_TRUE(client_profile);
+  ASSERT_FALSE(ShownWindowOf(client_profile));
+
+  content::WebContents* page = ShowProfilesPicking(profile(), "Client");
+  ASSERT_TRUE(page);
+  const int here = strip().count();
+  CluWindowState* other = nullptr;
+  for (const auto& [label, url] : ProfileLinks()) {
+    ASSERT_TRUE(ClickProfilesButton(page, label)) << label;
+    ASSERT_TRUE(base::test::RunUntil([&] {
+      other = ShownWindowOf(client_profile);
+      return ShownPage(other, url);
+    })) << label;
+    EXPECT_EQ(other->state_profile_id(), client) << label;
+    EXPECT_EQ(other->space_id(), elsewhere) << label;
+    EXPECT_EQ(ShownPage(other, url)->GetBrowserContext(), client_profile) << label;
+  }
+  // One window of the profile took them all; this window opened nothing.
+  int client_windows = 0;
+  for (CluWindowState* w : space_actions::AllWindows()) {
+    client_windows += w->profile() == client_profile && !w->shell().is_mini();
+  }
+  EXPECT_EQ(client_windows, 1);
+  EXPECT_EQ(strip().count(), here);
+  EXPECT_TRUE(RowsOn("settings").empty());
+  EXPECT_TRUE(RowsOn("password-manager").empty());
+  CluSettingsWindow::Get()->Close();
+  ASSERT_TRUE(base::test::RunUntil([] { return !CluSettingsWindow::Get(); }));
+}
+
+// After a switch to another profile's space and back, that profile's window is hidden behind this one.
+// Its link brings that window back, as the switcher does, instead of opening a second window of the profile.
+IN_PROC_BROWSER_TEST_F(CluDataBrowserTest, CluSettingsProfilesLinksBringBackTheProfilesHiddenWindow) {
+  CluProfilesHandler profiles(window().GetWeakPtr());
+  CallFuture made;
+  profiles.Create(mojom::ProfilesCreateInput::New("Client"), made.GetCallback());
+  ASSERT_TRUE(IsOk(made.Get()));
+  const std::string client = *Json(made.Get()).GetDict().FindString("profileId");
+  CluSpacesService* spaces = CluSpacesService::Get();
+  const std::string home = space();
+  const std::string elsewhere =
+      spaces->CreateSpace("Elsewhere", std::nullopt, "violet", client).value();
+  space_actions::SwitchWindowToSpace(&window(), elsewhere, /*close_source=*/false);
+  base::test::TestFuture<Profile*> loaded;
+  spaces->LoadProfile(client, loaded.GetCallback());
+  Profile* client_profile = loaded.Get();
+  ASSERT_TRUE(client_profile);
+  CluWindowState* other = nullptr;
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    other = ShownWindowOf(client_profile);
+    return other && window().hidden_by_switch();
+  }));
+  space_actions::SwitchWindowToSpace(other, home, /*close_source=*/false);
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return !window().hidden_by_switch() && other->hidden_by_switch() && !ShownWindowOf(client_profile); }));
+
+  content::WebContents* page = ShowProfilesPicking(profile(), "Client");
+  ASSERT_TRUE(page);
+  const GURL passwords(base::StrCat(
+      {chrome::kChromeUIPasswordManagerURL, "/", chrome::kPasswordManagerSubPage}));
+  ASSERT_TRUE(ClickProfilesButton(page, "Passwords"));
+  ASSERT_TRUE(base::test::RunUntil([&] { return ShownPage(ShownWindowOf(client_profile), passwords); }));
+  EXPECT_EQ(ShownWindowOf(client_profile), other);
+  EXPECT_EQ(other->space_id(), elsewhere);
+  int client_windows = 0;
+  for (CluWindowState* w : space_actions::AllWindows()) {
+    client_windows += w->profile() == client_profile && !w->shell().is_mini();
+  }
+  EXPECT_EQ(client_windows, 1);
+  EXPECT_TRUE(content::EvalJs(page, "document.querySelector('.clu-sw-profile-error') === null").ExtractBool());
+  CluSettingsWindow::Get()->Close();
+  ASSERT_TRUE(base::test::RunUntil([] { return !CluSettingsWindow::Get(); }));
+}
+
+// The settings window's own profile picked after another profile's link hid its window. The page
+// brings that window back the way the switcher does, instead of showing it beside the other profile's window while it
+// is still marked hidden.
+IN_PROC_BROWSER_TEST_F(CluDataBrowserTest, CluSettingsProfilesLinkOfItsOwnProfileBringsBackItsHiddenWindow) {
+  CluProfilesHandler profiles(window().GetWeakPtr());
+  CallFuture made;
+  profiles.Create(mojom::ProfilesCreateInput::New("Client"), made.GetCallback());
+  ASSERT_TRUE(IsOk(made.Get()));
+  const std::string client = *Json(made.Get()).GetDict().FindString("profileId");
+  CluSpacesService* spaces = CluSpacesService::Get();
+  const std::string home = space();
+  const std::string elsewhere =
+      spaces->CreateSpace("Elsewhere", std::nullopt, "violet", client).value();
+  // Client's window is hidden in this window's group.
+  space_actions::SwitchWindowToSpace(&window(), elsewhere, /*close_source=*/false);
+  base::test::TestFuture<Profile*> loaded;
+  spaces->LoadProfile(client, loaded.GetCallback());
+  Profile* client_profile = loaded.Get();
+  ASSERT_TRUE(client_profile);
+  CluWindowState* other = nullptr;
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    other = ShownWindowOf(client_profile);
+    return other && window().hidden_by_switch();
+  }));
+  space_actions::SwitchWindowToSpace(other, home, /*close_source=*/false);
+  ASSERT_TRUE(base::test::RunUntil([&] { return !window().hidden_by_switch() && other->hidden_by_switch(); }));
+
+  // Client's Passwords from this window's settings: Client's window comes back and this one hides.
+  content::WebContents* page = ShowProfilesPicking(profile(), "Client");
+  ASSERT_TRUE(page);
+  const auto [label, url] = ProfileLinks().front();
+  ASSERT_TRUE(ClickProfilesButton(page, "Passwords"));
+  ASSERT_TRUE(base::test::RunUntil([&] { return !other->hidden_by_switch() && window().hidden_by_switch(); }));
+
+  // This window's own profile picked: its page brings this window back through the switcher.
+  const std::string name =
+      *State().FindDict("profiles")->FindDict(window().state_profile_id())->FindString("name");
+  ASSERT_TRUE(PickProfile(page, name));
+  ASSERT_TRUE(ClickProfilesButton(page, label));
+  ASSERT_TRUE(base::test::RunUntil([&] { return ShownPage(&window(), url); }));
+  EXPECT_FALSE(window().hidden_by_switch());
+  EXPECT_EQ(window().space_id(), home);
+  EXPECT_TRUE(other->hidden_by_switch());
+  EXPECT_FALSE(ShownWindowOf(client_profile));
+  EXPECT_EQ(ShownPage(&window(), url)->GetBrowserContext(), profile());
+  CluSettingsWindow::Get()->Close();
+  ASSERT_TRUE(base::test::RunUntil([] { return !CluSettingsWindow::Get(); }));
+}
+
+// A profile no space uses has no window to show its pages (one would move to another
+// profile's space at once). Its links open nothing, in no profile, and the pane says why.
+IN_PROC_BROWSER_TEST_F(CluDataBrowserTest, CluSettingsProfilesLinksOfAProfileNoSpaceUsesOpenNothing) {
+  CluProfilesHandler profiles(window().GetWeakPtr());
+  CallFuture made;
+  profiles.Create(mojom::ProfilesCreateInput::New("Unused"), made.GetCallback());
+  ASSERT_TRUE(IsOk(made.Get()));
+  const std::string unused = *Json(made.Get()).GetDict().FindString("profileId");
+
+  CluSettingsHandler settings(window().GetWeakPtr());
+  CallFuture refused;
+  settings.OpenBrowser(mojom::SettingsOpenBrowserInput::New(
+                           mojom::SettingsOpenBrowserInputPage::kPasswords, unused),
+                       refused.GetCallback());
+  ASSERT_FALSE(IsOk(refused.Get()));
+  EXPECT_EQ(Code(refused.Get()), mojom::ErrorCode::kRejected);
+
+  content::WebContents* page = ShowProfilesPicking(profile(), "Unused");
+  ASSERT_TRUE(page);
+  const int here = strip().count();
+  ASSERT_TRUE(ClickProfilesButton(page, "Passwords"));
+  WaitForSelector(page, ".clu-sw-profile-error");
+  EXPECT_NE(content::EvalJs(page, "document.querySelector('.clu-sw-profile-error').textContent")
+                .ExtractString()
+                .find("Unused"),
+            std::string::npos);
+  EXPECT_EQ(strip().count(), here);
+  EXPECT_TRUE(RowsOn("password-manager").empty());
+  Profile* unused_profile = CluSpacesService::Get()->LoadedProfile(unused);
+  EXPECT_FALSE(unused_profile && ShownWindowOf(unused_profile));
+  CluSettingsWindow::Get()->Close();
+  ASSERT_TRUE(base::test::RunUntil([] { return !CluSettingsWindow::Get(); }));
 }
 
 // Settings, Links: off, links from other apps are Chromium's (no Mini window).
@@ -799,6 +1317,37 @@ IN_PROC_BROWSER_TEST_F(CluDataBrowserTest, CluSettingsLinksSwitchesReachTheBrows
   window().Flush();
   EXPECT_EQ(State().FindDict("settings")->FindDict("global")->FindBool("ai.tidyTabs"),
             false);
+}
+
+// New features (beta): the AI tab keeps its six rows, then a Beta group of 13 switches, all off. A
+// switch flipped on the page reaches Local State and the state's settings.global.
+IN_PROC_BROWSER_TEST_F(CluDataBrowserTest, CluSettingsBetaGroupSwitchesStartOffAndReachTheBrowser) {
+  ASSERT_TRUE(ShowAppSettingsForProfile(profile()));
+  ASSERT_TRUE(base::test::RunUntil([] { return CluSettingsWindow::Get(); }));
+  content::WebContents* page = CluSettingsWindow::Get()->contents();
+  ASSERT_TRUE(content::WaitForLoadStop(page));
+  WaitForSelector(page, "#clu-sw-tab-ai");
+  EXPECT_TRUE(content::ExecJs(page, "document.getElementById('clu-sw-tab-ai').click()"));
+  ASSERT_TRUE(base::test::RunUntil([] {
+    return CluSettingsWindow::Get()->GetWindowTitle() == u"New features (beta)";
+  }));
+  WaitForSelector(page, "[data-feature='beta.peekReader'] [role=switch]");
+  EXPECT_EQ(6, content::EvalJs(page, "document.querySelectorAll('[data-feature^=\"ai.\"]').length"));
+  // The seven shipped rows; a held feature has none.
+  EXPECT_EQ(7, content::EvalJs(page, "document.querySelectorAll("
+                                     "'[data-feature^=\"beta.\"] [role=switch][aria-checked=false]').length"));
+  EXPECT_EQ(0, content::EvalJs(page, "document.querySelectorAll("
+                                     "'[data-feature=\"beta.spotlight\"], [data-feature=\"beta.askOnPage\"]').length"));
+  EXPECT_FALSE(CluAppSettings::Get()->GetBool(kBetaPeekReaderKey));
+  EXPECT_TRUE(content::ExecJs(
+      page, "document.querySelector(\"[data-feature='beta.peekReader'] [role=switch]\").click()"));
+  ASSERT_TRUE(base::test::RunUntil(
+      [] { return CluAppSettings::Get()->GetBool(kBetaPeekReaderKey); }));
+  window().Flush();
+  EXPECT_EQ(State().FindDict("settings")->FindDict("global")->FindBool("beta.peekReader"), true);
+  EXPECT_EQ(State().FindDict("settings")->FindDict("global")->FindBool("beta.spotlight"), false);
+  CluSettingsWindow::Get()->Close();
+  ASSERT_TRUE(base::test::RunUntil([] { return !CluSettingsWindow::Get(); }));
 }
 
 // 12.13 box 4: clear browsing data -----------------------------------------------------------------------------------
@@ -969,7 +1518,8 @@ class CluImportBrowserTest : public CluDataBrowserTest {
   // Without `extras` it leaves out the saved addresses and the default search engine.
   mojom::ImportRunInputPtr Chrome(bool signins = false, bool extras = true) {
     return mojom::ImportRunInput::NewChrome(mojom::ImportRunInputChrome::New(
-        "chrome", "Profile 1", /*bookmarks=*/true, /*history=*/true,
+        "chrome", mojom::ImportRunInputChromeChannel::kStable, "Profile 1",
+        /*bookmarks=*/true, /*history=*/true, /*tabs=*/std::nullopt,
         /*passwords=*/signins, /*cookies=*/signins, /*autofill=*/extras,
         /*search_engine=*/extras, space()));
   }
@@ -977,12 +1527,42 @@ class CluImportBrowserTest : public CluDataBrowserTest {
   base::ScopedTempDir home_;
 };
 
+IN_PROC_BROWSER_TEST_F(CluImportBrowserTest, CluImportStepsFollowThePhases) {
+  const auto states = [](const std::vector<ImportStep>& steps) {
+    constexpr std::string_view kLetters = "wkdf";
+    std::string out;
+    for (const ImportStep& step : steps) {
+      out += step.id + ":" + kLetters[static_cast<size_t>(step.state)] + " ";
+    }
+    return out;
+  };
+  ChromeImportRequest request;
+  request.bookmarks = request.history = request.tabs = request.passwords = true;
+  request.cookies = request.autofill = false;
+  ChromeImportResult result;
+  EXPECT_EQ(states(ProfileImportSteps(request, result, "bookmarks")), "bookmarks:k tabs:k history:w passwords:w ");
+  EXPECT_EQ(states(ProfileImportSteps(request, result, "keychain")), "bookmarks:d tabs:d history:d passwords:k ");
+  result.passwords_locked = true;
+  EXPECT_EQ(states(ProfileImportSteps(request, result, "site data")), "bookmarks:d tabs:d history:d passwords:f ");
+
+  SidebarImportOptions options;
+  options.passwords = true;
+  options.favorites = options.today = options.bookmarks = options.extensions = options.tweaks = options.autofill = options.archive = false;
+  SidebarImportResult sidebar;
+  sidebar.pinned = 4;
+  // The first of two profiles is past its tabs; the second one's still come.
+  const std::vector<ImportStep> steps = SidebarImportSteps(options, sidebar, "history", 0, 2);
+  EXPECT_EQ(states(steps), "spaces:k pinned:k history:k passwords:w ");
+  EXPECT_EQ(steps[1].count, 4);
+  EXPECT_EQ(states(SidebarImportSteps(options, sidebar, "secrets", 1, 2)), "spaces:d pinned:d history:d passwords:k ");
+}
+
 IN_PROC_BROWSER_TEST_F(CluImportBrowserTest,
                        CluImportReadsNothingWithoutAFixtureRoot) {
   // Under --test-type there is no import root until a test sets one: real browser data is never read.
   CluImportHandler handler(window().GetWeakPtr());
   CallFuture detected;
-  handler.Detect(detected.GetCallback());
+  handler.Detect(mojom::ImportDetectInput::New(), detected.GetCallback());
   const base::Value none = Json(detected.Take());
   EXPECT_TRUE(none.GetDict().FindListByDottedPath("chrome.profiles")->empty());
   EXPECT_EQ(none.GetDict().FindBoolByDottedPath("arc.found"), false);
@@ -992,7 +1572,23 @@ IN_PROC_BROWSER_TEST_F(CluImportBrowserTest,
 
   import().SetRootForTesting(home_.GetPath());
   CallFuture found;
-  handler.Detect(found.GetCallback());
+  handler.Detect(mojom::ImportDetectInput::New(), found.GetCallback());
+  // The first-run screen's look: which browsers are there, and nothing from inside their folders.
+  {
+    base::ScopedAllowBlockingForTesting allow;
+    ASSERT_TRUE(base::CreateDirectory(ImportSourceDir(home_.GetPath(), *FindImportSource("firefox"))));
+  }
+  mojom::ImportDetectInputPtr quick = mojom::ImportDetectInput::New();
+  quick->quick = true;
+  CallFuture looked;
+  handler.Detect(std::move(quick), looked.GetCallback());
+  const base::Value seen = Json(looked.Take());
+  EXPECT_TRUE(seen.GetDict().FindListByDottedPath("chrome.profiles")->empty());
+  EXPECT_EQ(seen.GetDict().FindBoolByDottedPath("seen.chrome"), true);
+  EXPECT_EQ(seen.GetDict().FindBoolByDottedPath("seen.other"), true);
+  EXPECT_EQ(*seen.GetDict().FindListByDottedPath("seen.browsers"), base::ListValue().Append("firefox"));
+  EXPECT_EQ(seen.GetDict().FindBoolByDottedPath("seen.system"), false);
+
   const base::Value detection = Json(found.Take());
   const base::ListValue* profiles =
       detection.GetDict().FindListByDottedPath("chrome.profiles");
@@ -1000,6 +1596,10 @@ IN_PROC_BROWSER_TEST_F(CluImportBrowserTest,
   EXPECT_EQ(*(*profiles)[0].GetDict().FindString("name"), "Personal");
   EXPECT_EQ(*(*profiles)[1].GetDict().FindString("dir"), "Profile 1");
   EXPECT_EQ((*profiles)[1].GetDict().FindBool("hasHistory"), true);
+  EXPECT_EQ(*(*profiles)[1].GetDict().FindString("channel"), "stable");
+  // The fixture's Chrome folder makes stable installed; LaunchServices is never asked under a test root.
+  EXPECT_EQ(*detection.GetDict().FindListByDottedPath("chrome.installed"),
+            base::ListValue().Append("stable"));
   EXPECT_EQ(detection.GetDict().FindBoolByDottedPath("arc.found"), true);
   EXPECT_EQ(*detection.GetDict().FindString("currentSpaceId"), space());
 }
@@ -1130,6 +1730,49 @@ IN_PROC_BROWSER_TEST_F(CluImportBrowserTest,
   EXPECT_EQ(spaces->list().profiles().size(), profiles_before + 2);
   EXPECT_EQ(spaces->list().spaces().size(), spaces_before + 4);
   EXPECT_EQ(Sources(), before);
+}
+
+// The icon the source kept for a tab is in the Rio profile's favicon database after the import, with no fetch: the
+// fixture's sites don't exist.
+IN_PROC_BROWSER_TEST_F(CluImportBrowserTest, CluImportSidebarFileBringsItsTabsIcons) {
+  SkBitmap red;
+  red.allocN32Pixels(32, 32);
+  red.eraseColor(SK_ColorRED);
+  const std::optional<std::vector<uint8_t>> png = gfx::PNGCodec::EncodeBGRASkBitmap(red, /*discard_transparency=*/false);
+  ASSERT_TRUE(png);
+  {
+    base::ScopedAllowBlockingForTesting allow;
+    const base::FilePath icon = SidebarIconPath(home_.GetPath(), "item:t-today-1");
+    ASSERT_TRUE(base::CreateDirectory(icon.DirName()));
+    ASSERT_TRUE(base::WriteFile(icon, *png));
+    // Junk for the next tab: it is left out.
+    ASSERT_TRUE(base::WriteFile(SidebarIconPath(home_.GetPath(), "item:t-today-2"), "\x89PNG\r\n\x1a\njunk"));
+  }
+  import().SetRootForTesting(home_.GetPath());
+  CluSpacesService* spaces = CluSpacesService::Get();
+  const size_t spaces_before = spaces->list().spaces().size();
+  Run(mojom::ImportRunInput::NewArc(ArcInput(false, false)));
+  ASSERT_GT(spaces->list().spaces().size(), spaces_before);
+  favicon::FaviconService* favicons = FaviconServiceFactory::GetForProfile(
+      spaces->LoadedProfile(spaces->list().spaces()[spaces_before].profile_id), ServiceAccessType::EXPLICIT_ACCESS);
+  ASSERT_TRUE(favicons);
+  const auto icon_of = [&](const char* url) {
+    base::CancelableTaskTracker tracker;
+    base::test::TestFuture<const favicon_base::FaviconRawBitmapResult&> result;
+    favicons->GetRawFaviconForPageURL(GURL(url), {favicon_base::IconType::kFavicon}, /*desired_size_in_pixel=*/0,
+                                      /*fallback_to_host=*/false, result.GetCallback(), &tracker);
+    return favicon_base::FaviconRawBitmapResult(result.Get());
+  };
+  // The icons follow the import on their own. Each read runs the loop itself, so no RunUntil around it.
+  const base::TimeTicks deadline = base::TimeTicks::Now() + TestTimeouts::action_max_timeout();
+  favicon_base::FaviconRawBitmapResult icon = icon_of("https://today.example/1");
+  while (!icon.is_valid() && base::TimeTicks::Now() < deadline) {
+    icon = icon_of("https://today.example/1");
+  }
+  ASSERT_TRUE(icon.is_valid());
+  const SkBitmap stored = gfx::PNGCodec::Decode(base::span<const uint8_t>(*icon.bitmap_data));
+  ASSERT_FALSE(stored.drawsNothing());
+  EXPECT_EQ(stored.getColor(0, 0), SK_ColorRED);
 }
 
 // A file too big for Rio writes nothing, also when imported spaces were moved to another profile since the last
@@ -1348,6 +1991,191 @@ IN_PROC_BROWSER_TEST_F(CluImportBrowserTest, CluImportChromeCountsALoginInBothSt
   import().SetSafeStorageSecretForTesting(std::nullopt);
 }
 
+// A login Rio already has (the same realm, url, username and fields) keeps Rio's password: the store would replace
+// it, so the import leaves it out and doesn't count it.
+IN_PROC_BROWSER_TEST_F(CluImportBrowserTest, CluImportChromeKeepsRiosOwnCopyOfALoginItHas) {
+  import().SetRootForTesting(home_.GetPath());
+  import().SetSafeStorageSecretForTesting(std::string(kFakeSafeStorageSecret));
+  scoped_refptr<password_manager::PasswordStoreInterface> store =
+      ProfilePasswordStoreFactory::GetForProfile(browser()->GetProfile(), ServiceAccessType::EXPLICIT_ACCESS);
+  ASSERT_TRUE(store);
+  password_manager::StoredCredential mine;
+  mine.scheme = password_manager::PasswordForm::Scheme::kHtml;
+  mine.signon_realm = "https://lantern.example/";
+  mine.url = GURL("https://lantern.example/login");
+  mine.username_element = u"email";
+  mine.username_value = u"ada@lantern.example";
+  mine.password_element = u"pw";
+  mine.password_value = password_manager::PasswordString(u"changed-in-rio");
+  mine.in_store = password_manager::PasswordForm::Store::kProfileStore;
+  base::test::TestFuture<void> added;
+  store->AddLogin(std::move(mine), added.GetCallback());
+  ASSERT_TRUE(added.Wait());
+
+  const base::Value result = Run(Chrome(/*signins=*/true));
+  const base::DictValue& r = result.GetDict();
+  EXPECT_TRUE(r.Find("error")->is_none());
+  // The orchard login and the never-save site; the lantern login was already Rio's.
+  EXPECT_EQ(r.FindInt("passwords"), 2);
+  password_manager::PasswordStoreResultsObserver observer;
+  store->GetAllLogins(observer.GetWeakPtr());
+  int lantern = 0;
+  for (const password_manager::StoredCredential& form : observer.WaitForResults()) {
+    if (form.signon_realm == "https://lantern.example/") {
+      ++lantern;
+      EXPECT_EQ(form.password_value.value(), u"changed-in-rio");
+    }
+  }
+  EXPECT_EQ(lantern, 1);
+
+  // A second run adds nothing.
+  EXPECT_EQ(Run(Chrome(/*signins=*/true)).GetDict().FindInt("passwords"), 0);
+  import().SetSafeStorageSecretForTesting(std::nullopt);
+}
+
+// Bookmarks or History that don't read count as skipped, and the sign-ins after them still come over.
+IN_PROC_BROWSER_TEST_F(CluImportBrowserTest, CluImportChromeGoesOnPastUnreadableBookmarksAndHistory) {
+  import().SetRootForTesting(home_.GetPath());
+  import().SetSafeStorageSecretForTesting(std::string(kFakeSafeStorageSecret));
+  const base::FilePath source = ChromeDataDir(home_.GetPath()).Append("Profile 1");
+  {
+    base::ScopedAllowBlockingForTesting allow;
+    ASSERT_TRUE(base::WriteFile(source.Append("Bookmarks"), "{not json"));
+    ASSERT_TRUE(base::WriteFile(source.Append("History"), "not a database"));
+  }
+  const base::Value result = Run(Chrome(/*signins=*/true));
+  const base::DictValue& r = result.GetDict();
+  EXPECT_TRUE(r.Find("error")->is_none());
+  EXPECT_EQ(r.FindInt("bookmarks"), 0);
+  EXPECT_EQ(r.FindInt("history"), 0);
+  EXPECT_EQ(r.FindInt("passwords"), 3);
+  EXPECT_EQ(r.FindInt("cookies"), 2);
+  // The Bookmarks and History files, plus a login and a cookie sealed with another key and a junk origin.
+  EXPECT_EQ(r.FindInt("skipped"), 5);
+  EXPECT_FALSE(import().running());
+  import().SetSafeStorageSecretForTesting(std::nullopt);
+}
+
+// Clearing cookies and site data drops the site storage an import staged for the next launch, from the range on:
+// the last hour leaves a batch staged two days ago, all time takes it too.
+IN_PROC_BROWSER_TEST_F(CluImportBrowserTest, CluDataClearingSiteDataDropsStagedSiteStorage) {
+  const base::FilePath staging = browser()->GetProfile()->GetPath().Append(kPendingSiteStorageDirName);
+  {
+    base::ScopedAllowBlockingForTesting allow;
+    ASSERT_TRUE(base::CreateDirectory(staging.AppendASCII("batch-new").AppendASCII("IndexedDB")));
+    ASSERT_TRUE(base::CreateDirectory(staging.AppendASCII("batch-old").AppendASCII("IndexedDB")));
+    const base::Time old = base::Time::Now() - base::Days(2);
+    ASSERT_TRUE(base::TouchFile(staging.AppendASCII("batch-old"), old, old));
+  }
+  CluBrowsingDataHandler data(window().GetWeakPtr());
+  // History only: the staged storage stays.
+  CallFuture history_only;
+  data.Clear(mojom::BrowsingDataClearInput::New(
+                 window().state_profile_id(), mojom::BrowsingDataClearInputRange::kAll,
+                 mojom::BrowsingDataClearInputTypes::New(true, false, false, false, false, false)),
+             history_only.GetCallback());
+  ASSERT_TRUE(IsOk(history_only.Take()));
+  {
+    base::ScopedAllowBlockingForTesting allow;
+    EXPECT_TRUE(base::DirectoryExists(staging.AppendASCII("batch-new")));
+    EXPECT_TRUE(base::DirectoryExists(staging.AppendASCII("batch-old")));
+  }
+  CallFuture hour;
+  data.Clear(mojom::BrowsingDataClearInput::New(
+                 window().state_profile_id(), mojom::BrowsingDataClearInputRange::kHour,
+                 mojom::BrowsingDataClearInputTypes::New(false, true, false, false, false, false)),
+             hour.GetCallback());
+  ASSERT_TRUE(IsOk(hour.Take()));
+  {
+    base::ScopedAllowBlockingForTesting allow;
+    EXPECT_FALSE(base::DirectoryExists(staging.AppendASCII("batch-new")));
+    EXPECT_TRUE(base::DirectoryExists(staging.AppendASCII("batch-old")));
+  }
+  CallFuture all;
+  data.Clear(mojom::BrowsingDataClearInput::New(
+                 window().state_profile_id(), mojom::BrowsingDataClearInputRange::kAll,
+                 mojom::BrowsingDataClearInputTypes::New(false, true, false, false, false, false)),
+             all.GetCallback());
+  ASSERT_TRUE(IsOk(all.Take()));
+  {
+    base::ScopedAllowBlockingForTesting allow;
+    EXPECT_FALSE(base::PathExists(staging));
+  }
+}
+
+// Chromium's own Delete browsing data (chrome://settings/clearBrowserData, which runs the profile's
+// BrowsingDataRemover with no Rio code in between) drops the staged site storage too, so the next launch doesn't merge
+// it back. A clear of one site's data keeps it.
+IN_PROC_BROWSER_TEST_F(CluImportBrowserTest, CluDataChromiumsDeleteBrowsingDataDropsStagedSiteStorage) {
+  Profile* profile = browser()->GetProfile();
+  const base::FilePath staging = profile->GetPath().Append(kPendingSiteStorageDirName);
+  {
+    base::ScopedAllowBlockingForTesting allow;
+    ASSERT_TRUE(base::CreateDirectory(staging.AppendASCII("batch").AppendASCII("IndexedDB")));
+  }
+  content::BrowsingDataRemover* remover = profile->GetBrowsingDataRemover();
+  // One site's cookies and site data (a Clear-Site-Data header, View ▸ Clear Cookies and Refresh): the batch stays.
+  {
+    std::unique_ptr<content::BrowsingDataFilterBuilder> one_site =
+        content::BrowsingDataFilterBuilder::Create(content::BrowsingDataFilterBuilder::Mode::kDelete);
+    one_site->AddRegisterableDomain("lantern.example");
+    content::BrowsingDataRemoverCompletionObserver done(remover);
+    remover->RemoveWithFilterAndReply(base::Time(), base::Time::Max(),
+                                      chrome_browsing_data_remover::DATA_TYPE_SITE_DATA,
+                                      content::BrowsingDataRemover::ORIGIN_TYPE_UNPROTECTED_WEB,
+                                      std::move(one_site), &done);
+    done.BlockUntilCompletion();
+    base::ScopedAllowBlockingForTesting allow;
+    EXPECT_TRUE(base::DirectoryExists(staging.AppendASCII("batch")));
+  }
+  // Cached images only: the batch stays.
+  {
+    content::BrowsingDataRemoverCompletionObserver done(remover);
+    remover->RemoveAndReply(base::Time(), base::Time::Max(), content::BrowsingDataRemover::DATA_TYPE_CACHE,
+                            content::BrowsingDataRemover::ORIGIN_TYPE_UNPROTECTED_WEB, &done);
+    done.BlockUntilCompletion();
+    base::ScopedAllowBlockingForTesting allow;
+    EXPECT_TRUE(base::DirectoryExists(staging.AppendASCII("batch")));
+  }
+  // "Cookies and other site data" for all time, as the settings page's dialog asks the remover: the batch goes before
+  // the removal reports done.
+  {
+    content::BrowsingDataRemoverCompletionObserver done(remover);
+    remover->RemoveWithFilterAndReply(
+        base::Time(), base::Time::Max(), chrome_browsing_data_remover::DATA_TYPE_SITE_DATA,
+        content::BrowsingDataRemover::ORIGIN_TYPE_UNPROTECTED_WEB,
+        content::BrowsingDataFilterBuilder::Create(content::BrowsingDataFilterBuilder::Mode::kPreserve), &done);
+    done.BlockUntilCompletion();
+    base::ScopedAllowBlockingForTesting allow;
+    EXPECT_FALSE(base::PathExists(staging));
+  }
+}
+
+// A clear of site data waits for a batch being staged on the import's file sequence, so the batch staged before the
+// clear doesn't outlive it.
+IN_PROC_BROWSER_TEST_F(CluImportBrowserTest, CluDataClearingSiteDataWaitsForStagingInProgress) {
+  const base::FilePath staging = browser()->GetProfile()->GetPath().Append(kPendingSiteStorageDirName);
+  base::WaitableEvent go;
+  // Stands in for StageSiteStorage: the batch appears once the step is let go.
+  ImportFileRunner()->PostTask(FROM_HERE, base::BindOnce(
+                                              [](base::WaitableEvent* go, base::FilePath batch) {
+                                                base::ScopedAllowBaseSyncPrimitivesForTesting wait;
+                                                go->Wait();
+                                                base::CreateDirectory(batch.AppendASCII("IndexedDB"));
+                                              },
+                                              &go, staging.AppendASCII("batch-staging")));
+  CluBrowsingDataHandler data(window().GetWeakPtr());
+  CallFuture all;
+  data.Clear(mojom::BrowsingDataClearInput::New(
+                 window().state_profile_id(), mojom::BrowsingDataClearInputRange::kAll,
+                 mojom::BrowsingDataClearInputTypes::New(false, true, false, false, false, false)),
+             all.GetCallback());
+  go.Signal();
+  ASSERT_TRUE(IsOk(all.Take()));
+  base::ScopedAllowBlockingForTesting allow;
+  EXPECT_FALSE(base::PathExists(staging));
+}
+
 // A partitioned cookie from Chrome arrives in its partition, never unpartitioned; a partition that doesn't parse makes
 // the row junk, counted as skipped.
 IN_PROC_BROWSER_TEST_F(CluImportBrowserTest, CluImportChromeKeepsAPartitionedCookiePartitioned) {
@@ -1409,6 +2237,108 @@ IN_PROC_BROWSER_TEST_F(CluImportBrowserTest, CluImportChromeFinishesWhenTheCooki
   EXPECT_EQ(r.FindInt("cookies"), 0);
   EXPECT_EQ(r.FindInt("passwords"), 3);
   EXPECT_FALSE(import().running());
+  import().SetSafeStorageSecretForTesting(std::nullopt);
+}
+
+// A password store that answers GetAllLogins with an error (its Login Data didn't read), or never answers (it shut
+// down), and counts the requests.
+class AnswerlessPasswordStore : public password_manager::MockPasswordStoreInterface {
+ public:
+  explicit AnswerlessPasswordStore(bool answer_with_error) {
+    ON_CALL(*this, GetAllLogins)
+        .WillByDefault([this, answer_with_error](base::WeakPtr<password_manager::PasswordStoreConsumer> consumer) {
+          ++requests;
+          if (answer_with_error && consumer) {
+            consumer->OnGetPasswordStoreResultsOrErrorFrom(
+                this, base::unexpected(password_manager::PasswordStoreBackendError(
+                          password_manager::PasswordStoreBackendErrorType::kUncategorized)));
+          }
+        });
+  }
+  int requests = 0;
+
+ protected:
+  ~AnswerlessPasswordStore() override = default;
+};
+
+// A store that can't list its logins gets none of them, and they count as skipped: the Chrome import says 3 more
+// skipped than a run into a store that works.
+IN_PROC_BROWSER_TEST_F(CluImportBrowserTest, CluImportChromeCountsLoginsAStoreErrorDroppedAsSkipped) {
+  import().SetRootForTesting(home_.GetPath());
+  import().SetSafeStorageSecretForTesting(std::string(kFakeSafeStorageSecret));
+  auto failing = base::MakeRefCounted<testing::NiceMock<AnswerlessPasswordStore>>(/*answer_with_error=*/true);
+  CluImportService::SetPasswordStoreForTesting(failing.get());
+  const base::Value dropped = Run(Chrome(/*signins=*/true));
+  CluImportService::SetPasswordStoreForTesting(nullptr);
+  EXPECT_EQ(failing->requests, 1);
+  const base::DictValue& d = dropped.GetDict();
+  EXPECT_TRUE(d.Find("error")->is_none());
+  EXPECT_EQ(d.FindInt("passwords"), 0);
+  EXPECT_EQ(d.FindInt("cookies"), 2);
+
+  const base::Value added = Run(Chrome(/*signins=*/true));
+  const base::DictValue& a = added.GetDict();
+  EXPECT_EQ(a.FindInt("passwords"), 3);
+  ASSERT_TRUE(d.FindInt("skipped") && a.FindInt("skipped"));
+  EXPECT_EQ(*d.FindInt("skipped"), *a.FindInt("skipped") + 3);
+  import().SetSafeStorageSecretForTesting(std::nullopt);
+}
+
+// The Arc import counts them with the secrets it skipped.
+IN_PROC_BROWSER_TEST_F(CluImportBrowserTest, CluImportSidebarCountsLoginsAStoreErrorDroppedAsSkipped) {
+  import().SetRootForTesting(home_.GetPath());
+  import().SetSafeStorageSecretForTesting(std::string(kFakeSafeStorageSecret));
+  auto failing = base::MakeRefCounted<testing::NiceMock<AnswerlessPasswordStore>>(/*answer_with_error=*/true);
+  CluImportService::SetPasswordStoreForTesting(failing.get());
+  const base::Value result = Run(mojom::ImportRunInput::NewArc(ArcInput(true, true)));
+  CluImportService::SetPasswordStoreForTesting(nullptr);
+  const base::DictValue& r = result.GetDict();
+  EXPECT_TRUE(r.Find("error")->is_none());
+  EXPECT_EQ(r.FindInt("passwords"), 0);
+  EXPECT_EQ(r.FindInt("cookies"), 2);
+  // The 3 the reader skipped and the 3 logins the store didn't take.
+  EXPECT_EQ(r.FindInt("secretsSkipped"), 6);
+  import().SetSafeStorageSecretForTesting(std::nullopt);
+}
+
+// A store that never answers (it shut down) doesn't hold the import: the profile going away ends it with an error,
+// and the next import isn't refused as busy.
+IN_PROC_BROWSER_TEST_F(CluImportBrowserTest, CluImportSidebarEndsWhenTheProfileGoesBeforeTheStoreAnswers) {
+  import().SetRootForTesting(home_.GetPath());
+  import().SetSafeStorageSecretForTesting(std::string(kFakeSafeStorageSecret));
+  auto silent = base::MakeRefCounted<testing::NiceMock<AnswerlessPasswordStore>>(/*answer_with_error=*/false);
+  CluImportService::SetPasswordStoreForTesting(silent.get());
+  CluSpacesService* spaces = CluSpacesService::Get();
+  const size_t spaces_before = spaces->list().spaces().size();
+  CluWindowState* shown = ShownWindow();
+  ASSERT_TRUE(shown);
+  CluImportHandler handler(shown->GetWeakPtr());
+  CallFuture result;
+  handler.Run(mojom::ImportRunInput::NewArc(ArcInput(true, true)), result.GetCallback());
+  ASSERT_TRUE(base::test::RunUntil([&] { return silent->requests == 1; }));
+  // A source profile's logins are waiting on the store; the Rio profiles the import made are going away.
+  std::set<std::string> made;
+  for (size_t i = spaces_before; i < spaces->list().spaces().size(); ++i) {
+    made.insert(spaces->list().spaces()[i].profile_id);
+  }
+  std::vector<Profile*> going;
+  for (Profile* p : g_browser_process->profile_manager()->GetLoadedProfiles()) {
+    if (p != browser()->GetProfile() && made.contains(spaces->ProfileIdOf(p))) {
+      going.push_back(p);
+    }
+  }
+  ASSERT_FALSE(going.empty());
+  for (Profile* p : going) {
+    p->MaybeSendDestroyedNotification();
+  }
+  const mojom::CallResultPtr r = result.Take();
+  CluImportService::SetPasswordStoreForTesting(nullptr);
+  ASSERT_TRUE(IsOk(r));
+  const base::Value ended = Json(r);
+  EXPECT_TRUE(ended.GetDict().FindString("error"));
+  EXPECT_EQ(silent->requests, 1);
+  EXPECT_FALSE(import().running());
+  EXPECT_TRUE(Run(Chrome()).GetDict().Find("error")->is_none());
   import().SetSafeStorageSecretForTesting(std::nullopt);
 }
 
@@ -1475,8 +2405,11 @@ IN_PROC_BROWSER_TEST_F(CluImportBrowserTest, CluImportSidebarBringsBookmarksSear
     ASSERT_TRUE(loaded.Get());
     if (CluModelService* model = CluModelService::Get(loaded.Get())) {
       for (const TabNode* node : model->tree().All()) {
-        found_folder |= node->is_folder() &&
-                        node->title_override.value_or(node->title) == "Imported bookmarks";
+        const bool bookmarks = node->is_folder() &&
+                               node->title_override.value_or(node->title) == "Imported bookmarks";
+        // It lands collapsed, so the space shows one row for the whole file.
+        EXPECT_TRUE(!bookmarks || node->collapsed);
+        found_folder |= bookmarks;
       }
     }
     TemplateURLService* urls = TemplateURLServiceFactory::GetForProfile(loaded.Get());
@@ -1512,6 +2445,7 @@ IN_PROC_BROWSER_TEST_F(CluImportBrowserTest, CluImportSidebarLeavesUntickedItems
 // spaces use come over, named as the source names them, with exactly the source's tabs, none of them loaded, and
 // the window shows the main space. Running it again replaces that import: still 4 profiles.
 IN_PROC_BROWSER_TEST_F(CluImportBrowserTest, CluImportArcCopyReplacesThePreviousImport) {
+  base::ScopedAllowBlockingForTesting allow_blocking;
   base::ScopedTempDir arc_home;
   {
     base::ScopedAllowBlockingForTesting allow;
@@ -1548,7 +2482,7 @@ IN_PROC_BROWSER_TEST_F(CluImportBrowserTest, CluImportArcCopyReplacesThePrevious
   {
     CluImportHandler handler(window().GetWeakPtr());
     CallFuture detected;
-    handler.Detect(detected.GetCallback());
+    handler.Detect(mojom::ImportDetectInput::New(), detected.GetCallback());
     const mojom::CallResultPtr r = detected.Take();
     ASSERT_TRUE(IsOk(r));
     EXPECT_EQ(Json(r).GetDict().FindIntByDottedPath("arc.previous"), 2);
@@ -1604,7 +2538,7 @@ IN_PROC_BROWSER_TEST_F(CluImportBrowserTest, CluImportArcCopyReplacesThePrevious
     EXPECT_FALSE(left->parent_id.empty());
     EXPECT_EQ(left->parent_id, right->parent_id);
 
-    // No imported tab is loaded, and one window is open and shows the main space: the window the import started in
+    // No imported tab but the one the space shows is loaded, and one window is open and shows the main space: the window the import started in
     // closed rather than hid.
     ASSERT_TRUE(base::test::RunUntil([&] {
       CluWindowState* shown = ShownWindow();
@@ -1614,8 +2548,11 @@ IN_PROC_BROWSER_TEST_F(CluImportBrowserTest, CluImportArcCopyReplacesThePrevious
         [](BrowserWindowInterface* browser) {
           TabStripModel* strip = browser->GetTabStripModel();
           for (int i = 0; strip && i < strip->count(); ++i) {
-            EXPECT_NE(strip->GetWebContentsAt(i)->GetVisibleURL().host(),
-                      "example.com");
+            // A space with no Today tab shows its first pinned one.
+            if (strip->GetWebContentsAt(i)->GetVisibleURL().host() ==
+                "example.com") {
+              EXPECT_EQ(i, strip->active_index());
+            }
           }
           return true;
         });
@@ -1626,6 +2563,7 @@ IN_PROC_BROWSER_TEST_F(CluImportBrowserTest, CluImportArcCopyReplacesThePrevious
 // During first-run setup the window keeps the setup screen for the progress and the summary (no window
 // opens or hides); finishing setup then shows the main space in one window, with no hidden one left.
 IN_PROC_BROWSER_TEST_F(CluImportBrowserTest, CluImportArcCopyDuringSetupMovesTheWindowWhenSetupEnds) {
+  base::ScopedAllowBlockingForTesting allow_blocking;
   base::ScopedTempDir arc_home;
   {
     base::ScopedAllowBlockingForTesting allow;
@@ -1634,12 +2572,26 @@ IN_PROC_BROWSER_TEST_F(CluImportBrowserTest, CluImportArcCopyDuringSetupMovesThe
         ImportFixtureRoot().DirName().AppendASCII("import-arc").Append("Library"),
         arc_home.GetPath(), /*recursive=*/true));
   }
+  {
+    base::ScopedAllowBlockingForTesting allow;
+    const base::FilePath preferences = arc_home.GetPath().Append("Library").Append("Preferences");
+    ASSERT_TRUE(base::CreateDirectory(preferences));
+    ASSERT_TRUE(base::WriteFile(preferences.Append("company.thebrowser.Browser.plist"),
+                                R"(<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict><key>autoArchiveTimeThreshold</key><string>sevenDays</string></dict></plist>)"));
+    ASSERT_TRUE(base::WriteFile(SidebarFilePath(arc_home.GetPath()).DirName().Append("StorableWindows.json"),
+                                R"({"sidebarViewPreferences":{"sidebarWidth":280}})"));
+  }
   import().SetRootForTesting(arc_home.GetPath());
   CluAppSettings* settings = CluAppSettings::Get();
   ASSERT_TRUE(settings);
   settings->SetFirstRunForTesting(true);
   ASSERT_TRUE(settings->onboarding_show());
   const std::string before = space();
+  // The harness's own page is a tab a fresh install doesn't have.
+  window().CloseRowCommand(window().ActiveRowId());
+  ASSERT_TRUE(base::test::RunUntil([&] { return model().tree().Today(before).empty(); }));
+  const bool had_width = settings->HasGlobal(kLastSidebarWidthKey);
 
   const base::Value result =
       Run(mojom::ImportRunInput::NewArc(ArcInput(false, false)));
@@ -1654,6 +2606,11 @@ IN_PROC_BROWSER_TEST_F(CluImportBrowserTest, CluImportArcCopyDuringSetupMovesThe
       [](const SpaceEntry& s) { return s.name == "Main"; });
   ASSERT_NE(main_entry, spaces->list().spaces().end());
   const std::string main_space = main_entry->id;
+  // The other browser's archive time goes to the profiles it made, its sidebar width to Rio unless one was set.
+  EXPECT_EQ(spaces->LoadedModel(main_entry->profile_id)->archive_after_hours(), 168);
+  if (!had_width) {
+    EXPECT_EQ(settings->last_sidebar_width(), 280);
+  }
   {
     CluOnboardingHandler handler(window().GetWeakPtr());
     CallFuture done;
@@ -1665,6 +2622,429 @@ IN_PROC_BROWSER_TEST_F(CluImportBrowserTest, CluImportArcCopyDuringSetupMovesThe
     CluWindowState* shown = ShownWindow();
     return OpenWindows() == 1 && shown && shown->space_id() == main_space;
   }));
+  // "Start browsing" opens the command bar in the window that stays, not in the one that closed.
+  EXPECT_TRUE(base::test::RunUntil([&] { return ShownWindow()->command_session().has_value(); }));
+  // The fresh install's empty space went, once no window showed it.
+  EXPECT_TRUE(base::test::RunUntil([&] { return !spaces->list().FindSpace(before); }));
+  EXPECT_EQ(spaces->list().spaces().size(), 4u);
+  settings->SetFirstRunForTesting(std::nullopt);
+  import().SetRootForTesting(std::nullopt);
+}
+
+// A starter space the user already put a tab in stays after an import during setup.
+IN_PROC_BROWSER_TEST_F(CluImportBrowserTest, CluImportDuringSetupKeepsAStarterSpaceInUse) {
+  import().SetRootForTesting(home_.GetPath());
+  CluAppSettings* settings = CluAppSettings::Get();
+  settings->SetFirstRunForTesting(true);
+  const std::string before = space();
+  // Chrome's bookmarks land in it.
+  Run(Chrome());
+  const base::Value result = Run(mojom::ImportRunInput::NewArc(ArcInput(false, false)));
+  const std::string* main_space = result.GetDict().FindString("mainSpaceId");
+  ASSERT_TRUE(main_space);
+  {
+    CluOnboardingHandler handler(window().GetWeakPtr());
+    CallFuture done;
+    handler.Complete(mojom::OnboardingCompleteInput::New(/*skipped=*/false), done.GetCallback());
+    EXPECT_TRUE(IsOk(done.Take()));
+  }
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    CluWindowState* shown = ShownWindow();
+    return OpenWindows() == 1 && shown && shown->space_id() == *main_space;
+  }));
+  base::PlatformThread::Sleep(base::Seconds(1));
+  base::RunLoop().RunUntilIdle();
+  EXPECT_TRUE(CluSpacesService::Get()->list().FindSpace(before));
+  settings->SetFirstRunForTesting(std::nullopt);
+  import().SetRootForTesting(std::nullopt);
+}
+
+// Another Chromium-based browser's profile, read by the same reader under its own folder: a copy of the fixture's Chrome
+// profile gives the same bookmarks, history, passwords and cookies.
+IN_PROC_BROWSER_TEST_F(CluImportBrowserTest, CluImportAnotherBrowserAsFromChrome) {
+  import().SetRootForTesting(home_.GetPath());
+  import().SetSafeStorageSecretForTesting(std::string(kFakeSafeStorageSecret));
+  {
+    base::ScopedAllowBlockingForTesting allow;
+    const base::FilePath brave = ImportSourceDir(home_.GetPath(), *FindImportSource("brave"));
+    ASSERT_TRUE(base::CreateDirectory(brave.DirName()));
+    ASSERT_TRUE(base::CopyDirectory(ChromeDataDir(home_.GetPath()), brave, /*recursive=*/true));
+  }
+  CluImportHandler detect(window().GetWeakPtr());
+  CallFuture found;
+  detect.Detect(mojom::ImportDetectInput::New(), found.GetCallback());
+  const base::Value detection = Json(found.Take());
+  const base::ListValue* sources = detection.GetDict().FindList("sources");
+  ASSERT_TRUE(sources);
+  ASSERT_EQ(sources->size(), 1u);
+  EXPECT_EQ(*(*sources)[0].GetDict().FindString("browser"), "brave");
+
+  const auto input = [&] {
+    return mojom::ImportRunInput::NewBrowser(mojom::ImportRunInputBrowser::New(
+        "browser", mojom::ImportRunInputBrowserBrowser::kBrave, "Profile 1", /*bookmarks=*/true, /*history=*/true,
+        /*tabs=*/true, /*spaces=*/std::nullopt, /*passwords=*/true, /*cookies=*/true, /*autofill=*/true,
+        /*search_engine=*/true, space()));
+  };
+  const base::Value first = Run(input());
+  const base::DictValue& r = first.GetDict();
+  EXPECT_TRUE(r.Find("error")->is_none());
+  EXPECT_EQ(r.FindInt("bookmarks"), 13);
+  EXPECT_EQ(r.FindInt("history"), 4);
+  EXPECT_EQ(r.FindInt("passwords"), 3);
+  EXPECT_EQ(r.FindInt("cookies"), 2);
+  EXPECT_FALSE(r.FindList("skippedItems")->empty());
+  const TabNode* root = model().tree().Get(model().tree().Pinned(space()).back());
+  ASSERT_TRUE(root && root->is_folder());
+  EXPECT_EQ(root->title_override, "Imported bookmarks");
+  // Again: nothing new.
+  const base::Value second = Run(input());
+  EXPECT_EQ(second.GetDict().FindInt("bookmarks"), 0);
+  EXPECT_EQ(second.GetDict().FindInt("history"), 0);
+  EXPECT_EQ(second.GetDict().FindInt("passwords"), 0);
+  import().SetSafeStorageSecretForTesting(std::nullopt);
+  import().SetRootForTesting(std::nullopt);
+}
+
+// `text` in a mozLz4 file, as one LZ4 block of literals.
+std::vector<uint8_t> MozLz4File(std::string_view text) {
+  std::vector<uint8_t> out = {'m', 'o', 'z', 'L', 'z', '4', '0', 0};
+  const auto size = base::U32ToLittleEndian(static_cast<uint32_t>(text.size()));
+  out.insert(out.end(), size.begin(), size.end());
+  out.push_back(0xF0);
+  size_t left = text.size() - 15;
+  for (; left >= 255; left -= 255) {
+    out.push_back(255);
+  }
+  out.push_back(static_cast<uint8_t>(left));
+  out.insert(out.end(), text.begin(), text.end());
+  return out;
+}
+
+// A profile of a browser with containers under `home`: its container "Work" holds a space, a tab of a.example and the
+// cookie `cookie` for it.
+void WriteProfileWithAContainer(const base::FilePath& home, const std::string& dir, const std::string& cookie) {
+  base::ScopedAllowBlockingForTesting allow;
+  const base::FilePath data = ImportSourceDir(home, *FindImportSource("zen"));
+  const base::FilePath profile = data.Append("Profiles").Append(dir);
+  ASSERT_TRUE(base::CreateDirectory(profile));
+  std::string ini;
+  // Reads empty the first time.
+  base::ReadFileToString(data.Append("profiles.ini"), &ini);
+  const std::string number(1, static_cast<char>('0' + std::ranges::count(ini, '[')));
+  ASSERT_TRUE(base::WriteFile(data.Append("profiles.ini"), ini + "[Profile" + number + "]\nName=" + dir +
+                                                               "\nIsRelative=1\nPath=Profiles/" + dir + "\n"));
+  ASSERT_TRUE(base::WriteFile(
+      profile.Append("containers.json"),
+      R"({"identities": [{"userContextId": 2, "public": true, "color": "red", "l10nId": "user-context-work"}]})"));
+  ASSERT_TRUE(base::WriteFile(profile.Append("zen-sessions.jsonlz4"), MozLz4File(R"({
+    "spaces": [{"uuid": "a", "name": "Office", "containerTabId": 2}],
+    "tabs": [{"zenWorkspace": "a", "zenSyncId": "1", "userContextId": 2,
+              "entries": [{"url": "https://a.example/", "title": "A"}]}]})")));
+  sql::Database db(sql::test::kTestTag);
+  ASSERT_TRUE(db.Open(profile.Append("cookies.sqlite")));
+  const long long later = (base::Time::Now() + base::Days(1)).InMillisecondsSinceUnixEpoch();
+  ASSERT_TRUE(db.ExecuteScriptForTesting(
+      "CREATE TABLE moz_cookies(id INTEGER PRIMARY KEY, originAttributes TEXT NOT NULL DEFAULT '', name TEXT, value "
+      "TEXT, host TEXT, path TEXT, expiry INTEGER, lastAccessed INTEGER, creationTime INTEGER, isSecure INTEGER, "
+      "isHttpOnly INTEGER, sameSite INTEGER)"));
+  for (const auto& [attributes, name] :
+       {std::pair("", std::string("plain")), std::pair("^userContextId=2", cookie),
+        std::pair("^userContextId=3", std::string("unknown"))}) {
+    ASSERT_TRUE(db.ExecuteScriptForTesting(base::StringPrintf(
+        "INSERT INTO moz_cookies(originAttributes, name, value, host, path, expiry, lastAccessed, creationTime, "
+        "isSecure, isHttpOnly, sameSite) VALUES('%s','%s','v','a.example','/',%lld,%lld,%lld,1,1,1)",
+        attributes, name.c_str(), later, later * 1000 - 86'400'000'000, later * 1000 - 86'400'000'000)));
+  }
+}
+
+// Two source profiles that both have a container "Work", and one of that name the user made in Rio: three containers,
+// each with its own cookies.
+IN_PROC_BROWSER_TEST_F(CluImportBrowserTest, CluImportNeverMergesContainersByName) {
+  import().SetRootForTesting(home_.GetPath());
+  const std::string own = model().CreateContainer("Work", std::string_view());
+  ASSERT_FALSE(own.empty());
+  ASSERT_NO_FATAL_FAILURE(WriteProfileWithAContainer(home_.GetPath(), "one", "first"));
+  ASSERT_NO_FATAL_FAILURE(WriteProfileWithAContainer(home_.GetPath(), "two", "second"));
+  for (const char* dir : {"one", "two"}) {
+    const base::Value result = Run(mojom::ImportRunInput::NewBrowser(mojom::ImportRunInputBrowser::New(
+        "browser", mojom::ImportRunInputBrowserBrowser::kZen, dir, /*bookmarks=*/false, /*history=*/false,
+        /*tabs=*/true, /*spaces=*/true, /*passwords=*/false, /*cookies=*/true, /*autofill=*/false,
+        /*search_engine=*/false, space())));
+    EXPECT_TRUE(result.GetDict().Find("error")->is_none());
+  }
+  const std::vector<Container>& list = model().containers().list();
+  ASSERT_EQ(list.size(), 3u);
+  EXPECT_EQ(list[0].id, own);
+  EXPECT_EQ(list[1].name, "Work 2");
+  EXPECT_EQ(list[2].name, "Work 3");
+  const std::array<std::string_view, 3> expected = {"", "first", "second"};
+  for (size_t i = 0; i < 3; ++i) {
+    base::test::TestFuture<const net::CookieList&> all;
+    Profile* profile = browser()->GetProfile();
+    profile->GetStoragePartition(ContainerPartitionConfig(profile, list[i].id))
+        ->GetCookieManagerForBrowserProcess()
+        ->GetAllCookies(all.GetCallback());
+    std::string names;
+    for (const net::CanonicalCookie& c : all.Get()) {
+      names += c.Name();
+    }
+    EXPECT_EQ(names, expected[i]) << list[i].name;
+  }
+  import().SetRootForTesting(std::nullopt);
+}
+
+// A browser with containers: each becomes a Rio container, with the space and the tab that use it and its own cookies,
+// which never reach the profile's jar.
+IN_PROC_BROWSER_TEST_F(CluImportBrowserTest, CluImportBringsContainersWithTheirTabsAndCookies) {
+  import().SetRootForTesting(home_.GetPath());
+  ASSERT_NO_FATAL_FAILURE(WriteProfileWithAContainer(home_.GetPath(), "x.default", "work"));
+  const auto input = [&] {
+    return mojom::ImportRunInput::NewBrowser(mojom::ImportRunInputBrowser::New(
+        "browser", mojom::ImportRunInputBrowserBrowser::kZen, "x.default", /*bookmarks=*/false, /*history=*/false,
+        /*tabs=*/true, /*spaces=*/true, /*passwords=*/false, /*cookies=*/true, /*autofill=*/false,
+        /*search_engine=*/false, space()));
+  };
+  const base::Value first = Run(input());
+  EXPECT_TRUE(first.GetDict().Find("error")->is_none());
+  EXPECT_EQ(first.GetDict().FindInt("spaces"), 1);
+  EXPECT_EQ(first.GetDict().FindInt("cookies"), 2);
+  ASSERT_EQ(model().containers().list().size(), 1u);
+  const Container work = model().containers().list().front();
+  EXPECT_EQ(work.name, "Work");
+  EXPECT_EQ(work.color, "red");
+  const TabNode* tab = nullptr;
+  for (const TabNode* row : model().tree().All()) {
+    if (row->url == "https://a.example/") {
+      tab = row;
+    }
+  }
+  ASSERT_TRUE(tab);
+  EXPECT_EQ(tab->container_id, work.id);
+  EXPECT_EQ(model().containers().SpaceDefault(tab->space_id), work.id);
+  const auto names = [&](const std::string& container) {
+    base::test::TestFuture<const net::CookieList&> all;
+    Profile* profile = browser()->GetProfile();
+    profile->GetStoragePartition(ContainerPartitionConfig(profile, container))
+        ->GetCookieManagerForBrowserProcess()
+        ->GetAllCookies(all.GetCallback());
+    std::string out;
+    for (const net::CanonicalCookie& c : all.Get()) {
+      out += c.Name() + " ";
+    }
+    return out;
+  };
+  EXPECT_EQ(names(std::string()), "plain ");
+  EXPECT_EQ(names(work.id), "work ");
+
+  // Renamed since: a second run still finds it, and makes no other.
+  ASSERT_TRUE(model().UpdateContainer(work.id, "Client", std::string_view()));
+  EXPECT_EQ(Run(input()).GetDict().FindInt("spaces"), 0);
+  EXPECT_EQ(model().containers().list().size(), 1u);
+  import().SetRootForTesting(std::nullopt);
+}
+
+// The file of bookmarks a browser exported: the open panel names it, and a panel the user closes imports nothing.
+IN_PROC_BROWSER_TEST_F(CluImportBrowserTest, CluImportBookmarksFileFromTheOpenPanel) {
+  import().SetRootForTesting(home_.GetPath());
+  const base::FilePath file = home_.GetPath().Append("bookmarks.html");
+  {
+    base::ScopedAllowBlockingForTesting allow;
+    ASSERT_TRUE(base::WriteFile(file, "<DL><DT><H3>Work</H3><DL><DT><A HREF=\"https://pier.example/\">Pier</A></DL></DL>"));
+  }
+  ui::FakeSelectFileDialog::Factory* dialogs = ui::FakeSelectFileDialog::RegisterFactory();
+  for (const bool pick : {false, true}) {
+    base::RunLoop opened;
+    dialogs->SetOpenCallback(opened.QuitClosure());
+    CluImportHandler handler(window().GetWeakPtr());
+    CallFuture result;
+    handler.Run(mojom::ImportRunInput::NewFile(mojom::ImportRunInputFile::New("file", false, space())),
+                result.GetCallback());
+    opened.Run();
+    if (!pick) {
+      dialogs->GetLastDialog()->CallFileSelectionCanceled();
+      EXPECT_EQ(Code(result.Take()), mojom::ErrorCode::kRejected);
+      continue;
+    }
+    ASSERT_TRUE(dialogs->GetLastDialog()->CallFileSelected(file, "html"));
+    const base::Value r = Json(result.Take());
+    EXPECT_TRUE(r.GetDict().Find("error")->is_none());
+    EXPECT_EQ(r.GetDict().FindInt("bookmarks"), 1);
+  }
+  import().SetRootForTesting(std::nullopt);
+}
+
+// Only the picked space comes over, with its profile; the preview lists all of them and makes none.
+IN_PROC_BROWSER_TEST_F(CluImportBrowserTest, CluImportSidebarBringsOnlyThePickedSpaces) {
+  import().SetRootForTesting(home_.GetPath());
+  CluSpacesService* spaces = CluSpacesService::Get();
+  const size_t had = spaces->list().spaces().size();
+  CluImportHandler handler(window().GetWeakPtr());
+  CallFuture listed;
+  handler.Preview(listed.GetCallback());
+  const base::Value preview = Json(listed.Take());
+  const base::ListValue* list = preview.GetDict().FindList("spaces");
+  ASSERT_TRUE(list);
+  ASSERT_EQ(list->size(), 4u);
+  EXPECT_EQ(spaces->list().spaces().size(), had);
+
+  auto arc = ArcInput(false, false);
+  arc->spaces = std::vector<std::string>{*(*list)[0].GetDict().FindString("key")};
+  const base::Value result = Run(mojom::ImportRunInput::NewArc(std::move(arc)));
+  EXPECT_EQ(result.GetDict().FindInt("spaces"), 1);
+  EXPECT_EQ(result.GetDict().FindInt("profiles"), 1);
+  EXPECT_EQ(spaces->list().spaces().size(), had + 1);
+  import().SetRootForTesting(std::nullopt);
+}
+
+// Replace never removes the earlier import for one that can't take its place: part of the file (what was left out would
+// be gone for good), or a file Rio can't read.
+IN_PROC_BROWSER_TEST_F(CluImportBrowserTest, CluImportReplaceKeepsWhatWouldNotComeBack) {
+  import().SetRootForTesting(home_.GetPath());
+  CluSpacesService* spaces = CluSpacesService::Get();
+  ASSERT_TRUE(Run(mojom::ImportRunInput::NewArc(ArcInput(false, false))).GetDict().Find("error")->is_none());
+  const std::vector<std::string> before = spaces->list().Order();
+  const std::vector<std::string> made = import().PreviousSidebarProfiles();
+  ASSERT_EQ(made.size(), 2u);
+
+  // The window shows the imported space now.
+  CluImportHandler handler(ShownWindow()->GetWeakPtr());
+  CallFuture listed;
+  handler.Preview(listed.GetCallback());
+  const base::Value preview = Json(listed.Take());
+  for (const bool only_spaces : {true, false}) {
+    auto arc = ArcInput(false, false);
+    arc->replace = true;
+    if (only_spaces) {
+      arc->spaces = std::vector<std::string>{*(*preview.GetDict().FindList("spaces"))[0].GetDict().FindString("key")};
+    } else {
+      arc->secret_profiles =
+          std::vector<std::string>{*(*preview.GetDict().FindList("profiles"))[0].GetDict().FindString("key")};
+    }
+    const base::Value result = Run(mojom::ImportRunInput::NewArc(std::move(arc)));
+    EXPECT_TRUE(result.GetDict().Find("error")->is_none());
+    EXPECT_EQ(result.GetDict().FindInt("profiles"), 0);
+    EXPECT_EQ(spaces->list().Order(), before);
+    EXPECT_EQ(import().PreviousSidebarProfiles(), made);
+  }
+
+  {
+    base::ScopedAllowBlockingForTesting allow;
+    ASSERT_TRUE(base::WriteFile(SidebarFilePath(home_.GetPath()), "{\"version\": 99}"));
+  }
+  auto arc = ArcInput(false, false);
+  arc->replace = true;
+  const base::Value broken = Run(mojom::ImportRunInput::NewArc(std::move(arc)));
+  EXPECT_TRUE(broken.GetDict().FindString("error"));
+  EXPECT_EQ(spaces->list().Order(), before);
+  EXPECT_EQ(import().PreviousSidebarProfiles(), made);
+  EXPECT_TRUE(g_browser_process->local_state()->GetList(kCluProfilesToRemovePref).empty());
+  import().SetRootForTesting(std::nullopt);
+}
+
+// A denied keychain prompt can be tried again for the passwords and cookies alone: no space is made or replaced.
+IN_PROC_BROWSER_TEST_F(CluImportBrowserTest, CluImportSidebarRetriesOnlyTheSignIns) {
+  import().SetRootForTesting(home_.GetPath());
+  import().SetSafeStorageSecretForTesting(std::optional<std::string>());
+  const base::Value denied = Run(mojom::ImportRunInput::NewArc(ArcInput(true, true)));
+  EXPECT_EQ(denied.GetDict().FindBool("secretsDenied"), true);
+  CluSpacesService* spaces = CluSpacesService::Get();
+  const std::vector<std::string> before = spaces->list().Order();
+
+  import().SetSafeStorageSecretForTesting(std::string(kFakeSafeStorageSecret));
+  auto again = ArcInput(true, true);
+  again->secrets_only = true;
+  // Never both: a retry replaces nothing.
+  again->replace = true;
+  const base::Value result = Run(mojom::ImportRunInput::NewArc(std::move(again)));
+  EXPECT_EQ(result.GetDict().FindInt("passwords"), 3);
+  EXPECT_EQ(result.GetDict().FindInt("cookies"), 2);
+  EXPECT_EQ(result.GetDict().FindInt("spaces"), 0);
+  EXPECT_EQ(spaces->list().Order(), before);
+  import().SetSafeStorageSecretForTesting(std::nullopt);
+  import().SetRootForTesting(std::nullopt);
+}
+
+// The one-click import during setup, with every item ticked (bookmarks, history and the extension list
+// too), leaves every imported row asleep. Once setup ends, one window shows the main space and holds at most one page;
+// no other window or tab opened, no Web Store page opened before a Reinstall click, and across the imported profiles
+// at most one row has a page.
+IN_PROC_BROWSER_TEST_F(CluImportBrowserTest, CluImportArcCopyLandsEveryRowAsleep) {
+  base::ScopedAllowBlockingForTesting allow_blocking;
+  base::ScopedTempDir arc_home;
+  {
+    base::ScopedAllowBlockingForTesting allow;
+    ASSERT_TRUE(arc_home.CreateUniqueTempDir());
+    ASSERT_TRUE(base::CopyDirectory(
+        ImportFixtureRoot().DirName().AppendASCII("import-arc").Append("Library"),
+        arc_home.GetPath(), /*recursive=*/true));
+  }
+  import().SetRootForTesting(arc_home.GetPath());
+  CluAppSettings* settings = CluAppSettings::Get();
+  ASSERT_TRUE(settings);
+  settings->SetFirstRunForTesting(true);
+  ASSERT_TRUE(settings->onboarding_show());
+
+  const base::Value result =
+      Run(mojom::ImportRunInput::NewArc(ArcInput(false, false, /*extras=*/true)));
+  const base::DictValue& r = result.GetDict();
+  EXPECT_TRUE(r.Find("error")->is_none());
+  EXPECT_EQ(r.FindInt("spaces"), 4);
+  EXPECT_EQ(r.FindInt("pinned"), 38);
+  EXPECT_EQ(r.FindInt("favorites"), 29);
+  {
+    CluOnboardingHandler handler(window().GetWeakPtr());
+    CallFuture done;
+    handler.Complete(mojom::OnboardingCompleteInput::New(/*skipped=*/false),
+                     done.GetCallback());
+    EXPECT_TRUE(IsOk(done.Take()));
+  }
+  CluSpacesService* spaces = CluSpacesService::Get();
+  const auto main_entry = std::find_if(
+      spaces->list().spaces().begin(), spaces->list().spaces().end(),
+      [](const SpaceEntry& s) { return s.name == "Main"; });
+  ASSERT_NE(main_entry, spaces->list().spaces().end());
+  const std::string main_space = main_entry->id;
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    CluWindowState* shown = ShownWindow();
+    return OpenWindows() == 1 && shown && shown->space_id() == main_space;
+  }));
+  // Let posted switches, fades and placeholder clean-ups run before counting.
+  base::RunLoop().RunUntilIdle();
+
+  int windows = 0;
+  for (CluWindowState* w : space_actions::AllWindows()) {
+    if (w->browser()->IsDeleteScheduled()) {
+      continue;
+    }
+    ++windows;
+    TabStripModel* strip = w->browser()->GetTabStripModel();
+    int pages = 0;
+    for (int i = 0; strip && i < strip->count(); ++i) {
+      content::WebContents* contents = strip->GetWebContentsAt(i);
+      EXPECT_NE(contents->GetVisibleURL().host(), "chromewebstore.google.com");
+      pages += CluPlaceholder::Is(contents) ? 0 : 1;
+    }
+    EXPECT_LE(pages, 1) << "a window loaded more than its shown row";
+  }
+  EXPECT_EQ(windows, 1);
+
+  // Every imported row is in its model, and at most one of them has a page.
+  int rows = 0;
+  int rows_with_pages = 0;
+  for (const ProfileEntry& entry : spaces->list().profiles()) {
+    CluModelService* model = spaces->LoadedModel(entry.id);
+    if (!model) {
+      continue;
+    }
+    for (const TabNode* node : model->tree().All()) {
+      if (node->is_tab()) {
+        ++rows;
+        rows_with_pages += model->FindContents(node->id) ? 1 : 0;
+      }
+    }
+  }
+  EXPECT_GE(rows, 38 + 29);
+  EXPECT_LE(rows_with_pages, 1);
   settings->SetFirstRunForTesting(std::nullopt);
   import().SetRootForTesting(std::nullopt);
 }
@@ -1672,6 +3052,7 @@ IN_PROC_BROWSER_TEST_F(CluImportBrowserTest, CluImportArcCopyDuringSetupMovesThe
 // Setup asks once to bring everything over. With another browser's sidebar file on the Mac it opens on the
 // switch screen; after Not now (or an import) the Import step never shows, going on or back, and the dots count five.
 IN_PROC_BROWSER_TEST_F(CluImportBrowserTest, CluImportSetupAsksOnceToBringEverythingOver) {
+  base::ScopedAllowBlockingForTesting allow_blocking;
   base::ScopedTempDir arc_home;
   {
     base::ScopedAllowBlockingForTesting allow;
@@ -1934,7 +3315,8 @@ std::string ChromeImportShown(CluSettingsWindow* settings_window) {
 // Chrome profiles (never the user's), the page offers both, what to bring and Import, and Import ends with a result.
 IN_PROC_BROWSER_TEST_F(CluImportBrowserTest, CluImportChromeCommandsOpenTheChromeImport) {
   import().SetRootForTesting(home_.GetPath());
-  const std::string offered = "Personal,Work|Bookmarks,History (last 90 days)|true";
+  const std::string offered = "Personal,Work|Bookmarks,History (last 90 days),Open tabs, as Today tabs,Saved passwords,"
+      "Sign-ins (cookies, site storage, permissions), so sites stay signed in,Saved addresses,Default search engine|true";
   ASSERT_TRUE(window().RunCommand("settings.importChrome"));
   CluSettingsWindow* settings_window = CluSettingsWindow::Get();
   EXPECT_EQ(ChromeImportShown(settings_window), offered);
@@ -1983,6 +3365,7 @@ IN_PROC_BROWSER_TEST_F(CluImportBrowserTest, CluImportChromeCommandsOpenTheChrom
 
 // With no Google Chrome on the Mac, the Chrome import says so on its own page.
 IN_PROC_BROWSER_TEST_F(CluImportBrowserTest, CluImportChromeSaysWhenChromeIsNotInstalled) {
+  base::ScopedAllowBlockingForTesting allow_blocking;
   base::ScopedTempDir empty_home;
   {
     base::ScopedAllowBlockingForTesting allow;
@@ -1992,7 +3375,7 @@ IN_PROC_BROWSER_TEST_F(CluImportBrowserTest, CluImportChromeSaysWhenChromeIsNotI
   ASSERT_TRUE(window().RunCommand("settings.importChrome"));
   CluSettingsWindow* settings_window = CluSettingsWindow::Get();
   EXPECT_EQ(ChromeImportShown(settings_window),
-            "Google Chrome isn\u2019t installed on this Mac, or has no profiles to import.");
+            "Google Chrome isn\u2019t installed on this Mac.");
   settings_window->Close();
   import().SetRootForTesting(std::nullopt);
 }
@@ -2036,7 +3419,8 @@ IN_PROC_BROWSER_TEST_F(CluImportBrowserTest, CluImportSetupFromGoogleChromeOpens
   }
   ASSERT_TRUE(click("From Google Chrome"));
   EXPECT_EQ(ChromeImportShown(CluSettingsWindow::Get()),
-            "Personal,Work|Bookmarks,History (last 90 days)|true");
+            "Personal,Work|Bookmarks,History (last 90 days),Open tabs, as Today tabs,Saved passwords,"
+            "Sign-ins (cookies, site storage, permissions), so sites stay signed in,Saved addresses,Default search engine|true");
   EXPECT_TRUE(base::test::RunUntil([&] { return !settings->onboarding_show(); }));
   CluSettingsWindow::Get()->Close();
   settings->SetFirstRunForTesting(std::nullopt);
@@ -2178,7 +3562,8 @@ IN_PROC_BROWSER_TEST_F(CluImportBrowserTest, CluImportSidebarBringsSiteData) {
   {
     base::ScopedAllowBlockingForTesting allow;
     for (Profile* p : g_browser_process->profile_manager()->GetLoadedProfiles()) {
-      if (base::DirectoryExists(p->GetPath().Append(kPendingSiteStorageDirName))) {
+      // The other profiles' folder may be there with nothing in it.
+      if (!base::IsDirectoryEmpty(p->GetPath().Append(kPendingSiteStorageDirName))) {
         imported = p;
       }
     }
@@ -2311,6 +3696,61 @@ IN_PROC_BROWSER_TEST_F(CluDataFreshBrowserTest,
   for (const base::Value& s : *surfaces) {
     EXPECT_NE(*s.GetDict().FindString("layer"), "top");
   }
+}
+
+// A clu.db a newer Rio made: its rows show, nothing is saved, and the file stays as
+// it was for that Rio. The PRE_ test makes the file, and the version it names goes up before the main test starts.
+class CluDataNewerFileBrowserTest : public CluDataBrowserTest {
+ protected:
+  static base::FilePath StorePath() {
+    return base::PathService::CheckedGet(chrome::DIR_USER_DATA)
+        .AppendASCII("Default")
+        .AppendASCII(kCluStoreDirName)
+        .AppendASCII(kCluStoreFileName);
+  }
+
+  bool SetUpUserDataDirectory() override {
+    if (content::IsPreTest()) {
+      return true;
+    }
+    {
+      sql::Database db(sql::test::kTestTag);
+      sql::MetaTable meta;
+      if (!db.Open(StorePath()) || !meta.Init(&db, 1, 1) ||
+          !meta.SetVersionNumber(kCluStoreVersion + 1)) {
+        return false;
+      }
+    }
+    return base::ReadFileToString(StorePath(), &before_);
+  }
+
+  std::string before_;
+};
+
+IN_PROC_BROWSER_TEST_F(CluDataNewerFileBrowserTest,
+                       PRE_CluDataANewerFileShowsAndStaysAsItIs) {
+  ASSERT_FALSE(Open(Url("/data/harbor.html")).empty());
+  model().CommitSoon();
+  FlushStore();
+}
+
+IN_PROC_BROWSER_TEST_F(CluDataNewerFileBrowserTest,
+                       CluDataANewerFileShowsAndStaysAsItIs) {
+  EXPECT_EQ(model().recovered(), "newer");
+  EXPECT_FALSE(model().persistent());
+  bool harbor = false;
+  for (const TabNode* node : model().tree().All()) {
+    harbor |= node->url.find("/data/harbor.html") != std::string::npos;
+  }
+  EXPECT_TRUE(harbor);
+  // A change of this run stays out of the file.
+  ASSERT_FALSE(Open(Url("/data/harbor.html?again")).empty());
+  model().CommitSoon();
+  FlushStore();
+  base::ScopedAllowBlockingForTesting allow_blocking;
+  std::string after;
+  ASSERT_TRUE(base::ReadFileToString(StorePath(), &after));
+  EXPECT_EQ(after, before_);
 }
 
 }  // namespace

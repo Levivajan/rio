@@ -35,7 +35,7 @@ index 5764895..c60db7b 100644
    ~VersionUpdaterMac() override = default;
  
    // VersionUpdater implementation.
-+  // Clu: Rio updates through Sparkle (docs/chromium/m12.md), never Chromium's
++  // Clu: Rio updates through Sparkle, never Chromium's
 +  // updater. About runs Rio's check and shows its state; a build without
 +  // updates, or a feed it cannot reach, shows nothing.
    void CheckForUpdate(StatusCallback status_callback,

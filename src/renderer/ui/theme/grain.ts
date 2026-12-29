@@ -1,12 +1,16 @@
-// Grain tile (docs/plan/01-shell.md F9): a 64 px gray noise tile from a seeded PRNG, drawn once into a
+// Grain tile: a 64 px gray noise tile from a seeded PRNG, drawn once into a
 // canvas data URL. The window layers it over the theme at grainAlpha (normal blend, so it reads the same on a light
-// tint as on a dark one); the empty card takes it as overlay at CARD_GRAIN times that alpha.
+// tint as on a dark one); the empty card takes it as overlay at CARD_GRAIN times that alpha. A space's theme picks one
+// of NOISE_TEXTURES tiles with its `noise` index (the editor's "Cycle noise texture" button).
+import { NOISE_TEXTURES } from '../../../shared/types'
+
 export const GRAIN_TILE = 64
 /** The empty card's overlay grain against the window's alpha: overlay moves a bright card less than the tint. */
 export const CARD_GRAIN = 4.5
-/** The window noise: never zero, sd 0.83 levels at the least grain up to
- * about 4.76 at the most, growing a little faster toward the top of the scale. */
-export const GRAIN_SD = { min: 0.83, span: 4.18, curve: 1.15 } as const
+/** The window noise: never zero. The least grain (the dial at 12 o'clock, where an untouched space sits) is the
+ * untouched noise, sd 0.6 levels; the rest follows the measured dial (1.54 at 90 degrees, 2.64 at 184,
+ * 3.80 at 270, 4.76 at 338) within 0.04 levels, growing a little faster toward the top of the scale. */
+export const GRAIN_SD = { min: 0.6, span: 4.25, curve: 1.15 } as const
 /** Standard deviation of the tile's uniform 0 to 255 noise, in levels. */
 export const TILE_SD = Math.sqrt((256 * 256 - 1) / 12)
 
@@ -28,6 +32,12 @@ export function seededRandom(seed: number): () => number {
   }
 }
 
+/** The seed of noise texture `noise`: texture 0 is the original tile, junk falls back to it. */
+export function grainSeed(noise = 0): number {
+  const n = Number.isInteger(noise) && noise > 0 && noise < NOISE_TEXTURES ? noise : 0
+  return (0xc10 + Math.imul(n, 0x9e3779b9)) >>> 0
+}
+
 /** RGBA bytes of the tile: gray noise, opaque. */
 export function grainPixels(size = GRAIN_TILE, seed = 0xc10): Uint8ClampedArray<ArrayBuffer> {
   const rand = seededRandom(seed)
@@ -42,14 +52,13 @@ export function grainPixels(size = GRAIN_TILE, seed = 0xc10): Uint8ClampedArray<
   return data
 }
 
-let tile: string | null | undefined
+const tiles = new Map<number, string | null>()
 
-/** The tile if it was made already (the layer stays mounted to fade grain out). */
-export const cachedGrainTile = (): string | null => tile ?? null
-
-/** The tile as a data URL, made on first use; null where no 2D canvas exists. */
-export function grainTileUrl(): string | null {
-  if (tile !== undefined) return tile
+/** Texture `noise`'s tile as a data URL, made on first use; null where no 2D canvas exists. */
+export function grainTileUrl(noise = 0): string | null {
+  const seed = grainSeed(noise)
+  const made = tiles.get(seed)
+  if (made !== undefined) return made
   const canvas = document.createElement('canvas')
   canvas.width = GRAIN_TILE
   canvas.height = GRAIN_TILE
@@ -59,8 +68,12 @@ export function grainTileUrl(): string | null {
   } catch {
     ctx = null
   }
-  if (!ctx) return (tile = null)
-  ctx.putImageData(new ImageData(grainPixels(), GRAIN_TILE, GRAIN_TILE), 0, 0)
-  tile = canvas.toDataURL('image/png')
-  return tile
+  if (!ctx) {
+    tiles.set(seed, null)
+    return null
+  }
+  ctx.putImageData(new ImageData(grainPixels(GRAIN_TILE, seed), GRAIN_TILE, GRAIN_TILE), 0, 0)
+  const url = canvas.toDataURL('image/png')
+  tiles.set(seed, url)
+  return url
 }

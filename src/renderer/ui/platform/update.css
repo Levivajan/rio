@@ -1,4 +1,4 @@
-/* The update card (docs/chromium/m12.md): a small card above the sidebar footer. */
+/* The update card: a small card above the sidebar footer. */
 .clu-update {
   display: flex;
   flex: none;
@@ -73,4 +73,36 @@
 }
 .clu-update-button:disabled {
   opacity: 0.6;
+}
+/* The crash card (CrashBanner.tsx): Report and Dismiss side by side, then Show crash report as a text button. */
+.clu-update-actions {
+  display: flex;
+  gap: 6px;
+}
+.clu-update-actions .clu-update-button {
+  flex: 1;
+}
+.clu-update-button-quiet {
+  background: var(--surface-2);
+  color: inherit;
+}
+.clu-update-link {
+  align-self: flex-start;
+  margin-top: 2px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 12px;
+  opacity: 0.7;
+  text-decoration: underline;
+  cursor: default;
+}
+.clu-update-link:hover {
+  opacity: 1;
+}
+.clu-update-link:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
 }

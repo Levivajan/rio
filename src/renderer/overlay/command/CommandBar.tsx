@@ -1,4 +1,4 @@
-// Command bar (04-command b): a combobox input over a listbox of the top row (what Enter does), Tabs,
+// Command bar: a combobox input over a listbox of the top row (what Enter does), Tabs,
 // Actions, History and Suggestions, or Recent tabs for an empty input. State and keys live in useCommandBar; this view
 // places the bar on the page frame, tints it with the space accent, plays the open and close animations (instant with
 // reduced motion), keeps the inline completion selected and records the keystroke-to-paint measure.
@@ -13,7 +13,7 @@ import { historyFavicon, ResultRow, RowIcon, safeFavicon } from './ResultRow'
 import { useCommandBar, type BarGroup, type Disposition } from './useCommandBar'
 import './command.css'
 
-const GROUP_LABEL: Record<BarGroup, string> = { top: '', recent: 'Recent tabs', tabs: 'Tabs', actions: 'Actions', history: 'History', suggestions: 'Suggestions', ask: 'Ask', help: 'Help' }
+const GROUP_LABEL: Record<BarGroup, string> = { top: '', recent: 'Recent tabs', tabs: 'Tabs', actions: 'Actions', history: 'History', suggestions: 'Suggestions', ask: 'Ask', help: 'Help', skills: 'Skills', library: 'Library' }
 /** The assistant menu's width and its gap under the Ask row's label. */
 const PICKER_W = 176
 const PICKER_GAP = 6
@@ -21,7 +21,7 @@ const PICKER_GAP = 6
 const MAX_MEASURES = 500
 const COLOR = /^(#[0-9a-f]{3,8}|(rgb|hsl)a?\([0-9.,%\s/]+\))$/i
 
-/** Marks the input event; the measure ends on the next frame after React commits (04-command F13). */
+/** Marks the input event; the measure ends on the next frame after React commits. */
 function markInput(): void {
   performance.clearMarks('cmd:input')
   performance.mark('cmd:input')
@@ -49,7 +49,7 @@ export function CommandBar({ windowId }: SurfaceProps) {
   const barRef = useRef<HTMLDivElement>(null)
   const composing = useRef(false)
   const typedAt = useRef(false)
-  /** The session whose first frame was reported; each open reports `cmd:open:painted` once (quality Q9). */
+  /** The session whose first frame was reported; each open reports `cmd:open:painted` once. */
   const painted = useRef<string | null>(null)
   const listId = useId()
   const optionId = useId()
@@ -129,7 +129,7 @@ export function CommandBar({ windowId }: SurfaceProps) {
   }
   const askMode = bar.askMode
   const rowFavicon = (row: (typeof rows)[number]): string | null =>
-    row.result.kind === 'tab' || row.result.kind === 'reload' ? faviconOf(row.result.tabId) : row.result.kind === 'history' ? historyIcon(row.result.url) : null
+    row.result.kind === 'tab' || row.result.kind === 'reload' ? faviconOf(row.result.tabId) : row.result.kind === 'history' ? historyIcon(row.result.url) : row.archivedUrl ? historyIcon(row.archivedUrl) : null
   // The field's icon follows the selected row once something is typed (the page's favicon, an action's compass,
   // the magnifier for a search); an empty field keeps the magnifier.
   const selectedRow = text && !bar.actionsOnly && !askMode ? rows[active] : undefined
@@ -146,7 +146,7 @@ export function CommandBar({ windowId }: SurfaceProps) {
     bar.input(el.value, { insertedAtEnd: atEnd && one, composing: isComposing })
   }
 
-  // Centered on the window, not the page card, in every mode (M11).
+  // Centered on the window, not the page card, in every mode.
   const frame: CSSProperties = { left: 0, width: '100%' }
   const tint = accent && COLOR.test(accent) ? ({ '--accent': accent } as CSSProperties) : undefined
   const listOpen = rows.length > 0
@@ -233,7 +233,12 @@ export function CommandBar({ windowId }: SurfaceProps) {
               </button>
             ) : null}
           </div>
-          {listOpen ? (
+          {bar.skillAnswer ? (
+            <div className="clu-cmd-answer" role="status" aria-live="polite" data-skill-answer="" data-busy={bar.skillAnswer.busy || undefined}>
+              <div className="clu-cmd-answer-title">{bar.skillAnswer.title}</div>
+              <div className="clu-cmd-answer-text">{bar.skillAnswer.busy ? 'Reading the page…' : bar.skillAnswer.text}</div>
+            </div>
+          ) : listOpen ? (
             <div role="listbox" id={listId} aria-label="Results" className="clu-cmd-list">
               {groups(rows).map(({ group, key, start, end }) => {
                 const items = rows.slice(start, end).map((row, k) => {
@@ -259,7 +264,7 @@ export function CommandBar({ windowId }: SurfaceProps) {
                 return (
                   <div key={key} role="group" aria-labelledby={headerId} className="clu-cmd-group">
                     <div id={headerId} role="presentation" className="clu-cmd-group-label">
-                      {GROUP_LABEL[group]}
+                      {rows[start]?.groupLabel ?? GROUP_LABEL[group]}
                     </div>
                     {items}
                   </div>
@@ -314,12 +319,13 @@ export function CommandBar({ windowId }: SurfaceProps) {
 
 /** Consecutive runs of one group, in list order. A group can run twice (the Ask row sits third, inside a run of
  *  tabs), so the second run's key is `<group>-2`: React keys and header ids stay unique. */
-export function groups(rows: readonly { group: BarGroup }[]): { group: BarGroup; key: string; start: number; end: number }[] {
+export function groups(rows: readonly { group: BarGroup; groupLabel?: string }[]): { group: BarGroup; key: string; start: number; end: number }[] {
   const out: { group: BarGroup; key: string; start: number; end: number }[] = []
   const runs = new Map<BarGroup, number>()
   rows.forEach((row, i) => {
     const last = out.at(-1)
-    if (last && last.group === row.group) {
+    // Library rows head by source and space, so a new label starts a new run.
+    if (last && last.group === row.group && rows[last.start]?.groupLabel === row.groupLabel) {
       last.end = i + 1
       return
     }

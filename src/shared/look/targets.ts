@@ -1,11 +1,11 @@
-// What the M11 screenshot suites check (docs/chromium/m11.md section 4): each target names its look token, the
+// What the look screenshot suites check: each target names its look token, the
 // value Clu must show (from tokens.ts), a tolerance, the state it is shot in and how it is read. The WebUI harness
 // (e2e/chromium-webui/look.webui.ts) and clu_browsertests (CluLook*) run the same probes through
 // chromium/clu/test/data/look/measure.js and judge them with compare.ts; the C++ side gets this table generated into
 // clu_look_tokens.h. Targets with `native` are read by the browser test from Chromium itself, not from a WebUI.
 import { LOOK, type LookColor } from './tokens'
 
-/** The design.md section 5 states the suites shoot (the surfaces M11 styles; M6 surfaces pick the tokens up). */
+/** The states the suites shoot (the styled surfaces; split and media surfaces pick the tokens up). */
 export const LOOK_STATES = [
   'page-card',
   'page-card-dark',
@@ -191,7 +191,7 @@ export function resolveTarget(t: LookTarget, ctx: { sidebarWidth: number; window
 }
 
 /**
- * Look tokens M11 leaves out, each with the reason: user settings, content, and
+ * Look tokens the suites leave out, each with the reason: user settings, content, and
  * states the suites do not reach. Everything else is in LOOK_TARGETS or tokens.ts.
  */
 export const NOT_TARGETS: Record<string, string> = {
@@ -215,7 +215,7 @@ export const NOT_TARGETS: Record<string, string> = {
   'spaces.grain': 'a per-space setting',
   'command.selectionFill': 'the accent of the active space; Rio fills the selection with --accent',
   'multitask.miniWindowPrompt.screenPos': 'display size and a saved position',
-  'pages.settingsWindow': 'the settings window is Chromium\'s own page in Rio (M8); width and radius are tokens',
+  'pages.settingsWindow': 'the settings window is Chromium\'s own page in Rio; width and radius are tokens',
   'menus.downloadsPanel': 'a library surface Rio does not have; the archive panel is M3\'s',
   'menus.libraryHoverPeek': 'a library surface Rio does not have'
 }

@@ -54,6 +54,19 @@ const TABLE: [string, InputClass][] = [
   ['ABOUT:BLANK', url('about:blank')],
   ['rio://settings', url('rio://settings')],
   ['rio://history', url('rio://history')],
+  // Chromium's own schemes are URLs, as its classifier calls them; the browser checks each again before loading it.
+  ['chrome://version', url('chrome://version')],
+  ['chrome://flags', url('chrome://flags')],
+  ['Chrome://Settings/privacy', url('chrome://Settings/privacy')],
+  ['about:flags', url('about:flags')],
+  ['about:config', url('about:config')],
+  ['view-source:https://example.com', url('view-source:https://example.com/')],
+  ['view-source:example.com', url('view-source:https://example.com/')],
+  ['view-source:chrome://version', url('view-source:chrome://version')],
+  ['file:///etc/passwd', url('file:///etc/passwd')],
+  ['file:///Users/me/notes.txt', url('file:///Users/me/notes.txt')],
+  ['data:text/html,<script>alert(1)</script>', url('data:text/html,<script>alert(1)</script>')],
+  ['data:,hello', url('data:,hello')],
   // Searches.
   ['foo bar', search('foo bar')],
   ['foo', search('foo')],
@@ -81,11 +94,15 @@ const TABLE: [string, InputClass][] = [
   ['javascript:alert(1)', search('javascript:alert(1)')],
   ['JavaScript:alert(document.cookie)', search('JavaScript:alert(document.cookie)')],
   ['java\nscript:alert(1)', search('java script:alert(1)')],
-  ['file:///etc/passwd', search('file:///etc/passwd')],
-  ['data:text/html,<script>alert(1)</script>', search('data:text/html,<script>alert(1)</script>')],
-  ['view-source:https://example.com', search('view-source:https://example.com')],
-  ['chrome://settings', search('chrome://settings')],
-  ['about:config', search('about:config')],
+  ['about:', search('about:')],
+  ['about: me', search('about: me')],
+  ['chrome:version', search('chrome:version')],
+  ['chrome://clu-frame/', search('chrome://clu-frame/')],
+  ['chrome://CLU-OVERLAY/', search('chrome://CLU-OVERLAY/')],
+  ['chrome://clu-settings/', search('chrome://clu-settings/')],
+  ['data: science, jobs', search('data: science, jobs')],
+  ['view-source:javascript:alert(1)', search('view-source:javascript:alert(1)')],
+  ['view-source:view-source:https://example.com', search('view-source:view-source:https://example.com')],
   ['rio://ui/index.html', search('rio://ui/index.html')],
   ['rio://nope', search('rio://nope')],
   ['mailto:a@example.com', search('mailto:a@example.com')],
@@ -142,7 +159,7 @@ describe('classifyInput junk', () => {
     expect(classifyInput(42 as unknown as string)).toEqual(empty)
   })
 
-  it('every url result passes classifyUrl as web, everything else is a search or empty', () => {
+  it('every url result is a web URL, an allowed rio:// page or one of Chromium\'s own schemes', () => {
     // Deterministic pseudo-random inputs built from URL-ish fragments and junk characters.
     let seed = 0x2f6b1d
     const rand = (n: number) => {
@@ -160,7 +177,7 @@ describe('classifyInput junk', () => {
       for (let j = 0; j < n; j++) input += parts[rand(parts.length)]
       expect(() => classifyInput(input), JSON.stringify(input)).not.toThrow()
       const r = classifyInput(input)
-      if (r.kind === 'url') expect(classifyUrl(r.url).kind, JSON.stringify(input)).toBe('web')
+      if (r.kind === 'url') expect(classifyUrl(r.url).kind === 'web' || /^(chrome|about|file|data|view-source):/.test(r.url), JSON.stringify(input)).toBe(true)
       else if (r.kind === 'search') expect(r.query.trim(), JSON.stringify(input)).not.toBe('')
     }
   })

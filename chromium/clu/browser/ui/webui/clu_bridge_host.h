@@ -30,16 +30,20 @@ namespace clu {
 class CluArchiveHandler;
 class CluBrowsingDataHandler;
 class CluBlockingHandler;
+class CluCaptureHandler;
 class CluCommandHandler;
 class CluCommandsHandler;
 class CluDownloadHandler;
 class CluPermissionHandler;
 class CluExtensionsHandler;
+class CluContainersHandler;
 class CluFoldersHandler;
+class CluGroupsHandler;
 class CluHistoryHandler;
 class CluImportHandler;
 class CluMediaHandler;
 class CluMiniHandler;
+class CluAgentHandler;
 class CluNavHandler;
 class CluZoomHandler;
 class CluOnboardingHandler;
@@ -47,6 +51,7 @@ class CluOverlayHandler;
 class CluPlatformHandler;
 class CluPeekHandler;
 class CluProfilesHandler;
+class CluReaderHandler;
 class CluSectionsHandler;
 class CluSettingsHandler;
 class CluShellHandler;
@@ -57,14 +62,16 @@ class CluStateHandler;
 class CluSwitcherHandler;
 class CluTabsHandler;
 class CluThemeHandler;
+class CluTranslateHandler;
 class CluTweaksHandler;
 class CluUiHandler;
+class CluWatchesHandler;
 class CluWindowHandler;
 class CluWindowState;
 
-// One Clu WebUI document's side of the bridge: StateSource and the 42 handler interfaces. The window comes from the
+// One Clu WebUI document's side of the bridge: StateSource and the 46 handler interfaces. The window comes from the
 // document's own WebContents, never from a payload: only the frame and overlay views a CluShell created for a window,
-// and (M8) Clu's settings page in a tab of a Clu window, are surfaces. Anywhere else (chrome://clu-frame opened in a
+// and Clu's settings page in a tab of a Clu window, are surfaces. Anywhere else (chrome://clu-frame opened in a
 // tab) the document gets no state, a null window id and kNotAllowed for every command.
 class CluBridgeHost : public mojom::StateSource {
  public:
@@ -111,6 +118,8 @@ class CluBridgeHost : public mojom::StateSource {
   std::unique_ptr<CluShellHandler> shell_handler_;
   std::unique_ptr<CluCommandHandler> command_handler_;
   std::unique_ptr<CluFoldersHandler> folders_handler_;
+  std::unique_ptr<CluGroupsHandler> groups_handler_;
+  std::unique_ptr<CluContainersHandler> containers_handler_;
   std::unique_ptr<CluSectionsHandler> sections_handler_;
   std::unique_ptr<CluArchiveHandler> archive_handler_;
   std::unique_ptr<CluSwitcherHandler> switcher_handler_;
@@ -121,22 +130,24 @@ class CluBridgeHost : public mojom::StateSource {
   std::unique_ptr<CluPlatformHandler> platform_handler_;
   std::unique_ptr<CluDownloadHandler> download_handler_;
   std::unique_ptr<CluPermissionHandler> permission_handler_;
-  // M8.
   std::unique_ptr<CluHistoryHandler> history_handler_;
   std::unique_ptr<CluBrowsingDataHandler> browsing_data_handler_;
   std::unique_ptr<CluImportHandler> import_handler_;
   std::unique_ptr<CluThemeHandler> theme_handler_;
   std::unique_ptr<CluOnboardingHandler> onboarding_handler_;
-  // M7.
   std::unique_ptr<CluBlockingHandler> blocking_handler_;
   std::unique_ptr<CluSiteControlsHandler> site_controls_handler_;
   std::unique_ptr<CluExtensionsHandler> extensions_handler_;
   std::unique_ptr<CluTweaksHandler> tweaks_handler_;
-  // M6.
+  std::unique_ptr<CluWatchesHandler> watches_handler_;
+  std::unique_ptr<CluCaptureHandler> capture_handler_;
   std::unique_ptr<CluSplitHandler> split_handler_;
   std::unique_ptr<CluMediaHandler> media_handler_;
   std::unique_ptr<CluPeekHandler> peek_handler_;
   std::unique_ptr<CluMiniHandler> mini_handler_;
+  std::unique_ptr<CluAgentHandler> agent_handler_;
+  std::unique_ptr<CluReaderHandler> reader_handler_;
+  std::unique_ptr<CluTranslateHandler> translate_handler_;
   // Declared after the handlers it points to, so it goes first.
   std::unique_ptr<BridgeReceivers> receivers_;
   mojo::ReceiverSet<mojom::StateSource> state_source_receivers_;

@@ -1,0 +1,34 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>loading</title>
+<!-- A heavy single page app's boot, as dashboard.stripe.com does it: a loading screen until the page is visible, a
+     frame has run and its data has come back; only then the app draws and the loading screen goes. -->
+<div id="root-loading">|</div>
+<div id="root"></div>
+<script>
+function visible() {
+  if (document.visibilityState === 'visible') return Promise.resolve();
+  return new Promise((resolve) => {
+    document.addEventListener('visibilitychange', function seen() {
+      if (document.visibilityState !== 'visible') return;
+      document.removeEventListener('visibilitychange', seen);
+      resolve();
+    });
+  });
+}
+
+function frame() {
+  return new Promise((resolve) => requestAnimationFrame(() => resolve()));
+}
+
+(async () => {
+  await visible();
+  await frame();
+  const response = await fetch('spa.json', {cache: 'no-store'});
+  const data = await response.json();
+  await frame();
+  document.getElementById('root-loading').remove();
+  document.getElementById('root').textContent = data.text;
+  document.title = 'ready';
+})();
+</script>

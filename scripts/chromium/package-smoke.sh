@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Checks a Rio.dmg from package.sh the way a new user meets it (docs/chromium/m12.md, docs/PLAN.md 12.16 last box):
+# Checks a Rio.dmg from package.sh the way a new user meets it:
 # the image verifies, holds Rio.app and an Applications link, the app is Rio's (bundle id, name, arm64, URL schemes,
 # usage strings), its signature verifies, Gatekeeper's verdict matches the signature, Sparkle and its keys are in
 # place, and a Chromium build installed from the image starts with a fresh profile and home, headless, and leaves
@@ -109,7 +109,7 @@ else
   note "Widevine signatures: $sigs (0 until Google's VMP cert)"
 
   # A first launch as on a fresh account: an empty home for Cocoa, a new profile, no keychain prompt, headless. It runs
-  # a copy under the test id, so a link opened meanwhile goes to the installed Rio and its defaults stay his.
+  # a copy under the test id, so a link opened meanwhile goes to the installed Rio and its defaults stay untouched.
   before=$(handlers)
   home="$tmp/home"
   mkdir -p "$home" "$tmp/launch"

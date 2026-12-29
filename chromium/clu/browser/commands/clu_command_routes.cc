@@ -5,6 +5,7 @@
 #include <algorithm>
 
 #include "chrome/app/chrome_command_ids.h"
+#include "clu/browser/commands/clu_shortcuts.h"
 
 namespace clu {
 
@@ -16,7 +17,7 @@ struct IdcAndId {
 };
 
 // Chromium commands a Clu window runs as Clu commands. The first ones are the chords Chromium binds outside the
-// main menu (global_keyboard_shortcuts_mac.mm) and the ids M2 and M3 already routed; Clu's own main menu and key
+// main menu (global_keyboard_shortcuts_mac.mm) and ids Clu already routes; Clu's own main menu and key
 // table (CluShell) reach Clu first, so these matter for Chromium's other paths: the Dock menu, AppleScript, the
 // hidden Ctrl+PageDown shortcuts, chrome::ExecuteCommand() callers.
 constexpr IdcAndId kReplaced[] = {
@@ -33,9 +34,9 @@ constexpr IdcAndId kReplaced[] = {
     {IDC_SELECT_TAB_5, "tabs.goto6"},
     {IDC_SELECT_TAB_6, "tabs.goto7"},
     {IDC_SELECT_TAB_7, "tabs.goto8"},
-    // Cmd+9 is the 9th row, never the last (02-tabs F12).
+    // Cmd+9 is the 9th row, never the last.
     {IDC_SELECT_LAST_TAB, "tabs.goto9"},
-    // Ctrl+Tab: the recent-tab switcher (02-tabs F13).
+    // Ctrl+Tab: the recent-tab switcher.
     {IDC_CYCLE_TO_NEXT_TAB, "archive.mruNext"},
     {IDC_CYCLE_TO_PREV_TAB, "archive.mruPrev"},
     // Cmd+Option+Down and Up, Cmd+Shift+] and [, Ctrl+PageDown and PageUp.
@@ -47,16 +48,16 @@ constexpr IdcAndId kReplaced[] = {
     // the avatar menu stay Chromium's).
     {IDC_DUPLICATE_TAB, "tabs.duplicate"},
     // Cmd+Shift+J and Window > Downloads: Chromium's downloads bubble on CluAnchorView, or chrome://downloads when
-    // the bubble has nothing to list (docs/chromium/m9.md); Chromium's own command opens only the page.
+    // the bubble has nothing to list; Chromium's own command opens only the page.
     {IDC_SHOW_DOWNLOADS, "downloads.open"},
-    // M8: History focuses or opens chrome://history in the window's space, Settings opens Clu's settings page, Clear
-    // Browsing Data opens Clu's dialog, which also clears archive rows (docs/chromium/m8.md).
+    // History focuses or opens chrome://history in the window's space, Settings opens Clu's settings page, Clear
+    // Browsing Data opens Clu's dialog, which also clears archive rows.
     {IDC_SHOW_HISTORY, "history.open"},
     {IDC_OPTIONS, "settings.open"},
     {IDC_CLEAR_BROWSING_DATA, "browsingData.open"},
 };
 
-// Table commands that are Chromium's own features (docs/chromium/PLAN.md section 4).
+// Table commands that are Chromium's own features.
 constexpr IdcAndId kNative[] = {
     {IDC_NEW_WINDOW, "window.new"},
     {IDC_CLOSE_WINDOW, "window.close"},
@@ -68,9 +69,10 @@ constexpr IdcAndId kNative[] = {
     {IDC_ZOOM_NORMAL, "zoom.reset"},
     {IDC_PRINT, "page.print"},
     {IDC_SAVE_PAGE, "page.savePage"},
-    {IDC_SHARING_HUB_SCREENSHOT, "page.capture"},
     {IDC_DEV_TOOLS, "page.devtools"},
     {IDC_DEV_TOOLS_CONSOLE, "page.console"},
+    {IDC_DEV_TOOLS_INSPECT, "page.inspect"},
+    {IDC_VIEW_SOURCE, "page.viewSource"},
     {IDC_SHOW_PASSWORD_MANAGER, "passwords.open"},
     {IDC_OPEN_FILE, "platform.openFile"},
     {IDC_MANAGE_EXTENSIONS, "extensions.open"},
@@ -97,7 +99,7 @@ constexpr IdcAndId kMenuTags[] = {
 };
 
 // Chromium commands that act on the focused page: the History and View menus run them on the active tab, and a
-// focused Peek takes them instead (docs/chromium/m6.md).
+// focused Peek takes them instead.
 constexpr IdcAndId kPageCommands[] = {
     {IDC_BACK, "nav.back"},
     {IDC_FORWARD, "nav.forward"},
@@ -162,8 +164,8 @@ int MenuTagFor(const CommandSpec& spec) {
 
 bool IsReservedEntry(const CommandSpec& spec) {
   const std::string_view id(spec.id);
-  return spec.route == CommandRoute::kRouter || id == "spaces.next" ||
-         id == "spaces.prev";
+  return BrowserKeysFirst() || spec.route == CommandRoute::kRouter ||
+         id == "spaces.next" || id == "spaces.prev";
 }
 
 bool IsPageOnlyAlt(const CommandSpec& spec, const CommandAlt& alt) {

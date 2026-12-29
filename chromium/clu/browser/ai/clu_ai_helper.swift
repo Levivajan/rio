@@ -1,6 +1,6 @@
 // Copyright 2026 The Rio Authors. All rights reserved.
 
-// rio-ai: the app settings AI tab's on-device model (docs/chromium/parity-ai.md). Apple's Foundation Models API is
+// rio-ai: the app settings AI tab's on-device model. Apple's Foundation Models API is
 // Swift only, so the browser runs this small tool (Rio.app/Contents/Helpers/rio-ai) with one task in its arguments and
 // reads one line back. Nothing leaves the Mac.
 //
@@ -8,6 +8,10 @@
 //   rio-ai download <file name> <page title> <url>  a clearer file name stem for a download
 //   rio-ai summary <page title> <url> <page text>   two or three sentences for a link preview
 //   rio-ai tidy <numbered tabs, one per line>        a topic per tab for Tidy Today, as "1: Travel | 2: Python"
+//   rio-ai skill <prompt> <page title> <text>        a skill's answer on the page or selection (beta.skills), its
+//                                                    lines kept as \n (and a backslash as \\) on the one line
+//   rio-ai probe                                     exit 0 printing "available" when the model is, without running it
+//   rio-ai ask <question> <page title> <page text>   Ask this page, as "answer || quoted sentence" (beta.askOnPage)
 //
 // Exit 0 with the answer on stdout, 2 when the model is unavailable on this Mac, 3 when it failed or took longer than
 // 8 seconds, 64 for bad arguments. The browser falls back to its rules on anything but 0.
@@ -50,23 +54,44 @@ func prompt(for args: [String]) -> (instructions: String, prompt: String)? {
         + "its number, a colon and its topic, and separate the tabs with |. Example answer: 1: Rio | 2: Python | "
         + "3: Rio | 4: News | 5: Python. No other words.",
       clip(args[2], kMaxInput))
+  case "skill" where args.count == 5:
+    return (
+      "You help someone with the web page or text they are reading. Follow their request using only the text given. "
+        + "Answer in plain short lines, no markdown headings, no preamble.",
+      "Request: \(clip(args[2], 500))\nPage title: \(clip(args[3], 400))\nText:\n\(clip(args[4], kMaxInput))")
+  case "ask" where args.count == 5:
+    return (
+      "You answer a question about one web page using only its text. Answer in one or two short sentences, then write "
+        + "|| and copy, word for word, the one sentence of the page the answer comes from. If the page does not say, "
+        + "answer 'The page does not say.' and nothing after it.",
+      "Question: \(clip(args[2], 500))\nPage title: \(clip(args[3], 400))\nPage text:\n\(clip(args[4], kMaxInput))")
   default:
     return nil
   }
 }
 
-guard let task = prompt(for: CommandLine.arguments) else { exit(64) }
+let probing = CommandLine.arguments.count == 2 && CommandLine.arguments[1] == "probe"
+let keepsLines = CommandLine.arguments.count >= 2 && CommandLine.arguments[1] == "skill"
+guard probing || prompt(for: CommandLine.arguments) != nil else { exit(64) }
 
 if #available(macOS 26.0, *) {
   guard case .available = SystemLanguageModel.default.availability else { exit(2) }
+  if probing {
+    FileHandle.standardOutput.write(Data("available".utf8))
+    exit(0)
+  }
+  let task = prompt(for: CommandLine.arguments)!
   DispatchQueue.main.asyncAfter(deadline: .now() + kTimeoutSeconds) { exit(3) }
   Task {
     do {
       let session = LanguageModelSession(instructions: task.instructions)
       let answer = try await session.respond(to: task.prompt)
-      let line = answer.content
-        .replacingOccurrences(of: "\n", with: " ")
+      let trimmed = answer.content
         .trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "\"“”'")))
+      // A skill's list keeps its lines, escaped so the answer stays one line; every other task reads as one line.
+      let line = keepsLines
+        ? trimmed.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\n", with: "\\n")
+        : trimmed.replacingOccurrences(of: "\n", with: " ")
       guard !line.isEmpty else { exit(3) }
       FileHandle.standardOutput.write(Data(line.utf8))
       exit(0)

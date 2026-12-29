@@ -1,0 +1,7 @@
+{
+  "manifest_version": 3,
+  "name": "Clu New Tab Redirect Fixture",
+  "version": "1.0.0",
+  "description": "Overrides the new-tab page and sends its own tab on, as New Tab Redirect does (B93).",
+  "chrome_url_overrides": { "newtab": "newtab.html" }
+}

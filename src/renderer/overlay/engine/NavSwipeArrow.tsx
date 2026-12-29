@@ -1,4 +1,4 @@
-// Back or forward arrow of a two-finger swipe (PLAN decision 45): passive, at the page's edge. It slides
+// Back or forward arrow of a two-finger swipe: passive, at the page's edge. It slides
 // in with the fingers and fills once letting go would commit; main closes it after the settle.
 import type { CSSProperties } from 'react'
 import { NAV_SWIPE } from '../../../shared/engine'

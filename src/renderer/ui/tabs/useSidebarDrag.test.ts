@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { PointerEvent as ReactPointerEvent } from 'react'
 import { defaultState, type CluState, type TabState } from '../../../shared/state'
 import { createStateMirror, setStateMirrorForTest } from '../../common/store'
@@ -38,6 +38,41 @@ describe('collectRows zone markers', () => {
   })
 })
 
+// A switch mid-drag (a space icon's spring load, Ctrl+N) slides the old space's pane out first in the DOM, and a swipe
+// holds a neighbour's: neither one's rows take a drop.
+describe('collectRows during a space switch', () => {
+  const OLD = 'space-old'
+  const place = (el: Element, x: number, y: number, height: number) => {
+    el.getBoundingClientRect = () => ({ x, y, width: 198, height, top: y, left: x, right: x + 198, bottom: y + height, toJSON: () => null })
+  }
+  const state = (): CluState => {
+    const base = defaultState()
+    const space = (id: string, today: string[]) => ({ id, pinned: [], today }) as unknown as CluState['spaces'][string]
+    return { ...base, spaces: { [S]: space(S, ['new1']), [OLD]: space(OLD, ['old1']) } }
+  }
+  const pane = (attrs: string, id: string) => `<div class="clu-space-panel" ${attrs}><div class="clu-tab-list"><div class="clu-tab-tree"><div role="treeitem" data-tab-id="${id}"></div></div></div></div>`
+
+  it('reads the shown space only, at the place its rows come to rest', () => {
+    document.body.innerHTML = `<nav class="clu-sidebar"><div class="clu-favorites"><div class="clu-favorite" data-tab-id="f1"></div></div><div class="clu-space-slider">${pane('data-outgoing="true"', 'old1')}${pane('', 'new1')}<div class="clu-space-panel" data-peer="true"><div class="clu-favorites"><div class="clu-favorite" data-tab-id="f2"></div></div></div></div></nav>`
+    const root = document.querySelector('nav') as HTMLElement
+    place(root.querySelector('.clu-space-slider') as Element, 8, 96, 600)
+    const [old, shown] = [...root.querySelectorAll('.clu-space-panel')] as [Element, Element]
+    // Mid-slide: the old pane is 100 px out, the new one 114 px short of its place.
+    for (const [el, x] of [[old, -92], [shown, 122]] as const) {
+      place(el, x, 96, 600)
+      place(el.querySelector('.clu-tab-list') as Element, x, 96, 600)
+      place(el.querySelector('.clu-tab-tree') as Element, x, 96, 34)
+      place(el.querySelector('[data-tab-id]') as Element, x, 96, 34)
+    }
+    const rows = collectRows(root, S, state())
+    expect(rows.map((r) => [r.kind, r.kind === 'zone' ? r.zone : r.id, r.rect.x])).toEqual([
+      ['favorite', 'f1', 0],
+      ['tab', 'new1', 8],
+      ['zone', 'today-end', 8]
+    ])
+  })
+})
+
 // Pressing a row that is not selected activates it, and Chromium then focuses the page, so the frame gets a
 // window blur a few ms into the press. The press must survive it and lift the row once the pointer moves.
 describe('pressRow', () => {
@@ -53,7 +88,8 @@ describe('pressRow', () => {
   }
 
   function press(): void {
-    // jsdom has no pointer capture.
+    // jsdom has no pointer capture and no hit testing.
+    document.elementFromPoint = () => null
     const el = document.documentElement as unknown as Record<string, unknown>
     el.setPointerCapture = () => undefined
     el.hasPointerCapture = () => false
@@ -78,6 +114,25 @@ describe('pressRow', () => {
     expect(sidebarDrag.get().node?.id).toBe('t1')
     pointer('pointerup', 40, 127, 0)
     expect(sidebarDrag.get().dragging).toBe(false)
+  })
+
+  it('works the drop out again for a pointer at rest once a switch shows another space', () => {
+    const frames: FrameRequestCallback[] = []
+    const raf = vi.spyOn(window, 'requestAnimationFrame').mockImplementation((fn) => frames.push(fn))
+    const frame = () => frames.splice(0).forEach((fn) => fn(0))
+    press()
+    const root = document.querySelector('nav') as HTMLElement
+    at(root, 0, 800)
+    at(root.querySelector('.clu-tab-list') as Element, 96, 600)
+    at(root.querySelector('.clu-tab-tree') as Element, 96, 40)
+    pointer('pointermove', 40, 400, 1)
+    expect(sidebarDrag.get().drop?.target).toEqual({ section: 'today', spaceId: S, index: 0 })
+    frame()
+    // Ctrl+2 lands: the pointer has not moved since.
+    root.dataset.activeSpace = 'space-work'
+    frame()
+    expect(sidebarDrag.get().drop?.target).toEqual({ section: 'today', spaceId: 'space-work', index: 0 })
+    raf.mockRestore()
   })
 
   it('ends the press when a move arrives with the button already up', () => {

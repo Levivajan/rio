@@ -12,7 +12,7 @@ import { clu } from '../../common/clu'
 import { menuLight } from '../../common/menuChrome'
 import { sameItems, useCluState, useWindowId } from '../../common/useCluState'
 import type { NodeRef, SpaceState } from '../../../shared/state'
-import { defaultThemeFor, themeToCss } from '../../../shared/theme/space'
+import { spacePaint, themeToCss } from '../../../shared/theme/space'
 import type { ResolvedMode } from '../../../shared/theme/appearance'
 import { RenameField } from '../spaces/SpaceHeader'
 import { RowIcon } from '../tabs/RowIcon'
@@ -57,7 +57,8 @@ const rectOf = (el: Element) => {
 
 /** The card's paint: the space's own theme (the default gradient of its color when it has none) in the current mode. */
 export function cardPaint(space: Pick<SpaceState, 'theme' | 'color'>, mode: ResolvedMode) {
-  const css = themeToCss(space.theme ?? defaultThemeFor(space.color), mode, !space.theme)
+  const paint = spacePaint(space.theme, space.color)
+  const css = themeToCss(paint.theme, mode, paint.legacy)
   return { background: css.background, color: css.ink, '--card-muted': css.inkMuted }
 }
 
@@ -68,7 +69,7 @@ function PinnedRow({ node, spaceId }: { node: NodeRef; spaceId: string }) {
     if (!folder) return null
     return (
       <li className="clu-space-card-row" data-folder>
-        <button type="button" onClick={() => switchTo(spaceId)}>
+        <button type="button" onClick={() => void switchTo(spaceId)}>
           <span className="clu-space-card-row-icon">{folder.icon ? <span aria-hidden="true">{folder.icon}</span> : <ClosedFolderIcon />}</span>
           <span className="clu-space-card-row-title">{folder.name || 'Untitled Folder'}</span>
         </button>
@@ -82,11 +83,7 @@ function PinnedRow({ node, spaceId }: { node: NodeRef; spaceId: string }) {
       <button
         type="button"
         title={title}
-        onClick={() => {
-          void clu().spaces.switch({ spaceId })
-          void clu().tabs.activate({ tabId: tab.id })
-          void clu().archive.close()
-        }}
+        onClick={() => void openTab(spaceId, tab.id)}
       >
         <span className="clu-space-card-row-icon"><RowIcon tab={tab} title={title} size={16} /></span>
         <span className="clu-space-card-row-title">{title}</span>
@@ -95,9 +92,16 @@ function PinnedRow({ node, spaceId }: { node: NodeRef; spaceId: string }) {
   )
 }
 
-function switchTo(spaceId: string) {
-  void clu().spaces.switch({ spaceId })
-  void clu().archive.close()
+// The Library closes before the switch, so the browser sees the floating sidebar already showing the space and
+// names it there instead of by toast.
+async function switchTo(spaceId: string) {
+  await clu().archive.close()
+  await clu().spaces.switch({ spaceId })
+}
+
+async function openTab(spaceId: string, tabId: string) {
+  await switchTo(spaceId)
+  await clu().tabs.activate({ tabId })
 }
 
 function SpaceCard({ space, index, mode }: { space: SpaceState; index: number; mode: ResolvedMode }) {
@@ -140,7 +144,7 @@ function SpaceCard({ space, index, mode }: { space: SpaceState; index: number; m
           {renaming ? (
             <RenameField spaceId={space.id} name={space.name} onDone={() => setRenaming(false)} />
           ) : (
-            <button type="button" title={name} onClick={() => switchTo(space.id)} onDoubleClick={() => space.name && setRenaming(true)}>
+            <button type="button" title={name} onClick={() => void switchTo(space.id)} onDoubleClick={() => space.name && setRenaming(true)}>
               {name}
             </button>
           )}

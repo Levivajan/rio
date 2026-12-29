@@ -1,4 +1,4 @@
-// Page issue panel (06 2.2, 2.12, 2.13): why a page is not showing, drawn in its pane's slot.
+// Page issue panel: why a page is not showing, drawn in its pane's slot.
 import { useState, type CSSProperties } from 'react'
 import type { PageIssue } from '../../../shared/engine'
 import { displayHost } from '../../../shared/url'

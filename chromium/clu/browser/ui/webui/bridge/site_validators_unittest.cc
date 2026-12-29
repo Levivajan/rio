@@ -10,8 +10,8 @@
 #include "clu/common/mojom/types.mojom.h"
 #include "testing/gtest/include/gtest/gtest.h"
 
-// Junk for every M7 command (blocking.*, siteControls.*, extensions.*, tweaks.*) fails the generated caps, so the guard
-// answers kBadPayload before a handler runs (docs/PLAN.md 12.1, docs/chromium/m7.md). The valid case passes too.
+// Junk for every site command (blocking.*, siteControls.*, extensions.*, tweaks.*) fails the generated caps, so the
+// guard answers kBadPayload before a handler runs. The valid case passes too.
 namespace clu {
 namespace {
 

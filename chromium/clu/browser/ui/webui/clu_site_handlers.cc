@@ -6,16 +6,20 @@
 #include <optional>
 #include <string>
 #include <tuple>
+#include <type_traits>
 #include <utility>
 
 #include "base/functional/bind.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/scoped_refptr.h"
 #include "base/task/sequenced_task_runner.h"
+#include "base/time/time.h"
 #include "base/strings/string_util.h"
 #include "base/types/expected.h"
 #include "base/values.h"
 #include "chrome/app/chrome_command_ids.h"
+#include "chrome/browser/certificate_viewer.h"
+#include "chrome/browser/devtools/devtools_window.h"
 #include "chrome/browser/extensions/webstore_install_with_prompt.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/browser.h"
@@ -26,18 +30,32 @@
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/navigator/browser_navigator_params.h"
 #include "clu/browser/importer/clu_import_service.h"
+#include "clu/browser/model/clu_containers.h"
+#include "clu/browser/model/clu_model_service.h"
+#include "clu/browser/site/clu_filter_lists.h"
+#include "clu/browser/site/clu_page_watch_rules.h"
 #include "clu/browser/site/clu_site_extension.h"
 #include "clu/browser/site/clu_site_key.h"
 #include "clu/browser/site/clu_site_page.h"
+#include "clu/browser/site/clu_site_profile.h"
 #include "clu/browser/site/clu_site_service.h"
 #include "clu/browser/site/clu_tweak_rules.h"
 #include "clu/browser/ui/webui/bridge/call_result.h"
 #include "clu/browser/ui/webui/clu_extension_actions.h"
+#include "clu/browser/ui/webui/clu_framed_capture.h"
+#include "clu/browser/ui/webui/clu_page_watch.h"
 #include "clu/browser/spaces/clu_spaces_service.h"
 #include "clu/browser/ui/webui/clu_site_state.h"
 #include "clu/browser/ui/webui/clu_space_actions.h"
 #include "clu/browser/ui/webui/clu_window_site.h"
 #include "clu/browser/ui/webui/clu_window_state.h"
+#include "content/public/browser/devtools_manager_delegate.h"
+#include "content/public/browser/navigation_controller.h"
+#include "content/public/browser/navigation_entry.h"
+#include "content/public/browser/render_frame_host.h"
+#include "content/public/browser/ssl_status.h"
+#include "content/public/browser/web_contents.h"
+#include "content/public/common/url_constants.h"
 #include "extensions/browser/disable_reason.h"
 #include "extensions/browser/extension_registrar.h"
 #include "extensions/browser/extension_registry.h"
@@ -48,6 +66,8 @@
 #include "extensions/browser/uninstall_reason.h"
 #include "extensions/common/extension.h"
 #include "extensions/common/manifest_handlers/options_page_info.h"
+#include "mojo/public/cpp/bindings/callback_helpers.h"
+#include "net/cert/x509_certificate.h"
 #include "ui/base/base_window.h"
 #include "ui/base/page_transition_types.h"
 #include "ui/base/window_open_disposition.h"
@@ -60,7 +80,10 @@ namespace clu {
 
 namespace {
 
-// An options page opens in a window of its own, never a tab (PLAN decision 57).
+// DevTools's Network panel, by its frontend id.
+constexpr char kNetworkPanel[] = "network";
+
+// An options page opens in a window of its own, never a tab.
 constexpr int kOptionsWidth = 680;
 constexpr int kOptionsHeight = 560;
 
@@ -181,6 +204,30 @@ void CluBlockingHandler::SetSiteEnabled(
   std::move(callback).Run(NullResult());
 }
 
+void CluBlockingHandler::ListStatus(ListStatusCallback callback) {
+  base::ListValue rows;
+  for (const CluFilterLists::Status& list : CluFilterLists::Get()->List()) {
+    rows.Append(
+        base::DictValue()
+            .Set("url", list.url)
+            .Set("state", list.loading  ? "loading"
+                          : list.failed ? "failed"
+                                        : "ok")
+            .Set("filters", list.filters)
+            .Set("updatedAt",
+                 list.updated.is_null()
+                     ? base::Value()
+                     : base::Value(static_cast<double>(
+                           list.updated.InMillisecondsSinceUnixEpoch()))));
+  }
+  std::move(callback).Run(ValueResult(base::Value(std::move(rows))));
+}
+
+void CluBlockingHandler::UpdateLists(UpdateListsCallback callback) {
+  CluFilterLists::Get()->Refresh();
+  std::move(callback).Run(NullResult());
+}
+
 // siteControls.* -----------------------------------------------------------------------------------------------------
 
 CluSiteControlsHandler::CluSiteControlsHandler(
@@ -227,13 +274,109 @@ void CluSiteControlsHandler::SetDevMode(
     std::move(callback).Run(WindowGone());
     return;
   }
-  auto target = Target(*window_, input->tab_id, /*write=*/true);
-  if (!target.has_value()) {
-    std::move(callback).Run(std::move(target).error());
+  // Not Target(): the choice is in Local State, or in memory for a private window, so it needs neither the profile's site
+  // rows nor a regular window.
+  CluWindowSite& site = window_->site();
+  if (!site.HasRow(input->tab_id)) {
+    std::move(callback).Run(TabNotFound());
     return;
   }
-  // Every window republishes from the pref, and the strip follows its front page.
-  CluWindowSite::SetDevMode(target->site, input->on);
+  const std::optional<std::string> key = site.SiteOf(input->tab_id);
+  if (!key) {
+    std::move(callback).Run(NoSite());
+    return;
+  }
+  // Every window republishes, and the strip follows its front page.
+  site.SetDevModeHere(*key, input->on);
+  std::move(callback).Run(NullResult());
+}
+
+void CluSiteControlsHandler::SetIgnoreCache(
+    mojom::SiteControlsSetIgnoreCacheInputPtr input,
+    SetIgnoreCacheCallback callback) {
+  if (!window_) {
+    std::move(callback).Run(WindowGone());
+    return;
+  }
+  CluWindowSite& site = window_->site();
+  if (!site.HasRow(input->tab_id)) {
+    std::move(callback).Run(TabNotFound());
+    return;
+  }
+  const std::optional<std::string> key = site.SiteOf(input->tab_id);
+  if (!key) {
+    std::move(callback).Run(NoSite());
+    return;
+  }
+  site.SetReloadsWithoutCacheHere(*key, input->on);
+  std::move(callback).Run(NullResult());
+}
+
+void CluSiteControlsHandler::OpenPopups(
+    mojom::SiteControlsOpenPopupsInputPtr input,
+    OpenPopupsCallback callback) {
+  if (!window_) {
+    std::move(callback).Run(WindowGone());
+    return;
+  }
+  std::move(callback).Run(
+      window_->site().OpenBlockedPopups(input->tab_id, RectOf(*input->anchor))
+          ? NullResult()
+          : TabNotFound());
+}
+
+void CluSiteControlsHandler::ShowPopups(
+    mojom::SiteControlsShowPopupsInputPtr input,
+    ShowPopupsCallback callback) {
+  if (!window_) {
+    std::move(callback).Run(WindowGone());
+    return;
+  }
+  const bool shown =
+      window_->site().ShowBlockedPopups(input->tab_id, input->popup_id);
+  std::move(callback).Run(
+      shown ? NullResult()
+            : ErrorResult(mojom::ErrorCode::kNotFound, "no such pop-up"));
+}
+
+void CluSiteControlsHandler::AllowPopups(
+    mojom::SiteControlsAllowPopupsInputPtr input,
+    AllowPopupsCallback callback) {
+  if (!window_) {
+    std::move(callback).Run(WindowGone());
+    return;
+  }
+  const base::expected<void, std::string> allowed =
+      window_->site().AllowPopups(input->tab_id);
+  std::move(callback).Run(allowed.has_value()
+                              ? NullResult()
+                              : RejectedResult(allowed.error()));
+}
+
+void CluSiteControlsHandler::ShowCertificate(
+    mojom::SiteControlsShowCertificateInputPtr input,
+    ShowCertificateCallback callback) {
+  if (!window_) {
+    std::move(callback).Run(WindowGone());
+    return;
+  }
+  tabs::TabInterface* tab = window_->FindTab(input->tab_id);
+  content::WebContents* contents = tab ? tab->GetContents() : nullptr;
+  if (!contents) {
+    std::move(callback).Run(TabNotFound());
+    return;
+  }
+  // The certificate of the page on screen, never one still loading.
+  content::NavigationEntry* entry =
+      contents->GetController().GetLastCommittedEntry();
+  net::X509Certificate* certificate =
+      entry ? entry->GetSSL().certificate.get() : nullptr;
+  if (!certificate) {
+    std::move(callback).Run(RejectedResult("no-certificate"));
+    return;
+  }
+  ShowCertificateViewer(contents, contents->GetTopLevelNativeWindow(),
+                        certificate, CertificateViewerEntrypoint::kPageInfo);
   std::move(callback).Run(NullResult());
 }
 
@@ -243,23 +386,57 @@ void CluSiteControlsHandler::DevTool(mojom::SiteControlsDevToolInputPtr input,
     std::move(callback).Run(WindowGone());
     return;
   }
-  // Chromium's own commands on the window's active page: DevTools docks or undocks as the user last left it.
-  int command = IDC_DEV_TOOLS;
-  switch (input->tool) {
-    case mojom::SiteControlsDevToolInputTool::kConsole:
-      command = IDC_DEV_TOOLS_CONSOLE;
-      break;
-    case mojom::SiteControlsDevToolInputTool::kDevtools:
-      command = IDC_DEV_TOOLS;
-      break;
-    case mojom::SiteControlsDevToolInputTool::kInspect:
-      command = IDC_DEV_TOOLS_INSPECT;
-      break;
-    case mojom::SiteControlsDevToolInputTool::kHardReload:
-      command = IDC_RELOAD_BYPASSING_CACHE;
-      break;
+  // Capture window: the visible page at once, copied with Chromium's Screenshot bubble (a toast when there is none).
+  if (input->tool == mojom::SiteControlsDevToolInputTool::kCapture) {
+    std::ignore = window_->TakeScreenshot(/*whole_page=*/true);
+    std::move(callback).Run(NullResult());
+    return;
   }
   BrowserWindowInterface* browser = window_->browser();
+  // The globe opens DevTools on its Network panel, or switches an open DevTools to it.
+  // Chromium has no command for that panel: a closed DevTools opens with it as the first panel, an open one is told
+  // through its frontend's showPanel, and both come to the front. IDC_DEV_TOOLS's state holds the policy check.
+  if (input->tool == mojom::SiteControlsDevToolInputTool::kNetwork) {
+    content::WebContents* page =
+        browser ? browser->GetTabStripModel()->GetActiveWebContents() : nullptr;
+    if (!page || !chrome::IsCommandEnabled(browser, IDC_DEV_TOOLS)) {
+      std::move(callback).Run(RejectedResult("unavailable"));
+      return;
+    }
+    if (DevToolsWindow* open =
+            DevToolsWindow::GetInstanceForInspectedWebContents(page)) {
+      // Only a frontend that has loaded takes the call: one still loading (just opened from the
+      // menu or a shortcut) switches once it has, a loaded one now (SetLoadCompletedCallback() runs it at once).
+      if (content::WebContents* front = open->GetDevToolsWebContents()) {
+        open->SetLoadCompletedCallback(base::BindOnce(
+            [](base::WeakPtr<content::WebContents> front) {
+              content::RenderFrameHost* frame =
+                  front ? front->GetPrimaryMainFrame() : nullptr;
+              if (!frame || !frame->IsRenderFrameLive() ||
+                  !frame->GetLastCommittedURL().SchemeIs(
+                      content::kChromeDevToolsScheme)) {
+                return;
+              }
+              base::ListValue args;
+              args.Append(kNetworkPanel);
+              frame->ExecuteJavaScriptMethod(u"DevToolsAPI", u"showPanel",
+                                             std::move(args),
+                                             base::NullCallback());
+            },
+            front->GetWeakPtr()));
+      }
+    }
+    DevToolsWindow::OpenDevToolsWindow(
+        page, /*profile=*/nullptr, DevToolsOpenedByAction::kUnknown,
+        content::DevToolsManagerDelegate::DevToolsOptions(kNetworkPanel));
+    std::move(callback).Run(NullResult());
+    return;
+  }
+  // Chromium's own commands on the window's active page: DevTools docks or undocks as the user last left it.
+  const int command =
+      input->tool == mojom::SiteControlsDevToolInputTool::kConsole
+          ? IDC_DEV_TOOLS_CONSOLE
+          : IDC_DEV_TOOLS_INSPECT;
   if (!browser || !chrome::IsCommandEnabled(browser, command)) {
     std::move(callback).Run(RejectedResult("unavailable"));
     return;
@@ -468,6 +645,23 @@ void CluExtensionsHandler::RunAction(mojom::ExtensionsRunActionInputPtr input,
       window_->site().RunAction(input->id, RectOf(*input->anchor))
           ? NullResult()
           : ExtensionNotFound());
+}
+
+void CluExtensionsHandler::OpenActionMenu(
+    mojom::ExtensionsOpenActionMenuInputPtr input,
+    OpenActionMenuCallback callback) {
+  if (!window_) {
+    std::move(callback).Run(WindowGone());
+    return;
+  }
+  if (!IsListedExtension(window_->profile(), input->id)) {
+    std::move(callback).Run(ExtensionNotFound());
+    return;
+  }
+  // Answered before the menu, which runs until the pick (and Remove or Close Window may end this handler).
+  std::move(callback).Run(NullResult());
+  window_->site().OpenActionMenu(input->id, RectOf(*input->anchor),
+                                 input->light);
 }
 
 void CluExtensionsHandler::SetPinned(mojom::ExtensionsSetPinnedInputPtr input,
@@ -822,28 +1016,60 @@ void CluTweaksHandler::ClearZaps(mojom::TweaksClearZapsInputPtr input,
   std::move(callback).Run(NullResult());
 }
 
+void CluTweaksHandler::WithProfileSite(const std::string& profile_id,
+                                       ProfileSiteCallback done) {
+  // The window's own profile, or another saved one picked in Settings (loaded when it isn't in use). A profile Rio
+  // does not know, or one going away, answers null.
+  auto ready = base::BindOnce(
+      [](ProfileSiteCallback done, Profile* profile) {
+        CluSiteService* service = profile ? GetCluSiteService(profile) : nullptr;
+        if (!service) {
+          std::move(done).Run(nullptr);
+          return;
+        }
+        service->WhenLoaded(base::BindOnce(
+            [](ProfileSiteCallback done, base::WeakPtr<Profile> profile) {
+              std::move(done).Run(profile.get());
+            },
+            std::move(done), profile->GetWeakPtr()));
+      },
+      std::move(done));
+  if (profile_id == window_->site().profile_id()) {
+    std::move(ready).Run(window_->profile()->GetOriginalProfile());
+    return;
+  }
+  CluSpacesService* spaces = CluSpacesService::Get();
+  if (!spaces || !spaces->list().FindProfile(profile_id)) {
+    std::move(ready).Run(nullptr);
+    return;
+  }
+  spaces->LoadProfile(profile_id, std::move(ready));
+}
+
 void CluTweaksHandler::List(mojom::TweaksListInputPtr input,
                             ListCallback callback) {
   if (!window_) {
     std::move(callback).Run(WindowGone());
     return;
   }
-  CluWindowSite& w = window_->site();
-  CluSiteService* service = w.service();
-  if (input->profile_id != w.profile_id()) {
-    std::move(callback).Run(
-        ErrorResult(mojom::ErrorCode::kNotFound, "not this window's profile"));
-    return;
-  }
-  if (!service || !service->loaded()) {
-    std::move(callback).Run(NotReady());
-    return;
-  }
-  base::ListValue rows;
-  for (const SiteTweak& tweak : service->ListTweaks()) {
-    rows.Append(SiteTweakRowValue(tweak));
-  }
-  std::move(callback).Run(ValueResult(base::Value(std::move(rows))));
+  WithProfileSite(
+      input->profile_id,
+      base::BindOnce(
+          [](ListCallback callback, Profile* profile) {
+            CluSiteService* service =
+                profile ? GetCluSiteService(profile) : nullptr;
+            if (!service) {
+              std::move(callback).Run(ErrorResult(
+                  mojom::ErrorCode::kNotFound, "no such profile"));
+              return;
+            }
+            base::ListValue rows;
+            for (const SiteTweak& tweak : service->ListTweaks()) {
+              rows.Append(SiteTweakRowValue(tweak));
+            }
+            std::move(callback).Run(ValueResult(base::Value(std::move(rows))));
+          },
+          std::move(callback)));
 }
 
 void CluTweaksHandler::SetEnabledForSite(
@@ -853,22 +1079,25 @@ void CluTweaksHandler::SetEnabledForSite(
     std::move(callback).Run(WindowGone());
     return;
   }
-  CluWindowSite& w = window_->site();
-  CluSiteService* service = w.service();
-  if (input->profile_id != w.profile_id() || !service || !service->loaded() ||
-      !service->Tweak(input->site)) {
-    std::move(callback).Run(
-        ErrorResult(mojom::ErrorCode::kNotFound, "no tweak for that site"));
-    return;
-  }
-  if (!w.can_write()) {
-    std::move(callback).Run(PrivateWindow());
-    return;
-  }
-  if (service->SetTweakEnabled(input->site, input->enabled).value_or(false)) {
-    CluSitePage::ReloadSite(window_->profile(), input->site);
-  }
-  std::move(callback).Run(NullResult());
+  // A private window's settings may do this too: the row is a saved site's, so nothing about a private visit is stored.
+  WithProfileSite(
+      input->profile_id,
+      base::BindOnce(
+          [](std::string site, bool enabled,
+             SetEnabledForSiteCallback callback, Profile* profile) {
+            CluSiteService* service =
+                profile ? GetCluSiteService(profile) : nullptr;
+            if (!service || !service->Tweak(site)) {
+              std::move(callback).Run(ErrorResult(
+                  mojom::ErrorCode::kNotFound, "no tweak for that site"));
+              return;
+            }
+            if (service->SetTweakEnabled(site, enabled).value_or(false)) {
+              CluSitePage::ReloadSite(profile, site);
+            }
+            std::move(callback).Run(NullResult());
+          },
+          input->site, input->enabled, std::move(callback)));
 }
 
 void CluTweaksHandler::DeleteForSite(mojom::TweaksDeleteForSiteInputPtr input,
@@ -877,27 +1106,176 @@ void CluTweaksHandler::DeleteForSite(mojom::TweaksDeleteForSiteInputPtr input,
     std::move(callback).Run(WindowGone());
     return;
   }
-  CluWindowSite& w = window_->site();
-  CluSiteService* service = w.service();
-  if (input->profile_id != w.profile_id()) {
+  WithProfileSite(
+      input->profile_id,
+      base::BindOnce(
+          [](std::string site, DeleteForSiteCallback callback,
+             Profile* profile) {
+            CluSiteService* service =
+                profile ? GetCluSiteService(profile) : nullptr;
+            if (!service) {
+              std::move(callback).Run(ErrorResult(
+                  mojom::ErrorCode::kNotFound, "no such profile"));
+              return;
+            }
+            // Its CSS leaves open pages at once; its JS with their reload.
+            const std::optional<SiteTweak> old = service->DeleteTweak(site);
+            if (old && old->enabled && HasJs(old->js)) {
+              CluSitePage::ReloadSite(profile, site);
+            }
+            std::move(callback).Run(NullResult());
+          },
+          input->site, std::move(callback)));
+}
+
+namespace {
+
+// The input of capture.preview and capture.copy.
+template <typename Input>
+PictureLook LookOf(const Input& input) {
+  using Given = std::remove_cvref_t<decltype(input.background)>;
+  using Background = PictureLook::Background;
+  return {.background = input.background == Given::kColor ? Background::kColor
+                        : input.background == Given::kWallpaper
+                            ? Background::kWallpaper
+                            : Background::kSite,
+          .hue = static_cast<int>(input.hue)};
+}
+
+}  // namespace
+
+CluCaptureHandler::CluCaptureHandler(base::WeakPtr<CluWindowState> window)
+    : window_(std::move(window)) {}
+CluCaptureHandler::~CluCaptureHandler() = default;
+
+void CluCaptureHandler::Preview(mojom::CapturePreviewInputPtr input,
+                                PreviewCallback callback) {
+  CluFramedCapture* capture = window_ ? window_->framed_capture() : nullptr;
+  if (!capture) {
     std::move(callback).Run(
-        ErrorResult(mojom::ErrorCode::kNotFound, "not this window's profile"));
+        ErrorResult(mojom::ErrorCode::kNotFound, "no capture"));
     return;
   }
-  if (!w.can_write()) {
-    std::move(callback).Run(PrivateWindow());
+  // The dialog may close before the picture is drawn; its answer goes with it.
+  capture->Preview(
+      LookOf(*input), input->mark,
+      base::BindOnce(
+          [](PreviewCallback callback, std::string image, bool readable) {
+            std::move(callback).Run(ValueResult(
+                base::Value(base::DictValue()
+                                .Set("image", std::move(image))
+                                .Set("wallpaper", readable))));
+          },
+          mojo::WrapCallbackWithDefaultInvokeIfNotRun(
+              std::move(callback),
+              ErrorResult(mojom::ErrorCode::kNotFound, "no capture"))));
+}
+
+void CluCaptureHandler::Copy(mojom::CaptureCopyInputPtr input,
+                             CopyCallback callback) {
+  std::move(callback).Run(
+      window_ && window_->CopyFramed(LookOf(*input), input->mark)
+          ? NullResult()
+          : ErrorResult(mojom::ErrorCode::kNotFound, "no capture"));
+}
+
+CluWatchesHandler::CluWatchesHandler(base::WeakPtr<CluWindowState> window)
+    : window_(std::move(window)) {}
+CluWatchesHandler::~CluWatchesHandler() = default;
+
+void CluWatchesHandler::WithWatches(
+    const std::string& profile_id,
+    base::OnceCallback<mojom::CallResultPtr(Profile*, CluPageWatch*)> run,
+    base::OnceCallback<void(mojom::CallResultPtr)> callback) {
+  CluSpacesService* spaces = CluSpacesService::Get();
+  if (!window_ || !spaces || !spaces->list().FindProfile(profile_id)) {
+    std::move(callback).Run(
+        ErrorResult(mojom::ErrorCode::kNotFound, "no such profile"));
     return;
   }
-  if (!service || !service->loaded()) {
-    std::move(callback).Run(NotReady());
-    return;
-  }
-  // Its CSS leaves open pages at once; its JS with their reload.
-  const std::optional<SiteTweak> old = service->DeleteTweak(input->site);
-  if (old && old->enabled && HasJs(old->js)) {
-    CluSitePage::ReloadSite(window_->profile(), input->site);
-  }
-  std::move(callback).Run(NullResult());
+  spaces->LoadProfile(
+      profile_id,
+      base::BindOnce(
+          [](base::OnceCallback<mojom::CallResultPtr(Profile*, CluPageWatch*)>
+                 run,
+             base::OnceCallback<void(mojom::CallResultPtr)> callback,
+             Profile* profile) {
+            CluPageWatch* watch =
+                profile ? CluPageWatch::Get(profile) : nullptr;
+            std::move(callback).Run(
+                watch ? std::move(run).Run(profile, watch)
+                      : ErrorResult(mojom::ErrorCode::kNotFound,
+                                    "no such profile"));
+          },
+          std::move(run), std::move(callback)));
+}
+
+void CluWatchesHandler::List(mojom::WatchesListInputPtr input,
+                             ListCallback callback) {
+  WithWatches(
+      input->profile_id,
+      base::BindOnce([](Profile* profile, CluPageWatch* watch) {
+        CluModelService* model = CluModelService::Get(profile);
+        base::ListValue rows;
+        for (const PageWatch& page : watch->List()) {
+          const Container* container =
+              model && !page.container.empty()
+                  ? model->containers().Find(page.container)
+                  : nullptr;
+          rows.Append(
+              base::DictValue()
+                  .Set("url", page.url)
+                  .Set("title", page.title)
+                  .Set("container", page.container)
+                  .Set("containerName",
+                       container ? container->name : std::string())
+                  .Set("lookFor", page.look_for)
+                  .Set("every", page.every.InMinutes())
+                  .Set("checkedAt",
+                       page.checked.is_null()
+                           ? base::Value()
+                           : base::Value(static_cast<double>(
+                                 page.checked
+                                     .InMillisecondsSinceUnixEpoch()))));
+        }
+        return ValueResult(base::Value(std::move(rows)));
+      }),
+      std::move(callback));
+}
+
+void CluWatchesHandler::Update(mojom::WatchesUpdateInputPtr input,
+                               UpdateCallback callback) {
+  const std::string profile_id = input->profile_id;
+  WithWatches(
+      profile_id,
+      base::BindOnce(
+          [](mojom::WatchesUpdateInputPtr input, Profile*,
+             CluPageWatch* watch) {
+            return watch->Update(
+                       GURL(input->url), input->container,
+                       std::string(base::TrimWhitespaceASCII(
+                           input->look_for, base::TRIM_ALL)),
+                       base::Minutes(input->every))
+                       ? NullResult()
+                       : ErrorResult(mojom::ErrorCode::kNotFound,
+                                     "no such page");
+          },
+          std::move(input)),
+      std::move(callback));
+}
+
+void CluWatchesHandler::Remove(mojom::WatchesRemoveInputPtr input,
+                               RemoveCallback callback) {
+  const std::string profile_id = input->profile_id;
+  WithWatches(profile_id,
+              base::BindOnce(
+                  [](mojom::WatchesRemoveInputPtr input, Profile*,
+                     CluPageWatch* watch) {
+                    watch->Remove(GURL(input->url), input->container);
+                    return NullResult();
+                  },
+                  std::move(input)),
+              std::move(callback));
 }
 
 }  // namespace clu

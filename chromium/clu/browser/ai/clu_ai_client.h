@@ -17,6 +17,23 @@ namespace clu {
 
 using AiReply = base::OnceCallback<void(std::optional<std::string>)>;
 
+// How rio-ai answered: kNoModel for exit 2 (no model on this Mac) or a missing helper, kFailed for exit 3 (it failed or
+// took longer than 8 seconds) and unusable output.
+enum class AiStatus { kAnswer, kNoModel, kFailed };
+struct AiAnswer {
+  AiStatus status = AiStatus::kFailed;
+  std::string text;
+};
+using AiStatusReply = base::OnceCallback<void(AiAnswer)>;
+
+// As AskOnDeviceModel, with why there is no answer.
+void AskOnDeviceModelWithStatus(std::vector<std::string> args,
+                                AiStatusReply reply);
+
+// rio-ai probe: true when the on-device model is available on this Mac (SystemLanguageModel.availability), asked
+// without running the model.
+void ProbeOnDeviceModel(base::OnceCallback<void(bool)> reply);
+
 // `args` are rio-ai's: {"title", page title, url}, {"download", file name, page title, url}, {"summary", title, url,
 // text} or {"tidy", numbered tabs}.
 void AskOnDeviceModel(std::vector<std::string> args, AiReply reply);

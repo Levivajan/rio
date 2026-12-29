@@ -1,4 +1,4 @@
-// Writes src/shared/command/tlds.ts from the checked-in IANA snapshot src/shared/command/tlds-iana.txt (04-command F12). The output depends only on the snapshot: lowercase, deduped, sorted by code unit, no timestamps.
+// Writes src/shared/command/tlds.ts from the checked-in IANA snapshot src/shared/command/tlds-iana.txt. The output depends only on the snapshot: lowercase, deduped, sorted by code unit, no timestamps.
 //   node scripts/gen-tlds.mjs           regenerate tlds.ts from the snapshot
 //   node scripts/gen-tlds.mjs --fetch   refresh the snapshot from IANA first, then regenerate
 //   node scripts/gen-tlds.mjs --stdout  print tlds.ts instead of writing it (the determinism test uses this)

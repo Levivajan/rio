@@ -8,6 +8,7 @@
 #include "base/base64.h"
 #include "base/strings/strcat.h"
 #include "base/strings/utf_string_conversions.h"
+#include "chrome/browser/extensions/extension_context_menu_model.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/extensions/extensions_container.h"
@@ -15,6 +16,7 @@
 #include "chrome/browser/ui/toolbar/toolbar_actions_model.h"
 #include "clu/browser/site/clu_site_extension.h"
 #include "components/sessions/content/session_tab_helper.h"
+#include "components/tabs/public/tab_interface.h"
 #include "extensions/browser/extension_action.h"
 #include "extensions/browser/extension_action_manager.h"
 #include "extensions/browser/extension_registry.h"
@@ -85,6 +87,16 @@ const extensions::Extension* EnabledExtension(Profile* profile,
   return extensions::ExtensionRegistry::Get(profile)
       ->enabled_extensions()
       .GetByID(id);
+}
+
+// The window's toolbar action of extension `id`; null for none or Clu's own.
+ToolbarActionViewModel* ActionOf(BrowserWindowInterface* browser,
+                                 const std::string& id) {
+  if (!browser || id == kCluExtensionId) {
+    return nullptr;
+  }
+  ExtensionsContainer* container = ExtensionsContainer::From(*browser);
+  return container ? container->GetActionForId(id) : nullptr;
 }
 
 }  // namespace
@@ -184,13 +196,47 @@ std::vector<ExtensionInfoSnapshot> BuildExtensionInfos(Profile* profile) {
   return out;
 }
 
-bool RunExtensionAction(BrowserWindowInterface* browser, const std::string& id) {
-  if (!browser || id == kCluExtensionId) {
-    return false;
+std::vector<std::pair<std::string, std::u16string>> RunnableExtensions(
+    BrowserWindowInterface* browser,
+    Profile* profile,
+    content::WebContents* active) {
+  std::vector<std::pair<std::string, std::u16string>> out;
+  ToolbarActionsModel* model = ToolbarActionsModel::Get(profile);
+  ExtensionsContainer* container =
+      browser ? ExtensionsContainer::From(*browser) : nullptr;
+  if (!model || !model->actions_initialized() || !container || !active) {
+    return out;
   }
-  ExtensionsContainer* container = ExtensionsContainer::From(*browser);
-  ToolbarActionViewModel* action =
-      container ? container->GetActionForId(id) : nullptr;
+  for (const ToolbarActionsModel::ActionId& id : model->action_ids()) {
+    ToolbarActionViewModel* action = container->GetActionForId(id);
+    if (id == kCluExtensionId || !EnabledExtension(profile, id) || !action ||
+        !action->IsEnabled(active)) {
+      continue;
+    }
+    out.emplace_back(id, model->GetExtensionName(id));
+  }
+  std::ranges::sort(out, {}, &std::pair<std::string, std::u16string>::second);
+  return out;
+}
+
+ui::MenuModel* ExtensionActionMenu(BrowserWindowInterface* browser,
+                                   const std::string& id) {
+  ToolbarActionViewModel* action = ActionOf(browser, id);
+  return action ? action->GetContextMenu(
+                      extensions::ExtensionContextMenuModel::ContextMenuSource::
+                          kToolbarAction)
+                : nullptr;
+}
+
+bool IsExtensionActionEnabled(BrowserWindowInterface* browser,
+                              const std::string& id) {
+  ToolbarActionViewModel* action = ActionOf(browser, id);
+  tabs::TabInterface* tab = action ? browser->GetActiveTabInterface() : nullptr;
+  return tab && action->IsEnabled(tab->GetContents());
+}
+
+bool RunExtensionAction(BrowserWindowInterface* browser, const std::string& id) {
+  ToolbarActionViewModel* action = ActionOf(browser, id);
   if (!action) {
     return false;
   }

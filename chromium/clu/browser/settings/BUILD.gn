@@ -1,6 +1,6 @@
 # Copyright 2026 The Rio Authors. All rights reserved.
 
-# Settings (docs/chromium/m8.md). `:registry` is the pure key registry ported from src/shared/settings.ts; `:prefs`
+# Settings. `:registry` is the pure key registry ported from src/shared/settings.ts; `:prefs`
 # the Local State prefs, alone so the Local State registration has no Clu dependencies; `:service` CluAppSettings
 # over Local State and ThemeService.
 
@@ -10,7 +10,11 @@ source_set("registry") {
     "clu_settings_registry.h",
   ]
   public_deps = [ "//base" ]
-  deps = [ "//clu/browser/commands" ]
+  deps = [
+    "//clu/browser/commands",
+    "//clu/browser/site:core",
+    "//url",
+  ]
 }
 
 source_set("prefs") {
@@ -18,7 +22,10 @@ source_set("prefs") {
     "clu_settings_prefs.cc",
     "clu_settings_prefs.h",
   ]
-  deps = [ "//components/prefs" ]
+  deps = [
+    "//base",
+    "//components/prefs",
+  ]
 }
 
 source_set("service") {
@@ -43,14 +50,35 @@ source_set("service") {
     "//chrome/browser/themes",
     "//chrome/common:constants",
     "//clu/browser/commands",
+    "//clu/browser/model:startup_pref",
     "//clu/browser/updater:service",
     "//components/content_settings/core/browser",
     "//components/content_settings/core/common",
     "//components/prefs",
+    "//ui/native_theme",
   ]
   if (is_mac) {
     deps += [ "//clu/browser/app_icon" ]
   }
+}
+
+# Advanced's Export Data text and Reset Translated-site Prompts: pure functions
+# over a tab tree and a PrefService, run by the settings handler in //clu/browser/ui/webui.
+source_set("actions") {
+  sources = [
+    "clu_data_export.cc",
+    "clu_data_export.h",
+    "clu_translate_reset.cc",
+    "clu_translate_reset.h",
+  ]
+  deps = [
+    "//base",
+    "//clu/browser/model:core",
+    "//components/prefs",
+    "//components/translate/core/browser",
+    "//components/translate/core/browser:translate_pref_names",
+    "//url",
+  ]
 }
 
 # The app controller patch's hook (clu_settings_hooks.h), implemented in //clu/browser/ui/webui.
@@ -60,9 +88,19 @@ source_set("hooks") {
 
 source_set("unit_tests") {
   testonly = true
-  sources = [ "clu_settings_registry_unittest.cc" ]
+  sources = [
+    "clu_data_export_unittest.cc",
+    "clu_settings_prefs_unittest.cc",
+    "clu_settings_registry_unittest.cc",
+  ]
   deps = [
+    ":actions",
+    ":prefs",
     ":registry",
+    "//clu/browser/model:core",
+    "//components/prefs:test_support",
+    "//components/translate/core/browser",
+    "//components/translate/core/browser:translate_pref_names",
     "//clu/browser/commands",
     "//base",
     "//testing/gtest",

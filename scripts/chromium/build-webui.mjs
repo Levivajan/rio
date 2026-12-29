@@ -1,10 +1,10 @@
-// Builds the Chromium WebUI bundles and their .grd files (docs/chromium/m2-ui-bridge.md).
+// Builds the Chromium WebUI bundles and their .grd files.
 //   node scripts/chromium/build-webui.mjs [--out out/webui]   frame, overlay and settings with the MojoBridge, plus
 //                                                             clu_{frame,overlay,settings}_resources.grd
 //   node scripts/chromium/build-webui.mjs --fake [--out out/webui-fake]   the ui:fake harness with the FakeBridge
 // Every bundle is checked after the build: no inline script, style or event handler, no remote URL in HTML or CSS,
 // no Node or Electron module, and (product bundles) no eval and no FakeBridge. The product overlay bundle also carries
-// what the browser injects into pages (docs/chromium/m7.md): page/zap.js, and the blocker's page/blocker-rules.json and
+// what the browser injects into pages: page/zap.js, page/reading.js, and the blocker's page/blocker-rules.json and
 // page/blocker-cosmetic.json (scripts/chromium/blocker/build.ts).
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { join, relative, resolve } from 'node:path'
@@ -90,22 +90,27 @@ function hoistHtml(outDir, entry) {
   rmSync(join(outDir, entry.split('/')[0]), { recursive: true, force: true })
 }
 
-/** page/: the zap picker as one classic script (no imports, no module syntax: the browser runs it as page text), and
+/** Each src/renderer/page/<name>/entry.ts and the global its bundle is named after. */
+const PAGE_SCRIPTS = { zap: 'cluZapPage', reading: 'rioReadingPage' }
+
+/** page/: each page script as one classic script (no imports, no module syntax: the browser runs it as page text), and
  * the blocker's resources. */
 async function buildPage(dir) {
-  await build({
-    configFile: false,
-    root: RENDERER,
-    logLevel: 'warn',
-    build: {
-      outDir: join(dir, 'page'),
-      emptyOutDir: false,
-      target: 'chrome130',
-      sourcemap: false,
-      reportCompressedSize: false,
-      lib: { entry: resolve(RENDERER, 'page/zap/entry.ts'), formats: ['iife'], name: 'cluZapPage', fileName: () => 'zap.js' }
-    }
-  })
+  for (const [name, global] of Object.entries(PAGE_SCRIPTS)) {
+    await build({
+      configFile: false,
+      root: RENDERER,
+      logLevel: 'warn',
+      build: {
+        outDir: join(dir, 'page'),
+        emptyOutDir: false,
+        target: 'chrome130',
+        sourcemap: false,
+        reportCompressedSize: false,
+        lib: { entry: resolve(RENDERER, `page/${name}/entry.ts`), formats: ['iife'], name: global, fileName: () => `${name}.js` }
+      }
+    })
+  }
   const { module } = await runnerImport(resolve('scripts/chromium/blocker/build.ts'), { configFile: false, logLevel: 'error' })
   module.buildBlocker(join(dir, 'page'))
 }

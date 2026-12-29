@@ -1,20 +1,23 @@
 // Copyright 2026 The Rio Authors. All rights reserved.
 
-// CluWindowState's spaces (docs/plan/03-spaces.md through docs/chromium/m4.md): which space the window shows, the
-// switch within its profile, the swipe, the sibling group a cross-profile switch uses, the private window, and the
-// confirm and editor surfaces of the top overlay.
+// CluWindowState's spaces: which space the window shows, the switch within its profile, the swipe, the sibling group
+// a cross-profile switch uses, the private window, and the confirm and editor surfaces of the top overlay.
 
 #include <algorithm>
+#include <cmath>
 #include <utility>
 
 #include "base/functional/bind.h"
 #include "base/strings/strcat.h"
 #include "base/task/sequenced_task_runner.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/resource_coordinator/tab_lifecycle_unit_external.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
+#include "clu/browser/agent/clu_agent_controller.h"
 #include "clu/browser/multitask/clu_split_rules.h"
 #include "clu/browser/settings/clu_app_settings.h"
+#include "clu/browser/spaces/clu_space_rules.h"
 #include "clu/browser/ui/webui/clu_space_actions.h"
 #include "clu/browser/ui/webui/clu_space_menu.h"
 #include "clu/browser/ui/webui/clu_tab_id.h"
@@ -22,8 +25,14 @@
 #include "clu/browser/ui/webui/clu_window_sidebar_peek.h"
 #include "clu/browser/ui/webui/clu_window_state.h"
 #include "components/tabs/public/tab_interface.h"
+#include "content/public/browser/navigation_controller.h"
+#include "content/public/browser/render_frame_host.h"
+#include "content/public/browser/visibility.h"
 #include "content/public/browser/web_contents.h"
 #include "ui/base/base_window.h"
+#include "ui/compositor/compositor.h"
+#include "ui/gfx/geometry/size.h"
+#include "ui/views/widget/widget.h"
 
 namespace clu {
 
@@ -31,6 +40,9 @@ namespace {
 
 // A swipe with no message for this long is dropped (the frame reloaded or crashed mid-drag; swipe.ts).
 constexpr base::TimeDelta kSwipeStale = base::Milliseconds(1500);
+// The longest a swipe keeps the page area covered without a word from the frame: a drag, its settle and a
+// cross-profile swap (CluWindowFade::kPaintCap is 5 s) all end well inside it.
+constexpr base::TimeDelta kSwipeCoverCap = base::Seconds(8);
 // The toast that names the space when the sidebar is hidden.
 constexpr base::TimeDelta kSpaceToast = base::Seconds(1);
 constexpr char kSpaceEditorSurface[] = "space-editor";
@@ -65,6 +77,14 @@ bool CluWindowState::is_private() {
   return profile()->IsOffTheRecord();
 }
 
+bool CluWindowState::is_blank() const {
+  return shell_->is_blank();
+}
+
+bool CluWindowState::has_own_tabs() {
+  return is_private() || is_blank();
+}
+
 bool CluWindowState::rows_ready() {
   return model_ready_ || private_ready_;
 }
@@ -88,6 +108,9 @@ void CluWindowState::SettleSpace() {
   if (initial_space_) {
     candidates.push_back(*initial_space_);
   }
+  if (launch_space_) {
+    candidates.push_back(*launch_space_);
+  }
   candidates.push_back(space_id_);
   if (CluSpacesService* spaces = CluSpacesService::Get()) {
     candidates.push_back(spaces->list().last_space());
@@ -103,16 +126,25 @@ void CluWindowState::SettleSpace() {
     return;
   }
   // This profile has no space left (they moved to other profiles or were deleted). A hidden sibling just goes; a
-  // window on screen moves to the first space, in its profile's window, and goes.
-  if (hidden_by_switch_) {
+  // window on screen moves to the first space whose profile forced sign-in has not locked, in its profile's window,
+  // and goes. With no such space it just goes too.
+  CluSpacesService* spaces = CluSpacesService::Get();
+  std::string first;
+  if (spaces) {
+    for (const SpaceEntry& space : spaces->list().spaces()) {
+      if (!spaces->IsProfileLocked(space.profile_id)) {
+        first = space.id;
+        break;
+      }
+    }
+  }
+  if (hidden_by_switch_ || (spaces && first.empty())) {
     PostToSelf(GetWeakPtr(), base::BindOnce([](CluWindowState* self) {
                  self->browser()->GetWindow()->Close();
                }));
     return;
   }
-  CluSpacesService* spaces = CluSpacesService::Get();
-  if (spaces && !spaces->list().spaces().empty()) {
-    const std::string first = spaces->list().spaces().front().id;
+  if (!first.empty()) {
     PostToSelf(GetWeakPtr(),
                base::BindOnce(
                    [](std::string first, CluWindowState* self) {
@@ -130,6 +162,36 @@ void CluWindowState::ActivateSpaceTarget() {
   const std::optional<std::string> target = SpaceTarget();
   if (!target || !ActivateRow(*target)) {
     ShowEmpty();
+    return;
+  }
+  // A window hidden by a cross-profile switch wakes its page as it shows again (CluWindowFade::Start()).
+  if (!hidden_by_switch_) {
+    WakeSpacePage();
+  }
+}
+
+void CluWindowState::WakeSpacePage() {
+  tabs::TabInterface* active = ActiveTab();
+  if (!active || !CluTabId::Has(active->GetContents())) {
+    return;
+  }
+  const SplitRow* split = multitask_->ShownSplit();
+  auto asleep = [this](std::string_view id) {
+    tabs::TabInterface* tab = FindTab(id);
+    auto* unit = tab ? resource_coordinator::TabLifecycleUnitExternal::
+                           FromWebContents(tab->GetContents())
+                     : nullptr;
+    return unit && unit->GetTabState() ==
+                       ::mojom::LifecycleUnitState::DISCARDED;
+  };
+  for (const std::string& id :
+       PagesToWake(CluTabId::Get(active->GetContents()),
+                   split ? split->tab_ids : std::vector<std::string>(), asleep)) {
+    // As Chromium's own wake on activation (TabLifecycleUnit::Load()); the load's start marks the tab live again.
+    content::NavigationController& controller =
+        FindTab(id)->GetContents()->GetController();
+    controller.SetNeedsReload();
+    controller.LoadIfNecessary();
   }
 }
 
@@ -240,6 +302,12 @@ void CluWindowState::HidePreShownPage() {
       std::ranges::contains(split->tab_ids, CluTabId::Get(shown))) {
     return;
   }
+  // Nor a page whose view sits in a window, wherever it went meanwhile (another window took the row with
+  // TakePageFrom(), or a pane). Hidden on screen, a page freezes on its last frame with its timers throttled and
+  // requestAnimationFrame stopped, so a single page app that waits for them stays on its loading screen.
+  if (views::Widget::GetWidgetForNativeView(shown->GetNativeView())) {
+    return;
+  }
   shown->WasHidden();
 }
 
@@ -269,15 +337,23 @@ void CluWindowState::ShowSpacePage(const std::string& space_id,
 bool CluWindowState::EnterSpace(const std::string& space_id) {
   const bool changed = space_id != space_id_;
   space_id_ = space_id;
+  if (changed) {
+    // A window hidden by a switch takes the space before it shows; its frame lands there without a slide.
+    space_jump_ = hidden_by_switch_;
+  }
   initial_space_.reset();
+  launch_space_.reset();
   if (CluSpacesService* spaces = CluSpacesService::Get()) {
     spaces->SetLastSpace(space_id);
   }
+  space_actions::SaveWindowSpaces();
   CluModelService* m = model();
   const SpaceRow* space = m ? m->FindSpace(space_id) : nullptr;
-  // The floating sidebar shows the space it switched to.
-  if (changed && space && !DockedSidebarShown() &&
-      !(sidebar_peek_ && sidebar_peek_->is_open())) {
+  // The floating sidebar shows the space it switched to, unless it shows the Library or is about to go.
+  const bool peek_shows_space = sidebar_peek_ && sidebar_peek_->is_open() &&
+                                !archive_panel_ &&
+                                !sidebar_peek_->controller().retracting();
+  if (changed && space && !DockedSidebarShown() && !peek_shows_space) {
     ShowToast(space->icon_kind == "emoji"
                   ? base::StrCat({space->icon_value, "  ", space->name})
                   : space->name,
@@ -286,13 +362,58 @@ bool CluWindowState::EnterSpace(const std::string& space_id) {
   return changed;
 }
 
-void CluWindowState::Swipe(SwipePhase phase, double dx, bool momentum) {
+void CluWindowState::Swipe(SwipePhase phase,
+                           double dx,
+                           bool momentum,
+                           const std::optional<std::string>& target) {
   CluSpacesService* spaces = CluSpacesService::Get();
+  // The strip rests: the page shows again. Before the private check, so a cover never outlives its swipe.
+  if (phase == SwipePhase::kSettled) {
+    EndSwipeCover();
+    return;
+  }
   // Private windows have no switcher and no swipe.
   if (is_private() || !model() || !spaces) {
     return;
   }
-  if (phase == SwipePhase::kBegin || phase == SwipePhase::kUpdate) {
+  if (phase == SwipePhase::kBegin && !DockedSidebarShown()) {
+    // The floating sidebar swipes over the page: only its own panel follows the fingers. With no cover "fade",
+    // "settled" and the hold of the next page do nothing, and "end" switches as a click on a space does.
+    LoadNeighbourModels();
+    return;
+  }
+  if (phase == SwipePhase::kBegin) {
+    // The cover runs from the drag's first frame until the strip rests; the frame WebUI's card shows the blended
+    // space color under the page. The page does not vanish here; "fade" takes it out with the
+    // fingers, so a spring back brings the same page back and a switch reads as one change.
+    swipe_cover_timer_.Start(FROM_HERE, kSwipeCoverCap,
+                             base::BindOnce(&CluWindowState::EndSwipeCover,
+                                            base::Unretained(this)));
+    swipe_cover_ = true;
+    // A page still fading in from the last swipe is in: this drag fades it from there.
+    if (page_reveal_timer_.IsRunning()) {
+      ReleasePage();
+    } else if (page_held_) {
+      // A page still waiting for its first paint waits afresh once this cover ends. A paint during
+      // the drag would use up the watch, and the cap left running kept the page out of sight until it fired.
+      page_hold_cap_.Stop();
+      held_paint_watch_.reset();
+      held_contents_.reset();
+    }
+    LoadNeighbourModels();
+    // The begin only covers the page. The drag's own frame draws the blend, so a swipe with no
+    // neighbour publishes no swipe of fraction 0 for the theme to fall back to.
+    return;
+  }
+  if (phase == SwipePhase::kFade) {
+    // Per drag frame: no state, no publish. A page held for its first paint stays out of sight.
+    if (swipe_cover_ && !page_held_) {
+      shell_->SetPageOpacity(
+          static_cast<float>(std::clamp(std::isfinite(dx) ? dx : 1.0, 0.0, 1.0)));
+    }
+    return;
+  }
+  if (phase == SwipePhase::kUpdate) {
     // Momentum never moves the drag.
     if (momentum) {
       return;
@@ -310,10 +431,15 @@ void CluWindowState::Swipe(SwipePhase phase, double dx, bool momentum) {
   const double fraction = swipe_ ? swipe_->fraction : 0;
   const double direction = dx != 0 ? dx : fraction;
   ClearSwipe();
-  // The switch runs as the settle starts, not after it (spaces-t4).
-  if (phase == SwipePhase::kEnd && direction != 0) {
-    space_actions::SwitchWindow(this,
-                                SwitchTarget{.step = direction > 0 ? 1 : -1});
+  // The switch runs as the settle starts, not after it.
+  const std::optional<SwitchTarget> next = SwipeEndTarget(target, direction);
+  if (phase == SwipePhase::kEnd && next) {
+    // The page it switches to stays out of sight under the strip and shows once the strip rests
+    // and that page has painted, never as a white page.
+    if (swipe_cover_) {
+      HoldPage();
+    }
+    space_actions::SwitchWindow(this, *next);
   }
 }
 
@@ -332,6 +458,163 @@ void CluWindowState::OnWheelPhase(bool phased, bool lifted) {
   }
 }
 
+void CluWindowState::OnWheelTouch() {
+  ++wheel_touches_;
+  // At once, ahead of the gesture's first wheel event where possible: the sidebar reads it to end a cooldown.
+  MarkDirty();
+  Flush();
+}
+
+void CluWindowState::EndSwipeCover() {
+  swipe_cover_timer_.Stop();
+  if (!swipe_cover_) {
+    return;
+  }
+  swipe_cover_ = false;
+  if (page_held_) {
+    RevealPageWhenPainted();
+    return;
+  }
+  // A spring back brought the page back with the strip; this only lands its last step.
+  shell_->SetPageOpacity(1.f);
+}
+
+void CluWindowState::HoldPage() {
+  page_reveal_timer_.Stop();
+  page_hold_cap_.Stop();
+  held_paint_watch_.reset();
+  held_contents_.reset();
+  // Out of sight but still drawn, so its renderer keeps full-rate frames for the paint the hold waits on.
+  shell_->SetPageOpacity(CluShell::kHiddenPageOpacity);
+  if (!page_held_) {
+    page_held_ = true;
+    MarkDirty();
+  }
+}
+
+content::WebContents* CluWindowState::PageToPaint() {
+  if (!shell_->page_shown()) {
+    return nullptr;
+  }
+  tabs::TabInterface* tab = ActiveTab();
+  content::WebContents* contents = tab ? tab->GetContents() : nullptr;
+  return contents && !contents->IsCrashed() ? contents : nullptr;
+}
+
+bool CluWindowState::PageWaitsForPaint() {
+  // Before the rows are read the space's page is still to come: the hold waits, and RevealPageWhenPainted() decides
+  // once they are.
+  if (!rows_ready()) {
+    return true;
+  }
+  content::WebContents* page = PageToPaint();
+  return page && !page->CompletedFirstVisuallyNonEmptyPaint();
+}
+
+void CluWindowState::RevealPageWhenPainted() {
+  // Fading in already.
+  if (!page_held_ || swipe_cover_ || page_reveal_timer_.IsRunning()) {
+    return;
+  }
+  // Nothing will paint (an empty space's placeholder, a crashed page), so it shows now, not at the
+  // cap, even while a wait for an earlier page runs.
+  content::WebContents* contents = PageToPaint();
+  if (!contents) {
+    RevealPage();
+    return;
+  }
+  // Already waiting for a paint (the cap runs).
+  if (page_hold_cap_.IsRunning()) {
+    return;
+  }
+  held_paint_watch_.reset();
+  page_hold_cap_.Start(FROM_HERE, kPageHoldCap,
+                       base::BindOnce(&CluWindowState::RevealPage,
+                                      base::Unretained(this)));
+  held_contents_ = contents->GetWeakPtr();
+  // A page that is loading (a space not opened since launch) waits for its first non-empty paint; its white
+  // background before that is what flashed after the swipe.
+  if (!contents->CompletedFirstVisuallyNonEmptyPaint()) {
+    held_paint_watch_ = std::make_unique<CluFirstPaintWatch>(
+        contents, base::BindOnce(&CluWindowState::OnHeldPagePainted,
+                                 GetWeakPtr()));
+    return;
+  }
+  OnHeldPagePainted();
+}
+
+void CluWindowState::OnHeldPagePainted() {
+  if (!page_held_ || swipe_cover_) {
+    return;
+  }
+  content::WebContents* contents = held_contents_.get();
+  if (!contents || contents != PageToPaint()) {
+    // The page went or crashed, or another one took its place meanwhile: wait for that one, if any.
+    page_hold_cap_.Stop();
+    RevealPageWhenPainted();
+    return;
+  }
+  // A page shown again after it was hidden may have dropped its frame: it waits until its renderer has submitted one.
+  contents->GetPrimaryMainFrame()->InsertVisualStateCallback(base::BindOnce(
+      [](base::WeakPtr<CluWindowState> self, bool /*painted*/) {
+        if (self) {
+          self->WhenHeldPagePresented();
+        }
+      },
+      GetWeakPtr()));
+}
+
+void CluWindowState::WhenHeldPagePresented() {
+  if (!page_held_ || swipe_cover_) {
+    return;
+  }
+  ui::BaseWindow* window = browser_->GetWindow();
+  views::Widget* widget =
+      window ? views::Widget::GetWidgetForNativeWindow(window->GetNativeWindow())
+             : nullptr;
+  ui::Compositor* compositor = widget ? widget->GetCompositor() : nullptr;
+  if (!compositor) {
+    RevealPage();
+    return;
+  }
+  // Then once the window has put that frame on screen (still out of sight): the fade starts from a drawn page.
+  compositor->RequestSuccessfulPresentationTimeForNextFrame(base::BindOnce(
+      [](base::WeakPtr<CluWindowState> self,
+         const viz::FrameTimingDetails& /*details*/) {
+        if (self) {
+          self->RevealPage();
+        }
+      },
+      GetWeakPtr()));
+  compositor->ScheduleFullRedraw();
+}
+
+void CluWindowState::RevealPage() {
+  page_hold_cap_.Stop();
+  held_paint_watch_.reset();
+  held_contents_.reset();
+  if (!page_held_ || swipe_cover_ || page_reveal_timer_.IsRunning()) {
+    return;
+  }
+  shell_->SetPageOpacity(1.f, kPageRevealFade);
+  // The card keeps the window's color under the page until the page is fully in.
+  page_reveal_timer_.Start(FROM_HERE, kPageRevealFade,
+                           base::BindOnce(&CluWindowState::ReleasePage,
+                                          base::Unretained(this)));
+}
+
+void CluWindowState::ReleasePage() {
+  page_reveal_timer_.Stop();
+  page_hold_cap_.Stop();
+  held_paint_watch_.reset();
+  held_contents_.reset();
+  shell_->SetPageOpacity(1.f);
+  if (page_held_) {
+    page_held_ = false;
+    MarkDirty();
+  }
+}
+
 void CluWindowState::ClearSwipe() {
   swipe_stale_timer_.Stop();
   if (swipe_) {
@@ -342,11 +625,17 @@ void CluWindowState::ClearSwipe() {
 
 void CluWindowState::SetHiddenBySwitch(bool hidden) {
   hidden_by_switch_ = hidden;
+  ++switch_marks_;
+  ++switch_turns_;
+  MarkDirty();
   if (!hidden) {
     return;
   }
   switch_pending_ = false;
   ClearSwipe();
+  // The cross-profile swipe handed off; this window shows its page again next time it shows.
+  EndSwipeCover();
+  ReleasePage();
   switcher_->Blur();
   Hover(std::nullopt, std::nullopt);
   // The space it showed may have moved on (deleted, or moved to the profile of the window that took over).
@@ -370,6 +659,9 @@ void CluWindowState::ValidateSpace() {
 
 void CluWindowState::OnSpacesChanged() {
   MarkDirty();
+  // A new profile's first window opens before its first space exists, so its always-allowed apps are read, and from then
+  // on saved, once it has one (an Always allow there was never written).
+  CluAgentController::Get().LoadAlways(browser_->GetProfile());
   // Posted: an action that changes spaces moves windows right after the change.
   PostToSelf(GetWeakPtr(), base::BindOnce([](CluWindowState* self) {
                self->ValidateSpace();
@@ -409,6 +701,7 @@ void CluWindowState::LeaveRow(const std::string& row_id) {
 }
 
 void CluWindowState::SetFade(std::unique_ptr<CluWindowFade> fade) {
+  switch_marks_ += fade != nullptr;
   fade_ = std::move(fade);
 }
 
@@ -429,13 +722,26 @@ void CluWindowState::ClearFade(CluWindowFade* fade) {
 }
 
 void CluWindowState::OnPrivateWindowReady() {
-  if (!is_private()) {
+  if (!has_own_tabs() || browser_->IsDeleteScheduled()) {
     return;
   }
   private_ready_ = true;
-  // Clu has no new-tab page: a private window opens on the command bar (PLAN 3.15).
+  // A Blank Window's place in the session, for a crash too.
+  if (is_blank()) {
+    space_actions::SaveWindowSpaces();
+  }
+  // A Blank Window is made without a tab (space_actions::OpenBlankWindow()): it opens on the command bar too.
+  if (is_blank() && !ActiveTab()) {
+    ShowEmpty();
+    OpenCommandBar(CommandBarMode::kNewTab);
+    NotifyFrameReady();
+    return;
+  }
+  // Clu has no new-tab page: a private window opens on the command bar.
   TabStripModel* strip = browser_->GetTabStripModel();
-  if (strip->count() == 1 && IsNewTabPageContents(strip->GetWebContentsAt(0))) {
+  // A window an extension made (chrome.windows.create) opens on the extension's tab instead.
+  if (strip->count() == 1 && !CluExtensionTab::Is(strip->GetWebContentsAt(0)) &&
+      IsNewTabPageContents(strip->GetWebContentsAt(0))) {
     CluPlaceholder::Mark(strip->GetWebContentsAt(0));
     OpenCommandBar(CommandBarMode::kNewTab);
   }
@@ -495,8 +801,9 @@ void CluWindowState::FailPrompts() {
 }
 
 void CluWindowState::OpenThemePicker(const std::string& space_id,
-                                     const std::optional<gfx::Rect>& anchor) {
-  if (is_private()) {
+                                     const std::optional<gfx::Rect>& anchor,
+                                     bool after_menu) {
+  if (has_own_tabs()) {
     return;
   }
   // Without an anchor (the space menu, the View menu, the command bar): the default place, its inner group at
@@ -504,16 +811,20 @@ void CluWindowState::OpenThemePicker(const std::string& space_id,
   const gfx::Rect at = anchor.value_or(gfx::Rect(
       12, kThemePickerTop,
       std::max(0, shell_->chrome_state().sidebar_width - 24), 28));
+  base::DictValue props =
+      base::DictValue()
+          .Set("spaceId", space_id)
+          .Set("anchor", base::DictValue()
+                             .Set("x", at.x())
+                             .Set("y", at.y())
+                             .Set("width", at.width())
+                             .Set("height", at.height()));
+  // From the space menu the editor waits for the menu's fade before it opens (picker.css).
+  if (after_menu) {
+    props.Set("afterMenu", true);
+  }
   // Nothing dims while the editor is open: the sidebar shows the edit live. A click outside closes it.
-  OpenPrompt(kThemePickerSurface,
-             base::DictValue()
-                 .Set("spaceId", space_id)
-                 .Set("anchor", base::DictValue()
-                                    .Set("x", at.x())
-                                    .Set("y", at.y())
-                                    .Set("width", at.width())
-                                    .Set("height", at.height())),
-             "light-dismiss");
+  OpenPrompt(kThemePickerSurface, std::move(props), "light-dismiss");
   if (prompts_.empty()) {
     return;
   }
@@ -529,7 +840,7 @@ void CluWindowState::OpenThemePicker(const std::string& space_id,
 
 void CluWindowState::OpenSpaceEditor(const std::optional<std::string>& space_id,
                                      const std::string& view) {
-  if (is_private()) {
+  if (has_own_tabs()) {
     return;
   }
   // Create a Space has no backing of its own: it draws over the docked sidebar's empty stretch, so the docked sidebar

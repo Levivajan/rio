@@ -1,6 +1,6 @@
 // Copyright 2026 The Rio Authors. All rights reserved.
 
-// The app settings AI tab's browser-process features (docs/chromium/parity-command.md): Tidy Tab Titles renames a
+// The app settings AI tab's browser-process features: Tidy Tab Titles renames a
 // Today tab as it is pinned, and Tidy Downloads renames a finished download with a junk name after its page. Each
 // follows its switch (ai.tidyTitles, ai.tidyDownloads, registered by the settings window's branch).
 #include <memory>

@@ -1,5 +1,5 @@
 /* Tidy Today: the broom and "Tidy" on the Today divider, a hairline, then Clear without its arrow
-   (folder/drag-9.56.png at the 213 width: Tidy x 107 to 154, the hairline at x 158, Clear from 162; the divider's line
+   (at the 213 width: Tidy x 107 to 154, the hairline at x 158, Clear from 162; the divider's line
    ends at x 106). Shown while the pointer is over the sidebar, fading in as Clear does. */
 .clu-today-tidy {
   position: absolute;
@@ -49,4 +49,106 @@
 }
 .clu-sidebar:is(:hover, :has(:focus-visible)):has(.clu-today-tidy) .clu-today-divider[data-clearable='true']::before {
   right: calc(var(--row-px) + 89px);
+}
+/* The Tidy Tabs preview: a card under the Today divider with the proposed groups, then
+   Cancel and Tidy. Nothing moves until Tidy. Its top (under the divider) is measured as it opens. */
+.clu-tidy-preview {
+  position: absolute;
+  left: var(--row-px);
+  right: var(--row-px);
+  z-index: 5;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 2px;
+  padding: 6px;
+  border-radius: 12px;
+  background: var(--popover-bg);
+  box-shadow:
+    0 0 0 1.5px color-mix(in srgb, var(--accent) 55%, transparent),
+    0 10px 30px -12px rgb(0 0 0 / 35%);
+  color: var(--glyph);
+  font-size: var(--fs-label);
+  animation: clu-tidy-preview-in 220ms cubic-bezier(0.2, 0.9, 0.3, 1.15);
+  -webkit-app-region: no-drag;
+}
+.clu-tidy-preview-title {
+  padding: 4px 8px;
+  color: var(--accent);
+  font-weight: 600;
+}
+.clu-tidy-preview-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 28px;
+  padding: 0 8px;
+}
+.clu-tidy-preview-group,
+.clu-tidy-preview-row {
+  min-width: 0;
+}
+.clu-tidy-preview-run {
+  flex: none;
+  width: 3px;
+  height: 14px;
+  border-radius: 2px;
+  background: var(--accent);
+}
+.clu-tidy-preview-note {
+  color: var(--pill-placeholder);
+  font-size: 11px;
+}
+.clu-tidy-preview-name,
+.clu-tidy-preview-tab {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.clu-tidy-preview-count,
+.clu-tidy-preview-more {
+  margin-left: auto;
+  color: var(--pill-placeholder);
+}
+.clu-tidy-preview-more {
+  padding: 2px 8px;
+  margin-left: 0;
+}
+.clu-tidy-preview-tab {
+  height: 24px;
+  padding: 0 8px 0 34px;
+  line-height: 24px;
+  color: var(--pill-placeholder);
+}
+.clu-tidy-preview-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+  padding: 6px 4px 2px;
+}
+.clu-tidy-preview-actions button {
+  height: 24px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 6px;
+  font: inherit;
+  font-weight: 600;
+}
+.clu-tidy-preview-cancel {
+  background: color-mix(in srgb, currentColor 10%, transparent);
+  color: inherit;
+}
+.clu-tidy-preview-apply {
+  background: var(--accent);
+  color: #fff;
+}
+@keyframes clu-tidy-preview-in {
+  from {
+    opacity: 0;
+    transform: translateY(-6px) scale(0.98);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .clu-tidy-preview {
+    animation: none;
+  }
 }

@@ -16,8 +16,8 @@ class WebContents;
 
 namespace clu {
 
-// Keeps one of Rio's own WebContents (the frame, overlay, passive and under-Peek WebUIs) at 100% (docs/chromium/
-// ui-polish.md), so the sidebar never zooms. Each primary main frame gets a temporary zoom level of 0,
+// Keeps one of Rio's own WebContents (the frame, overlay, passive and under-Peek WebUIs) at 100%, so the sidebar
+// never zooms. Each primary main frame gets a temporary zoom level of 0,
 // which HostZoomMap prefers over a level saved for the WebUI's host and over the profile's default zoom, and any later
 // change to it is put back. Pinch and double-tap zoom gestures are dropped before they reach the renderer. Page zoom
 // (Cmd+plus, Cmd+minus, Cmd+0, pinch over the page) keeps acting on the page's own WebContents.

@@ -1,4 +1,4 @@
-// Clu's look (milestone M11, docs/chromium/m11.md): its design values, in one place. Where a number scales with a
+// Clu's look: its design values, in one place. Where a number scales with a
 // user setting (sidebar width, window size, space colors, grain, favorites column count), the rule behind it is
 // kept instead (insets, anchors to an edge, ratios).
 //
@@ -249,7 +249,7 @@ export const LOOK = {
     menuCloseMs: 190
   },
   /** Fixed colors (light, dark). The dark popover, command bar and Peek buttons are a neutral gray of the dark
-   *  window (docs/chromium/ui-polish.md). */
+   *  window. */
   color: {
     light: {
       accent: rgba(0x90, 0x95, 0xfb),
@@ -367,7 +367,7 @@ export function cssLinear(curve: readonly (readonly [number, number])[]): string
   return `linear(${curve.map(([t, p], i) => (i === 0 || i === curve.length - 1 ? trim(p) : `${trim(p)} ${trim((t / end) * 100)}%`)).join(', ')})`
 }
 
-/** The tokens.css variables M11 owns, as the CSS text each must hold (light set; `dark` for the dark overrides). */
+/** The tokens.css variables this file owns, as the CSS text each must hold (light set; `dark` for the dark overrides). */
 export function cssTokens(mode: 'light' | 'dark'): Record<string, string> {
   const c = LOOK.color[mode]
   const colorVars = Object.fromEntries(

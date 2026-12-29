@@ -183,6 +183,20 @@ describe('CommandBar', () => {
 // The Ask row sits third, inside a run of tabs: the two runs of one group get distinct keys (a repeated React key
 // left a stale row on screen).
 describe('groups', () => {
+  it.each([false, true])('opens the assistant menu from the Ask row without a render loop (Library search %s)', async (library) => {
+    const stub = installBar({ history: [] })
+    render(<CommandBar instance={instance} windowId={WIN} />)
+    const state = barState()
+    state.settings.global = { ...state.settings.global, 'ai.askRow': true, 'beta.librarySearch': library }
+    stub.push(state)
+    const field = screen.getByRole('combobox')
+    type(field, 'hello')
+    await waitFor(() => expect(field).toHaveValue('hello'))
+    fireEvent.keyDown(field, { key: 'Tab' })
+    fireEvent.keyDown(field, { key: 'ArrowDown', altKey: true })
+    expect(await screen.findByRole('menu', { name: 'Assistant' })).toBeInTheDocument()
+  })
+
   it('keys a second run of a group apart', () => {
     const g = (group: string) => ({ group }) as { group: 'top' | 'tabs' | 'ask' }
     expect(groups([g('top'), g('tabs'), g('ask'), g('tabs'), g('tabs')])).toEqual([

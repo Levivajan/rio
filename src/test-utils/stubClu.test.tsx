@@ -1,4 +1,4 @@
-// Proves the renderer project (quality Q1): jsdom, jest-dom matchers, and a window.clu stub built from the contract.
+// Proves the renderer project: jsdom, jest-dom matchers, and a window.clu stub built from the contract.
 import { act, render, screen } from '@testing-library/react'
 import { useEffect, useState } from 'react'
 import { describe, expect, it } from 'vitest'

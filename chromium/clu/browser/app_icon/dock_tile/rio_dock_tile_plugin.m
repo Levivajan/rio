@@ -1,6 +1,6 @@
 // Copyright 2026 The Rio Authors. All rights reserved.
 
-// Rio's Dock tile plug-in (docs/chromium/icons.md), Contents/PlugIns/RioDockTile.docktileplugin, named by the app's
+// Rio's Dock tile plug-in, Contents/PlugIns/RioDockTile.docktileplugin, named by the app's
 // NSDockTilePlugIn key. The Dock loads it into its own process and asks it for the tile while Rio is closed; while Rio
 // runs, the browser's NSApp.applicationIconImage shows instead. It reads the alternate icon Rio saved under clu.appIcon
 // in Rio's user defaults and shows that icon's PNG from its own Resources, or the bundle's icon when there is none.

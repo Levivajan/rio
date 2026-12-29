@@ -1,13 +1,12 @@
 diff --git a/chrome/browser/resources/settings/people_page/people_page_index.html.ts b/chrome/browser/resources/settings/people_page/people_page_index.html.ts
-index 06356e33789142252d22d95c0f6ba5849b3e86a5..3da4d18f478385a434370189229c9d90da3384be 100644
+index a44244731de69cd24cb9390ca9b85735649f985b..18876d43e3b2538412c2822cf8768bbdbaf05428 100644
 --- a/chrome/browser/resources/settings/people_page/people_page_index.html.ts
 +++ b/chrome/browser/resources/settings/people_page/people_page_index.html.ts
-@@ -14,33 +14,12 @@ export function getHtml(this: SettingsPeoplePageIndexElement) {
+@@ -14,15 +14,6 @@ export function getHtml(this: SettingsPeoplePageIndexElement) {
        route-path="${this.routes_.PEOPLE.path}">
    </settings-people-page>
  
--  <settings-sync-page slot="view" id="sync"
--      data-parent-view-id="parent"
+-  <settings-sync-page slot="view" id="sync" data-parent-view-id="parent"
 -      route-path="${this.routes_.SYNC.path}">
 -  </settings-sync-page>
 -
@@ -17,22 +16,23 @@ index 06356e33789142252d22d95c0f6ba5849b3e86a5..3da4d18f478385a434370189229c9d90
 -  </settings-sync-controls-page>
 -
  <if expr="not is_chromeos">
-    <settings-manage-profile slot="view" id="manageProfile"
-        data-parent-view-id="parent"
-        route-path="${this.routes_.MANAGE_PROFILE.path}">
-    </settings-manage-profile>
+   <settings-manage-profile slot="view" id="manageProfile"
+       data-parent-view-id="parent"
+@@ -30,6 +21,9 @@ export function getHtml(this: SettingsPeoplePageIndexElement) {
+   </settings-manage-profile>
  </if>
--
--  ${this.replaceSyncPromosWithSignInPromos_ ? html`
--    <settings-account-page slot="view" id="account"
--        data-parent-view-id="parent"
--        route-path="${this.routes_.ACCOUNT.path}">
--    </settings-account-page>
--    <settings-google-services-page slot="view" id="googleServices"
--        data-parent-view-id="parent"
--        route-path="${this.routes_.GOOGLE_SERVICES.path}">
--    </settings-google-services-page>
--  ` : ''}
+ 
++  <!-- Clu: no Google account, sync or Google services pages; route.ts drops
++       their routes. -->
++  ${this.routes_.ACCOUNT ? html`
+   <settings-account-page slot="view" id="account" data-parent-view-id="parent"
+       route-path="${this.routes_.ACCOUNT.path}">
+   </settings-account-page>
+@@ -43,6 +37,7 @@ export function getHtml(this: SettingsPeoplePageIndexElement) {
+         route-path="${this.routes_.DEVICE_TAB_VISIBILITY.path}">
+     </settings-device-tab-visibility-page>
+   ` : ''}
++  ` : ''}
  </cr-view-manager>
  <!--_html_template_end_-->`;
  }

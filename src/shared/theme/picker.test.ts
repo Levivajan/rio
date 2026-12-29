@@ -3,7 +3,7 @@ import { parseSpaceTheme } from './schema'
 import { THEME_PRESETS, hexToRgb, hslToRgb, rgbToHsl } from './space'
 import {
   CANVAS, DIAL, HANDLE_LIMIT, WHEEL_LIGHTNESS, PICKER_GAP, PICKER_MARGIN, PICKER_SIZE, SLIDER, SWATCHES, SWATCH_PAGES, WHEEL_RADIUS,
-  addColor, canvasToColor, colorToCanvas, dialAngle, dialValue, handleFill, harmony, moveColor, nudge, placePicker,
+  addColor, canvasToColor, cycleNoise, colorToCanvas, dialAngle, dialValue, handleFill, harmony, moveColor, nudge, placePicker,
   removeColor, sameTheme, sliderValue, sliderX, snap, step, swatchColor, swatchLabel, swatchMatches, thumbSize, throttle, waveAmplitude, wavePath
 } from './picker'
 import type { SpaceTheme } from './types'
@@ -154,24 +154,28 @@ describe('intensity and grain steps', () => {
     for (let i = 0; i < 20; i++) v = step(v, 1)
     expect(v).toBe(1)
   })
-  it('the grain dial turns clockwise from the top, continuously, its scale leaving 15 degrees each side of the top', () => {
-    expect(dialAngle(0)).toBe(15)
+  it('the grain dial turns clockwise from 12 o\'clock, continuously, its scale leaving 15 degrees before the top', () => {
+    // The least grain (an untouched space) sits at 12 o'clock.
+    expect(dialAngle(0)).toBe(0)
     expect(dialAngle(1)).toBe(345)
-    expect(dialAngle(0.5)).toBe(180)
-    expect(dialValue(0, 10)).toBe(0.5)
-    expect(dialValue(10, 0)).toBe(0.227)
+    expect(dialAngle(0.5)).toBe(172.5)
+    expect(dialValue(0, 10)).toBe(0.522)
+    expect(dialValue(10, 0)).toBe(0.261)
+    expect(dialValue(0, -10)).toBe(0)
     const at = (deg: number) => dialValue(Math.sin((deg * Math.PI) / 180), -Math.cos((deg * Math.PI) / 180))
     // Continuous: one degree moves it, no 18 degree dots.
     expect(at(100)).not.toBe(at(101))
     expect(at(dialAngle(0.3))).toBe(0.3)
-    expect(at(338)).toBeCloseTo(0.979, 3)
+    expect(at(338)).toBeCloseTo(0.98, 3)
     expect(dialValue(0, 0, 0.4)).toBe(0.4)
     expect(dialValue(Number.NaN, 1, 0.4)).toBe(0.4)
   })
   it('wraps past the end of the scale straight back to the least grain', () => {
     const at = (deg: number) => dialValue(Math.sin((deg * Math.PI) / 180), -Math.cos((deg * Math.PI) / 180))
     expect(at(356)).toBe(0)
-    expect(at(14)).toBe(0)
+    // 12 o'clock is the least grain; just past it the scale has barely begun.
+    expect(at(0)).toBe(0)
+    expect(at(14)).toBeLessThan(0.05)
     expect(at(344)).toBeGreaterThan(0.99)
   })
 })
@@ -215,10 +219,17 @@ describe('colors', () => {
     // No color yet: + starts from the default main color.
     expect(addColor({ ...theme(1), colors: [] }).colors).toHaveLength(1)
   })
+  it('Cycles the noise texture through all four and back to the first; junk reads as the first', () => {
+    expect([undefined, 0, 1, 2, 3].map(cycleNoise)).toEqual([1, 1, 2, 3, 0])
+    expect([-1, 4, 1.5, Number.NaN].map(cycleNoise)).toEqual([1, 1, 1, 1])
+  })
   it('compares themes by value', () => {
     expect(sameTheme(theme(2), theme(2))).toBe(true)
     expect(sameTheme(theme(2), theme(3))).toBe(false)
     expect(sameTheme(theme(2), { ...theme(2), grain: 0.05 })).toBe(false)
+    // No noise is texture 0.
+    expect(sameTheme(theme(2), { ...theme(2), noise: 0 })).toBe(true)
+    expect(sameTheme(theme(2), { ...theme(2), noise: 1 })).toBe(false)
     expect(THEME_PRESETS.filter((p) => sameTheme(p.theme, THEME_PRESETS[1]?.theme as SpaceTheme))).toHaveLength(1)
   })
 })

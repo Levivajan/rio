@@ -9,9 +9,9 @@
 
 class GURL;
 
-// The site a blocking exception or a Site tweak belongs to (src/shared/site.ts, docs/plan/08-extensions.md "Site
-// key"): the lowercase host of an http or https URL with one leading "www." removed. Everything else (about:blank,
-// chrome:, chrome-extension:, file:, junk) has no site, and neither exceptions nor tweaks apply to it.
+// The site a blocking exception or a Site tweak belongs to (src/shared/site.ts): the lowercase host of an http or
+// https URL with one leading "www." removed. Everything else (about:blank, chrome:, chrome-extension:, file:, junk)
+// has no site, and neither exceptions nor tweaks apply to it.
 namespace clu {
 
 // URLs longer than this have no site (siteKey refuses strings over 32 KiB).
@@ -27,6 +27,9 @@ bool HostMatchesDomain(std::string_view host, std::string_view domain);
 
 // Developer Mode: local state, a dictionary of site key to on or off for the sites the user switched.
 inline constexpr char kCluDevModeSitesPref[] = "clu.dev_mode_sites";
+
+// The same for Refresh Without Cache, which holds in every site it is on for (clu_dev_mode.h).
+inline constexpr char kCluNoCacheSitesPref[] = "clu.no_cache_sites";
 
 // A site without a stored choice is in Developer Mode when it is local: localhost, *.localhost, 127.0.0.1, [::1].
 bool DevModeDefault(std::string_view site);

@@ -15,6 +15,10 @@
   white-space: nowrap;
   text-overflow: ellipsis;
 }
+.clu-watched-page > .clu-input {
+  flex: 0 1 150px;
+  min-width: 90px;
+}
 .clu-site-tweaks-scrim {
   position: fixed;
   inset: 0;

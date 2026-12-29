@@ -68,6 +68,31 @@ int EffectiveSidebarWidth(int stored, int window_width) {
   return std::min(max, StoredSidebarWidth(stored));
 }
 
+TitlebarReveal MeasureTitlebarReveal(float menu_bar_bottom,
+                                     std::optional<float> button_center,
+                                     double reveal,
+                                     float menu_bar_height) {
+  const auto points = [](float value) {
+    return std::isfinite(value)
+               ? static_cast<int>(std::lround(std::clamp(value, 0.f, 200.f)))
+               : 0;
+  };
+  // The row moves by the menu bar's bottom edge, the bar window's top. The window keeps Rio's titlebar height on
+  // the bar, so the buttons center kTrafficLightCenterY below that edge, on the moved row's controls. A card under
+  // them clears their row, as far below their center as the menu bar's edge is above it (Rio's 47.5 pt row).
+  const int buttons_row = points(button_center && std::isfinite(menu_bar_bottom)
+                                     ? 2 * *button_center - menu_bar_bottom
+                                     : menu_bar_bottom);
+  // Mid-slide the menu bar leads the bar window: the row follows the menu bar's own edge.
+  const bool sliding = std::isfinite(reveal) && reveal > 0 && reveal < 1 &&
+                       std::isfinite(menu_bar_height) && menu_bar_height > 0;
+  const int row_shift =
+      sliding ? points(static_cast<float>(reveal) * menu_bar_height)
+              : points(menu_bar_bottom);
+  return TitlebarReveal{.row_shift = row_shift,
+                        .bar_bottom = std::max(row_shift, buttons_row)};
+}
+
 ShellLayout ComputeShellLayout(const gfx::Size& content_size,
                                const ChromeState& chrome) {
   const int width = NonNegative(content_size.width());
@@ -95,9 +120,14 @@ ShellLayout ComputeShellLayout(const gfx::Size& content_size,
     return layout;
   }
 
+  // With no sidebar row to hold the window buttons on macOS's revealed full-screen bar (sidebar hidden or
+  // focus mode), the card moves down by exactly what the bar covers, the menu bar and the buttons' row, at each step.
+  const int reveal_top = std::clamp(chrome.titlebar_cover, 0, 200);
+
   if (chrome.focus_mode) {
-    layout.page_rect = gfx::Rect(kFocusGutter, 0,
-                                 NonNegative(width - kFocusGutter), height);
+    layout.page_rect =
+        gfx::Rect(kFocusGutter, reveal_top, NonNegative(width - kFocusGutter),
+                  NonNegative(height - reveal_top));
     layout.hot_zone = gfx::Rect(0, 0, std::min(kFocusGutter, width), height);
     layout.radius = 0;
     layout.traffic_lights = false;
@@ -107,11 +137,18 @@ ShellLayout ComputeShellLayout(const gfx::Size& content_size,
   // Toolbar mode and the Developer Mode strip move the card down under the band (focus mode has neither).
   const int top =
       kCardInset + (chrome.toolbar || chrome.dev_strip ? kToolbarHeight : 0);
-  const int inner_height = NonNegative(height - top - kCardInset);
   if (chrome.sidebar_hidden) {
-    layout.page_rect = gfx::Rect(kCardInset, top,
-                                 NonNegative(width - kCardInset * 2),
-                                 inner_height);
+    // Toolbar mode's band and the Developer Mode strip sit under the bar, so the card moves down by the band too. The
+    // floating sidebar's row holds the window buttons, so under it the card moves by the row shift alone.
+    const int hidden_top =
+        chrome.sidebar_peeking
+            ? top + std::clamp(chrome.titlebar_reveal, 0, 200)
+            : std::max(top, reveal_top + (chrome.toolbar || chrome.dev_strip
+                                              ? kToolbarHeight
+                                              : 0));
+    layout.page_rect =
+        gfx::Rect(kCardInset, hidden_top, NonNegative(width - kCardInset * 2),
+                  NonNegative(height - hidden_top - kCardInset));
     // x 0 to kPeekZoneX inclusive: the rect's right edge is exclusive.
     layout.hot_zone =
         gfx::Rect(0, 0, std::min(kPeekZoneX + 1, width), height);
@@ -120,10 +157,14 @@ ShellLayout ComputeShellLayout(const gfx::Size& content_size,
     return layout;
   }
 
-  // The sidebar's own right padding supplies the gap on the card's left.
+  // The sidebar's own right padding supplies the gap on the card's left. Its column moves down by the bar's row shift
+  // (the menu bar's height), and the card, with toolbar mode's band or the Developer Mode strip over it, moves down by
+  // the same shift, so the menu bar covers none of it.
+  const int docked_top = top + std::clamp(chrome.titlebar_reveal, 0, 200);
   layout.page_rect = gfx::Rect(
-      layout.effective_width, top,
-      NonNegative(width - layout.effective_width - kCardInset), inner_height);
+      layout.effective_width, docked_top,
+      NonNegative(width - layout.effective_width - kCardInset),
+      NonNegative(height - docked_top - kCardInset));
   layout.hot_zone = std::nullopt;
   layout.radius = kCardRadius;
   layout.traffic_lights = true;
@@ -185,6 +226,16 @@ std::optional<gfx::Rect> DownloadsButtonAnchor(
     return std::nullopt;
   }
   return *button;
+}
+
+gfx::Rect SplitHandleRect(const gfx::Size& area, bool side_by_side) {
+  if (area.IsEmpty()) {
+    return gfx::Rect();
+  }
+  const gfx::Size pill = side_by_side ? gfx::Size(2, 24) : gfx::Size(24, 2);
+  return gfx::Rect((area.width() - pill.width()) / 2,
+                   (area.height() - pill.height()) / 2, pill.width(),
+                   pill.height());
 }
 
 }  // namespace clu

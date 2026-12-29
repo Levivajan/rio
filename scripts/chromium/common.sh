@@ -1,5 +1,5 @@
 # shellcheck shell=bash disable=SC2034
-# Shared by scripts/chromium/*.sh (docs/chromium/PLAN.md 2.3). Sourced, never run.
+# Shared by scripts/chromium/*.sh. Sourced, never run.
 # CLU_CHROMIUM_ROOT is the gclient root (it holds .gclient, depot_tools and src). CLU_CHROMIUM_SRC overrides src alone.
 
 REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
@@ -22,7 +22,7 @@ say() {
 pinned_version() {
   local v
   v=$(tr -d '[:space:]' <"$CHROMIUM_DIR/VERSION")
-  [[ "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "chromium/VERSION holds '$v', expected a tag like 158.0.8127.18"
+  [[ "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "chromium/VERSION holds '$v', expected a tag like 160.0.8195.45"
   printf '%s\n' "$v"
 }
 
@@ -52,11 +52,11 @@ use_depot_tools() {
 }
 
 use_xcode() {
-  [[ -d "$XCODE_DEVELOPER_DIR" ]] || die "Xcode is not at $XCODE_DEVELOPER_DIR (PLAN 3.1 step 1)"
+  [[ -d "$XCODE_DEVELOPER_DIR" ]] || die "Xcode is not at $XCODE_DEVELOPER_DIR"
   export DEVELOPER_DIR="$XCODE_DEVELOPER_DIR"
 }
 
-# ---- self-signed code signing (docs/chromium/m12.md section 7) -------------------------------------------------------
+# ---- self-signed code signing -------------------------------------------------------
 # A self-signed identity (CLU_SIGN_IDENTITY) in its own keychain (CLU_SIGN_KEYCHAIN, its password in keychain-password
 # beside it) gives every build the same designated requirement, so macOS keeps treating an update as the same app.
 # codesign finds an identity only in a keychain on its search list, which it reads from
@@ -94,12 +94,25 @@ SIGN_IDENTIFIER=${CLU_SIGN_IDENTIFIER:-$BUNDLE_ID}
 [[ "$BUNDLE_ID" =~ ^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$ ]] || die "CLU_BUNDLE_ID '$BUNDLE_ID' is not a reverse-DNS bundle id"
 [[ "$SIGN_IDENTIFIER" =~ ^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$ ]] ||
   die "CLU_SIGN_IDENTIFIER '$SIGN_IDENTIFIER' is not a reverse-DNS identifier"
+# A bundle id with no signing identifier signs with the bundle id and moves the designated requirement off the one the
+# released builds carry (a package.env written before CLU_SIGN_IDENTIFIER existed): set both or neither.
+require_identity_pair() {
+  [[ -z "${CLU_BUNDLE_ID:-}" || -n "${CLU_SIGN_IDENTIFIER:-}" ]] ||
+    die "CLU_BUNDLE_ID is set but CLU_SIGN_IDENTIFIER is not (environment or ${CLU_PACKAGE_ENV:-$HOME/.clu/package.env}): set the signing identifier the released builds carry"
+}
+# A release carries the official identity: both keys set and no placeholder bundle id.
+require_release_identity() {
+  require_identity_pair
+  [[ -n "${CLU_BUNDLE_ID:-}" && -n "${CLU_SIGN_IDENTIFIER:-}" ]] ||
+    die "a release needs CLU_BUNDLE_ID and CLU_SIGN_IDENTIFIER (environment or ${CLU_PACKAGE_ENV:-$HOME/.clu/package.env})"
+  [[ "$BUNDLE_ID" != org.example.* ]] || die "the bundle id '$BUNDLE_ID' is the tree's placeholder, not a release's (CLU_BUNDLE_ID)"
+}
 # Whether $1 is this build's bundle id or one of its suffixed variants (.test, .sparkle-smoke).
 is_rio_id() { [[ "$1" == "$BUNDLE_ID" || "$1" == "$BUNDLE_ID".* ]]; }
 
 # Sparkle, thinned to arm64, into an app (it loads it at run time, clu_sparkle_update_driver_mac.mm), and the update
 # keys into its Info.plist: with a feed, the feed, the EdDSA public key and quiet automatic updates; without one, no
-# update keys, so the app carries Sparkle and never checks (docs/chromium/m12.md).
+# update keys, so the app carries Sparkle and never checks.
 embed_sparkle() { # app sparkle-dir feed public-key
   local app=$1 sparkle=$2 feed=$3 public_key=$4 info="$1/Contents/Info.plist" k
   rm -rf "$app/Contents/Frameworks/Sparkle.framework"
@@ -215,8 +228,20 @@ use_test_bundle_id() { # app
   [[ "$app" != "${RIO_APPS:-$HOME/Applications}/"* ]] || die "refusing to change the installed Rio ($app)"
   [[ "$(plutil -extract CFBundleIdentifier raw -o - "$info")" == "$BUNDLE_ID" ]] || return 0
   plutil -replace CFBundleIdentifier -string "$RIO_TEST_ID" "$info"
-  codesign --force --deep --preserve-metadata=entitlements --sign - "$app" >/dev/null 2>&1 ||
+  # A Developer ID app carries restricted entitlements (its application identifier, team, keychain group) that only
+  # its provisioning profile grants, for the real bundle id. An ad-hoc copy under the test id keeps neither, so macOS
+  # would kill it at launch: the profile goes and the outer app is signed again with the rest of its entitlements.
+  local ents
+  ents=$(mktemp -d "${TMPDIR:-/tmp}/rio-test-ents.XXXXXX")
+  rm -f "$app/Contents/embedded.provisionprofile"
+  codesign -d --entitlements - --xml "$app" >"$ents/signed.plist" 2>/dev/null || : >"$ents/signed.plist"
+  codesign --force --deep --preserve-metadata=entitlements --sign - "$app" >/dev/null 2>&1 &&
+    node "$REPO/scripts/chromium/entitlements.mjs" unrestricted --in "$ents/signed.plist" --out "$ents/test.plist" &&
+    codesign --force --entitlements "$ents/test.plist" --sign - "$app" >/dev/null 2>&1 || {
+    rm -rf "$ents"
     die "could not sign the test copy $app"
+  }
+  rm -rf "$ents"
 }
 
 # Unregisters from LaunchServices every Rio.app outside ~/Applications (out/Dev, out/Release, test copies),

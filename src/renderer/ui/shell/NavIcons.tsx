@@ -15,6 +15,13 @@ export const ToolbarReloadIcon = (p: SVGProps<SVGSVGElement>) => (
     <path d="m8.2 1.55 3 3-3 3" />
   </svg>
 )
+/** Reload while the site's Refresh Without Cache is on: two arrows round the circle. */
+export const HardReloadIcon = (p: SVGProps<SVGSVGElement>) => (
+  <svg {...base} width={18} height={18} viewBox="0 0 18 18" {...p}>
+    <path d="M3.76 12.03A6.05 6.05 0 0 1 9 2.95M14.24 5.97A6.05 6.05 0 0 1 9 15.05" />
+    <path d="m8.4 .75 2.2 2.2-2.2 2.2M9.6 12.85l-2.2 2.2 2.2 2.2" />
+  </svg>
+)
 /** The pill's link icon at 14.7 pt: the
  *  scaffold's link scaled 1.29 about the center of its 16 box, stroke kept at 1.6. */
 export const CopyLinkIcon = (p: SVGProps<SVGSVGElement>) => (
@@ -27,7 +34,7 @@ export const CopyLinkIcon = (p: SVGProps<SVGSVGElement>) => (
 )
 /** The copy button's ✓ for a second after a copy. */
 export const CheckIcon = (p: SVGProps<SVGSVGElement>) => (
-  <svg {...base} {...p}><path d="m3.5 8.5 3 3 6-7" /></svg>
+  <svg {...base} {...p}><path d="m3.5 8.5 3 3 6-7" pathLength={1} /></svg>
 )
 /** The narrow top row's "...": three 2.5 pt dots on a 5 pt pitch. */
 export const MoreIcon = (p: SVGProps<SVGSVGElement>) => (

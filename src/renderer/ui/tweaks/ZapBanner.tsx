@@ -1,4 +1,4 @@
-// Zap banner at the bottom of the sidebar (docs/plan/08-extensions.md F11): shows while the window's
+// Zap banner at the bottom of the sidebar: shows while the window's
 // active tab is in zap mode, with the site's hidden count, the last result, Undo and Done.
 import { invoke } from '../../common/invoke'
 import { useCluState, useWindowId } from '../../common/useCluState'

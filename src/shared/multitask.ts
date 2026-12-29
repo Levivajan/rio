@@ -11,7 +11,7 @@ export interface PeekSurfaceProps { closing?: PeekClosingFrame }
 export const PEEK_NAV_ACTIONS = ['back', 'forward', 'reload', 'hardReload', 'stop'] as const
 export type PeekNavAction = (typeof PEEK_NAV_ACTIONS)[number]
 
-// Mini window (05 Mini window, decisions 27 and 37).
+// Mini window.
 /** Toolbar height and the page card's gutter, in DIP. The page card sits under the toolbar. */
 export const MINI_TOOLBAR_H = 36
 export const MINI_INSET = 8
@@ -23,16 +23,19 @@ export const MINI_PROMPT_INSET = 20
 /** Each further Mini window opens this far down and right of the previous one. */
 export const MINI_CASCADE = 22
 export const miniCapToast = (open: number) => `Opened in a tab: ${open} Mini windows are open`
-/** The confirm strip under the toolbar when the target space uses another profile (05 Moving to a space). */
+/** The confirm strip under the toolbar when the target space uses another profile. */
 export const MINI_CONFIRM_H = 40
+/** The Developer Mode strip under them, as tall as a main window's. */
+export const MINI_DEV_STRIP_H = 38
 export const miniConfirmText = (space: string) => `${space} uses a different profile. Logins and form data won't carry over.`
-/** A Mini window nobody has typed in, clicked or focused for this long closes and archives its page (decision 54). */
+/** A Mini window nobody has typed in, clicked or focused for this long closes and archives its page. */
 export const MINI_IDLE_MS = 6 * 60 * 60 * 1000
 
-/** Bounds of the Mini window's page view inside a content area of `size`; the confirm strip pushes it down. */
-export function miniPageRect(size: { width: number; height: number }, confirming = false): Rect {
+/** Bounds of the Mini window's page view inside a content area of `size`; the confirm and Developer Mode strips push it
+ *  down. */
+export function miniPageRect(size: { width: number; height: number }, confirming = false, devStrip = false): Rect {
   const w = Number.isFinite(size.width) ? Math.max(0, Math.round(size.width)) : 0
   const h = Number.isFinite(size.height) ? Math.max(0, Math.round(size.height)) : 0
-  const top = MINI_TOOLBAR_H + (confirming ? MINI_CONFIRM_H : 0)
+  const top = MINI_TOOLBAR_H + (confirming ? MINI_CONFIRM_H : 0) + (devStrip ? MINI_DEV_STRIP_H : 0)
   return { x: MINI_INSET, y: top, width: Math.max(0, w - MINI_INSET * 2), height: Math.max(0, h - top - MINI_INSET) }
 }

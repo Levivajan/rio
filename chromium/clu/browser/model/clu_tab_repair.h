@@ -11,7 +11,7 @@
 
 #include "clu/browser/model/clu_tab_node.h"
 
-// Load-time repair of tab_nodes rows (src/main/tabs/tabStore.repair.ts, docs/plan/02-tabs.md "Junk input"). Pure:
+// Load-time repair of tab_nodes rows (src/main/tabs/tabStore.repair.ts). Pure:
 // rows in, a valid tree out. CluStore applies the result in one transaction and logs one line per repair kind. A
 // corrupt row never stops startup.
 namespace clu {
@@ -42,6 +42,8 @@ struct RawTabRow {
   std::optional<double> last_active_at;
   std::optional<double> created_at;
   std::optional<std::string> custom_icon;
+  std::optional<std::string> group_id;
+  std::optional<std::string> container_id;
 };
 
 struct RepairResult {

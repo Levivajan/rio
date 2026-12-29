@@ -1,4 +1,4 @@
-/* Archive panel (02-tabs F7, design.md rows). */
+/* Archive panel. */
 .clu-archive {
   flex: 1;
   min-height: 0;
@@ -169,7 +169,7 @@
   overflow: hidden;
   clip-path: inset(50%);
 }
-/* Restore and delete reserve no width at rest and fade in on hover or keyboard focus (design.md section 2). */
+/* Restore and delete reserve no width at rest and fade in on hover or keyboard focus. */
 .clu-archive-row .clu-tooltip-anchor {
   display: none;
 }
@@ -196,6 +196,41 @@
   background: var(--active-surface);
   box-shadow: var(--shadow-1);
   color: var(--ink);
+}
+/* The ring while files download: it fills clockwise; with no known size a quarter turns; paused it dims. */
+.clu-archive-button {
+  position: relative;
+}
+.clu-download-ring {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 28px;
+  height: 28px;
+  margin: -14px 0 0 -14px;
+  overflow: visible;
+  pointer-events: none;
+}
+.clu-download-ring-track {
+  stroke: color-mix(in srgb, var(--ink) 12%, transparent);
+}
+.clu-download-ring-fill {
+  stroke: var(--accent);
+  transition: stroke-dashoffset var(--t-slow) linear;
+}
+.clu-download-ring[data-state='paused'] {
+  opacity: 0.5;
+}
+.clu-download-ring[data-state='unknown'] {
+  animation: clu-download-ring-turn 1.4s linear infinite;
+}
+@keyframes clu-download-ring-turn {
+  to {
+    transform: rotate(360deg);
+  }
+}
+:root[data-reduced-motion='true'] .clu-download-ring {
+  animation: none;
 }
 /* The library glyph rests as a closed box. Hover, or the Library opening from it, tips the lid open and
    brings out the sparkles; leaving closes it again. */
@@ -422,6 +457,8 @@
 .clu-library-rail-foot {
   display: flex;
   align-items: center;
+  /* Share Rio centered at rail x 89.25: 8 + 28 + 39.25 + 14. */
+  gap: 39.25px;
   height: 50px;
   flex: none;
 }

@@ -1,0 +1,178 @@
+# Copyright 2026 The Rio Authors. All rights reserved.
+
+import("//build/config/mac/mac_sdk.gni")
+
+# Rio on macOS beyond its windows: Spotlight, Focus filters, the menu bar extra, App
+# Intents for Shortcuts and Siri, Services and Dock drops, each behind its beta switch. `:rules` is pure and covered by
+# clu_unittests; `:focus` holds the Focus filter for the window state; `:system` is the service and the Mac glue.
+
+source_set("rules") {
+  sources = [
+    "clu_system_rules.cc",
+    "clu_system_rules.h",
+  ]
+  public_deps = [
+    "//base",
+    "//url",
+  ]
+}
+
+source_set("focus") {
+  sources = [
+    "clu_focus_state.cc",
+    "clu_focus_state.h",
+  ]
+  public_deps = [ ":rules" ]
+}
+
+# General ▸ Open Rio at login: SMAppService's login item for the app itself.
+source_set("open_at_login") {
+  sources = [
+    "clu_open_at_login.cc",
+    "clu_open_at_login.h",
+    "clu_open_at_login_mac.mm",
+  ]
+  public_deps = [ "//base" ]
+  deps = [ "//content/public/common" ]
+  frameworks = [
+    "Foundation.framework",
+    "ServiceManagement.framework",
+  ]
+}
+
+# The app controller patch's hooks (clu_system_hooks.h), implemented in :system.
+source_set("hooks") {
+  public = [ "clu_system_hooks.h" ]
+}
+
+source_set("system") {
+  sources = [
+    "clu_system_hooks.h",
+    "clu_system_service.cc",
+    "clu_system_service.h",
+  ]
+  public_deps = [
+    ":focus",
+    ":rules",
+    "//base",
+    "//clu/browser/settings:service",
+    "//clu/browser/spaces:service",
+  ]
+  deps = [
+    "//chrome/browser/download",
+    "//chrome/browser/history",
+    "//chrome/browser/profiles:profile",
+    "//chrome/browser/ui/browser_window",
+    "//chrome/browser/ui/browser_window:create_browser_window",
+    "//chrome/browser/ui/tabs:tab_strip",
+    "//clu/browser/model:model_service",
+    "//clu/browser/settings:registry",
+    "//clu/browser/ui/webui",
+    "//components/history/core/browser",
+    "//components/keyed_service/core",
+    "//components/tabs:public",
+    "//content/public/browser",
+    "//ui/base",
+    "//url",
+  ]
+  if (is_mac) {
+    sources += [ "clu_system_mac.mm" ]
+    deps += [ ":intents" ]
+    frameworks = [
+      "AppKit.framework",
+      "CoreSpotlight.framework",
+      "UniformTypeIdentifiers.framework",
+    ]
+  } else {
+    sources += [ "clu_system_other.cc" ]
+  }
+}
+
+if (is_mac) {
+  _intents_lib = "$target_gen_dir/libRioIntents.a"
+  _intents_header = "$target_gen_dir/RioIntents-Swift.h"
+  _intents_metadata = "$root_out_dir/Metadata.appintents"
+  _intents_swift_libs = "$target_gen_dir/intents_swift_libs"
+
+  action("build_intents") {
+    script = "build_intents.py"
+    sources = [ "clu_intents.swift" ]
+    outputs = [
+      _intents_lib,
+      _intents_header,
+      _intents_metadata,
+    ]
+    args = [
+      rebase_path("clu_intents.swift", root_build_dir),
+      rebase_path(_intents_lib, root_build_dir),
+      rebase_path(_intents_header, root_build_dir),
+      rebase_path(_intents_metadata, root_build_dir),
+      rebase_path("$target_gen_dir/intents_work", root_build_dir),
+      rebase_path(_intents_swift_libs, root_build_dir),
+    ]
+  }
+
+  # The Swift library and the runtime it needs: the OS's Swift libraries through the SDK's stubs, and the toolchain's
+  # back-deployment libraries build_intents.py copied.
+  source_set("intents") {
+    public = [ _intents_header ]
+    public_deps = [ ":build_intents" ]
+    libs = [ _intents_lib ]
+    lib_dirs = [
+      "$mac_sdk_path/usr/lib/swift",
+      _intents_swift_libs,
+    ]
+    ldflags = [ "-Wl,-rpath,/usr/lib/swift" ]
+    frameworks = [
+      "AppIntents.framework",
+      "Foundation.framework",
+    ]
+  }
+
+  # Into Rio.app/Contents/Resources (chrome_app's bundle_deps, patch chrome-BUILD.gn), where macOS reads the intents.
+  bundle_data("intents_bundle_data") {
+    sources = [ _intents_metadata ]
+    outputs = [ "{{bundle_resources_dir}}/{{source_file_part}}" ]
+    public_deps = [ ":build_intents" ]
+  }
+}
+
+source_set("unit_tests") {
+  testonly = true
+  sources = [
+    "clu_open_at_login_unittest.cc",
+    "clu_system_rules_unittest.cc",
+  ]
+  deps = [
+    ":open_at_login",
+    ":rules",
+    "//base/test:test_support",
+    "//testing/gtest",
+  ]
+}
+
+source_set("browser_tests") {
+  testonly = true
+  defines = [ "HAS_OUT_OF_PROC_TEST_RUNNER" ]
+  sources = [ "clu_system_browsertest.mm" ]
+  deps = [
+    ":focus",
+    ":system",
+    "//chrome/browser/profiles:profile",
+    "//chrome/test:test_support",
+    "//clu:test_support_ui",
+    "//clu/browser/model:model_service",
+    "//clu/browser/settings:registry",
+    "//clu/browser/settings:service",
+    "//clu/browser/spaces:service",
+    "//clu/browser/ui/views/frame",
+    "//clu/browser/ui/webui",
+    "//components/download/public/common:public",
+    "//components/keep_alive_registry",
+    "//components/prefs",
+    "//components/tabs:public",
+    "//content/test:test_support",
+    "//net:test_support",
+    "//testing/gtest",
+  ]
+}

@@ -25,7 +25,7 @@ index dce94a0eb7efbdd2a569ddf636695fa090237a42..59341a978d635c7b0586ffe2d20b6eb3
    popped_out_action_ = action_id;
    UpdateIconVisibility(action_id);
 +  // Clu: the toolbar is hidden, so its layout never finishes animating the action out and a queued popup never
-+  // opens; the popup hangs from Clu's anchor instead (docs/chromium/m7.md).
++  // opens; the popup hangs from Clu's anchor instead.
 +  if (clu::GetExtensionPopupAnchorView(browser_, action_id)) {
 +    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
 +        FROM_HERE, std::move(closure));

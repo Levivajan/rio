@@ -16,7 +16,7 @@ describe('Sidebar keychain', () => {
     window.clu = stub.clu
     const base = defaultState()
     // What an older browser published while the entry carried this build's list.
-    const app = { ...base.app, update: { status: 'ready', version: '158.0.8127.19', checkedAt: 1, dismissed: false }, keychainTrust: 'ask' }
+    const app = { ...base.app, update: { status: 'ready', version: '158.0.8127.19', checkedAt: 1, dismissed: false, installing: false }, keychainTrust: 'ask' }
     const state = { ...base, rev: 1, app } as CluState
     render(<Sidebar mode="main" />)
     act(() => stub.push({ kind: 'snapshot', rev: 1, state }))

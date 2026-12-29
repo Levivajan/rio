@@ -1,4 +1,4 @@
-// Command bar ranking (04-command F4 to F6, F11, F14, F15). Pure. Turns the input, the tab index and the history index
+// Command bar ranking. Pure. Turns the input, the tab index and the history index
 // into the top row (what plain Enter does), the Tabs and History groups, the inline completion and, for an empty
 // new-tab input, the recent tabs. Actions and engine suggestions join the list in the overlay.
 import type { CluState } from '../state'
@@ -8,6 +8,7 @@ import { ENGINES, engineById, MAX_SEARCH_QUERY } from '../search/engines'
 import { classifyInput, cleanInput } from './classify'
 import { buildIndex, matchIndex, SCORE_WORD, type CandidateIndex, type Hit, type MatchState, type Range } from './match'
 import { displayUrl } from './normalize'
+import { shortNameUrl, type ShortName } from '../shortNames'
 import type { CommandMode } from '../ipc/command'
 
 export const MAX_TABS = 4
@@ -16,8 +17,11 @@ export const MAX_HISTORY = 4
 export const MAX_EDIT_HISTORY = 3
 /** Tabs an empty Cmd+T lists; the help row makes the fifth (four tabs, then Contact the Team). */
 export const MAX_RECENT = 4
-/** Where the help row's "Contact the Team" goes: Rio's issue tracker. */
-export const CONTACT_URL = 'https://github.com/Levivajan/rio-releases/issues/new'
+/** Where the help row's "Contact the Team" goes: Rio's bug form, the one place every report link opens. */
+export const CONTACT_URL = 'https://github.com/Levivajan/rio/issues/new?template=bug_report.yml'
+/** Settings ▸ Advanced ▸ Command bar. */
+export const RECENT_TABS_KEY = 'commandBar.recentTabs'
+export const THIS_SPACE_ONLY_KEY = 'commandBar.thisSpaceOnly'
 const DAY = 86_400_000
 
 /** One open, pinned or favorite tab of the window's profile. */
@@ -26,9 +30,13 @@ export interface TabEntry {
   spaceId: string | null
   url: string
   title: string
+  /** The name the user gave the tab. */
+  name?: string
   pinned: boolean
   split: boolean
   lastActiveAt: number
+  /** The container it is in; none for the profile's own data. */
+  containerId?: string
 }
 
 /** One history row as the index sync delivers it. Fields may be junk. */
@@ -73,8 +81,8 @@ export interface RankedRow {
   url: string
   titleRanges: Range[]
   urlRanges: Range[]
-  badge?: 'Switch to tab' | 'Switch to split'
-  /** History URL this row came from, for delete (F6). */
+  badge?: 'Switch to tab' | 'Switch to split' | 'Restore'
+  /** History URL this row came from, for delete. */
   historyUrl?: string
 }
 
@@ -82,6 +90,33 @@ export interface Completion {
   /** The whole input after completing: what was typed plus the selected suffix. */
   text: string
   url: string
+}
+
+/** A row the user picked before for a typed text (Chromium's shortcuts database, which history deletion clears too). */
+export interface LearnedPick { text: string; url: string; hits: number }
+
+/** Picks that put a page on the top row: once can be a slip, twice is a habit. */
+export const LEARNED_TOP_HITS = 2
+const MIN_LEARNED_QUERY = 2
+
+/** normalizeForDedupe(url) to its picks, for the picks whose text starts with what is typed. */
+export function learnedFor(picks: readonly LearnedPick[], typed: string): Map<string, number> {
+  const out = new Map<string, number>()
+  const q = typed.trim().toLowerCase()
+  if (q.length < MIN_LEARNED_QUERY) return out
+  for (const p of picks) {
+    if (typeof p?.text !== 'string' || typeof p.url !== 'string' || !(count(p.hits) > 0) || !p.text.toLowerCase().startsWith(q)) continue
+    const norm = normalizeForDedupe(p.url)
+    out.set(norm, (out.get(norm) ?? 0) + count(p.hits))
+  }
+  return out
+}
+
+/** The hits with the picked pages first, most picked first; the rest keep their order. */
+function learnedFirst(hits: readonly Hit[], norms: readonly string[], learned: ReadonlyMap<string, number>): readonly Hit[] {
+  if (learned.size === 0) return hits
+  const of = (h: Hit) => learned.get(norms[h.i] ?? '') ?? 0
+  return [...hits].sort((a, b) => of(b) - of(a))
 }
 
 export interface RankState { tabs: MatchState | null; history: MatchState | null }
@@ -97,8 +132,16 @@ export interface RankInput {
   currentUrl?: string | null
   /** edit-url mode: the target tab's title, for its row. */
   currentTitle?: string | null
-  /** The last edit inserted text at the end of the input outside IME composition (F11). */
+  /** Container the typed page opens in, null for the profile's own data; undefined when any open tab will do. */
+  containerId?: string | null
+  /** The last edit inserted text at the end of the input outside IME composition. */
   complete?: boolean
+  /** What the user picked before for typed texts. */
+  learned?: readonly LearnedPick[]
+  /** The user's short names (Settings, Links). */
+  shortNames?: readonly ShortName[]
+  /** Recent tabs before anything is typed (Settings, Advanced); on when left out. */
+  recentTabs?: boolean
   /** Engine with the e2e origin override, for labels only. */
   engineName?: string
 }
@@ -178,12 +221,14 @@ export function buildTabIndex(entries: readonly TabEntry[], ctx: { activeSpaceId
 
 /**
  * Tabs the bar offers for a window: every tab in the profile of its active space (Today, pinned, favorites). A Today
- * tab its space no longer lists is left out: a Clear that can still be undone takes its tabs off the list first.
+ * tab its space no longer lists is left out: a Clear that can still be undone takes its tabs off the list first. With
+ * Only tabs of this space (Settings, Advanced) the other spaces' tabs are left out too.
  */
-export function tabEntries(state: Pick<CluState, 'tabs' | 'spaces' | 'windows'>, windowId: string): { entries: TabEntry[]; activeSpaceId: string | null; activeTabId: string | null } {
+export function tabEntries(state: Pick<CluState, 'tabs' | 'spaces' | 'windows' | 'settings'>, windowId: string): { entries: TabEntry[]; activeSpaceId: string | null; activeTabId: string | null } {
   const w = state.windows[windowId]
   const activeSpaceId = w?.activeSpaceId ?? null
   const profileId = activeSpaceId ? state.spaces[activeSpaceId]?.profileId : undefined
+  const thisSpaceOnly = state.settings.global[THIS_SPACE_ONLY_KEY] === true
   const entries: TabEntry[] = []
   const today = new Map<string, Set<string>>()
   const listedToday = (spaceId: string, tabId: string) => {
@@ -194,15 +239,18 @@ export function tabEntries(state: Pick<CluState, 'tabs' | 'spaces' | 'windows'>,
   if (profileId !== undefined) {
     for (const t of Object.values(state.tabs)) {
       if (!t || t.profileId !== profileId || typeof t.url !== 'string') continue
+      if (thisSpaceOnly && t.spaceId !== null && t.spaceId !== activeSpaceId) continue
       if (t.section === 'today' && t.spaceId !== null && !listedToday(t.spaceId, t.id)) continue
       entries.push({
         tabId: t.id,
         spaceId: t.spaceId,
         url: t.url,
         title: (t.titleOverride ?? t.title) || '',
+        ...(t.titleOverride ? { name: t.titleOverride } : {}),
         pinned: t.section !== 'today',
         split: t.splitId != null,
-        lastActiveAt: count(t.lastActiveAt)
+        lastActiveAt: count(t.lastActiveAt),
+        ...(t.containerId ? { containerId: t.containerId } : {})
       })
     }
   }
@@ -267,7 +315,7 @@ export const contactRow = (): RankedRow => ({ key: 'help:contact', group: 'help'
 
 const SCHEME_WWW = /^(https?:\/\/)?(www\.)?/i
 
-/** Inline completion (F11): the highest-frecency open tab or completable history row whose URL text starts with what
+/** Inline completion: the highest-frecency open tab or completable history row whose URL text starts with what
  *  was typed. The target is the host while the typed text is inside the host, else the full URL. Shortest
  *  target wins a frecency tie. */
 export function inlineCompletion(typed: string, tabs: TabIndex, history: HistoryIndex): Completion | null {
@@ -311,10 +359,10 @@ export function inlineCompletion(typed: string, tabs: TabIndex, history: History
 }
 
 /** The top row for a URL: switch to the tab that has it open, else the history row, else navigate. */
-function urlRow(url: string, tabs: TabIndex, history: HistoryIndex, engineId: string, engineName: string, viaHistory: boolean, skipTabId: string | null): RankedRow {
+function urlRow(url: string, tabs: TabIndex, history: HistoryIndex, engineId: string, engineName: string, viaHistory: boolean, offered: (i: number) => boolean): RankedRow {
   const norm = normalizeForDedupe(url)
   const t = tabs.byNorm.get(norm)
-  const tab = t === undefined || tabs.entries[t]?.tabId === skipTabId ? null : tabRow(tabs, t, 'top')
+  const tab = t === undefined || !offered(t) ? null : tabRow(tabs, t, 'top')
   if (tab) return tab
   const h = viaHistory ? history.byNorm.get(norm) : undefined
   if (h !== undefined) return historyRow(history, h, 'top', engineId, engineName)
@@ -334,6 +382,16 @@ function topHistory(history: HistoryIndex, skipNorm: string, engineId: string, e
   return best.map((i) => historyRow(history, i, 'history', engineId, engineName))
 }
 
+/** The tab the user named exactly `text`, pinned ones and the active space's first; -1 for none. */
+function namedTab(tabs: TabIndex, text: string, offered: (i: number) => boolean): number {
+  const name = text.toLowerCase()
+  let best = -1
+  tabs.entries.forEach((e, i) => {
+    if (e.name?.trim().toLowerCase() === name && offered(i) && (best < 0 || (tabs.index.boost[i] ?? 0) > (tabs.index.boost[best] ?? 0))) best = i
+  })
+  return best
+}
+
 /** Rows for the input, best first: the top row, then Tabs and History (or Recent tabs for an empty new-tab input). */
 export function rank(input: RankInput, prev: RankState | null = null): RankOutput {
   const { tabs, history, mode } = input
@@ -346,6 +404,7 @@ export function rank(input: RankInput, prev: RankState | null = null): RankOutpu
 
   if (!trimmed) {
     if (mode !== 'new-tab') return none
+    if (input.recentTabs === false) return { ...none, rows: [contactRow()] }
     // Favorites (no space) and the active space's pinned and Today tabs, most recently used first.
     const recent = tabs.entries
       .map((e, i) => ({ e, i }))
@@ -356,7 +415,7 @@ export function rank(input: RankInput, prev: RankState | null = null): RankOutpu
     return { ...none, rows: [...recent, contactRow()] }
   }
 
-  // F2: edit-url mode with the text unchanged reloads. The row reads as the current tab (title only, its favicon);
+  // Edit-url mode with the text unchanged reloads. The row reads as the current tab (title only, its favicon);
   // the most frecent history and Contact the Team follow.
   const current = input.currentUrl ?? null
   if (mode === 'edit-url' && input.targetTabId && current && (trimmed === current || trimmed === displayUrl(current))) {
@@ -368,16 +427,43 @@ export function rank(input: RankInput, prev: RankState | null = null): RankOutpu
   const query = trimmed.replace(/^\?/, '')
   const tabMatch = matchIndex(tabs.index, query, 16, prev?.tabs ?? null)
   const historyMatch = matchIndex(history.index, query, 16, prev?.history ?? null)
-  const completion = input.complete ? inlineCompletion(text, tabs, history) : null
+  const learned = learnedFor(input.learned ?? [], query)
+  const tabHits = learnedFirst(tabMatch.hits, tabs.index.norm, learned)
+  const historyHits = learnedFirst(historyMatch.hits, history.index.norm, learned)
+  let completion = input.complete ? inlineCompletion(text, tabs, history) : null
 
   // Top row, first match wins. An inline completion becomes the input Enter submits, so it goes first.
   const c = classifyInput(text)
   // Edit-url mode never offers the edited tab itself: switching to it would do nothing, so its URL navigates instead.
   const skipTabId = mode === 'edit-url' ? (input.targetTabId ?? null) : null
   const offered = (i: number) => skipTabId === null || tabs.entries[i]?.tabId !== skipTabId
+  // A typed page opens in the container it was typed in: the same site in another one is another account.
+  const sameLogin = (i: number) => offered(i) && (input.containerId === undefined || (tabs.entries[i]?.containerId ?? null) === input.containerId)
   let top: RankedRow | null = null
-  if (completion) top = urlRow(completion.url, tabs, history, engineId, engineName, true, skipTabId)
-  else if (c.kind === 'url') top = urlRow(c.url, tabs, history, engineId, engineName, false, skipTabId)
+  // The whole text is the name the user gave a tab ("gh" on a pinned GitHub): that tab, however short the name. A
+  // space after it searches for the word.
+  const named = c.kind === 'search' ? namedTab(tabs, text, offered) : -1
+  const short = c.kind === 'search' ? shortNameUrl(input.shortNames ?? [], text) : null
+  if (named >= 0) {
+    top = tabRow(tabs, named, 'top', tabMatch.hits.find((hit) => hit.i === named))
+    completion = null
+  } else if (short) {
+    top = urlRow(short, tabs, history, engineId, engineName, true, sameLogin)
+    completion = null
+  } else if (c.kind === 'search') {
+    // The page picked again and again for this text leads, unless a URL was typed.
+    const [habit] = [...learned].filter(([, hits]) => hits >= LEARNED_TOP_HITS).sort((a, b) => b[1] - a[1])
+    const t = habit ? tabs.byNorm.get(habit[0]) : undefined
+    const h = habit ? history.byNorm.get(habit[0]) : undefined
+    if (t !== undefined && sameLogin(t)) top = tabRow(tabs, t, 'top', tabMatch.hits.find((hit) => hit.i === t))
+    else if (h !== undefined) top = historyRow(history, h, 'top', engineId, engineName, historyMatch.hits.find((hit) => hit.i === h))
+    // The field completes to what Enter opens, or not at all.
+    if (top && completion && normalizeForDedupe(completion.url) !== habit?.[0]) completion = null
+  }
+  if (top) {
+    // Found above.
+  } else if (completion) top = urlRow(completion.url, tabs, history, engineId, engineName, true, sameLogin)
+  else if (c.kind === 'url') top = urlRow(c.url, tabs, history, engineId, engineName, false, sameLogin)
   else if (trimmed.length >= 3) {
     // Only a strong word-prefix match on every token switches to a tab; loose hits never take the top row.
     const strong = tabMatch.hits.find((h) => h.strong && h.match >= SCORE_WORD && offered(h.i))
@@ -392,7 +478,7 @@ export function rank(input: RankInput, prev: RankState | null = null): RankOutpu
   const topNorm = top && (top.result.kind === 'navigate' || top.result.kind === 'history' || top.result.kind === 'tab') ? normalizeForDedupe(top.result.url) : null
 
   let added = 0
-  for (const h of tabMatch.hits) {
+  for (const h of tabHits) {
     if (added >= MAX_TABS) break
     if (!offered(h.i)) continue
     const row = tabRow(tabs, h.i, 'tabs', h)
@@ -405,7 +491,7 @@ export function rank(input: RankInput, prev: RankState | null = null): RankOutpu
   // History: tab beats history for the same URL; a past search equal to the typed query or another row is dropped.
   const typedQuery = c.kind === 'search' ? c.query.toLowerCase() : null
   added = 0
-  for (const h of historyMatch.hits) {
+  for (const h of historyHits) {
     if (added >= MAX_HISTORY) break
     const norm = history.index.norm[h.i] ?? ''
     if (tabs.byNorm.has(norm) || norm === topNorm) continue
@@ -433,7 +519,7 @@ export function filterSuggestions(items: readonly string[], text: string, rows: 
   return out
 }
 
-/** Engine suggestions shown under the ranked rows (04-command "Result kinds"). */
+/** Engine suggestions shown under the ranked rows. */
 export const MAX_SUGGESTION_ROWS = 4
 
 /** Search rows for the engine's suggestions, after filterSuggestions, at most MAX_SUGGESTION_ROWS. */

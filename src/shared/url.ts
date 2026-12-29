@@ -71,8 +71,8 @@ export function isAllowedTabUrl(input: string): boolean {
 }
 
 /**
- * Normalized URL for a tab, or null when the URL is not allowed in a tab. clu-file:// counts as Clu's own (platform
- * F10): main opens it with a browser-initiated load, and the navigation guard and popups still keep pages off it.
+ * Normalized URL for a tab, or null when the URL is not allowed in a tab. clu-file:// counts as Clu's own:
+ * main opens it with a browser-initiated load, and the navigation guard and popups still keep pages off it.
  */
 export function tabUrlOrNull(input: string): string | null {
   const c = classifyUrl(input)

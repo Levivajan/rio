@@ -1,4 +1,4 @@
-// Search engine registry (04-command F7, PLAN 7.3). Five built-in engines, all https. With CLU_E2E=1 main passes
+// Search engine registry. Five built-in engines, all https. With CLU_E2E=1 main passes
 // CLU_SEARCH_ORIGIN as the origin override, which replaces every search and suggest origin and keeps the paths.
 
 export const ENGINE_IDS = ['google', 'duckduckgo', 'bing', 'brave', 'ecosia'] as const

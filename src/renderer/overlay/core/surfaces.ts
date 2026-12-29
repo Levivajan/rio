@@ -1,4 +1,4 @@
-// Core overlay surfaces. Lanes register theirs in src/renderer/overlay/<lane>/surfaces.ts.
+// Core overlay surfaces. Modules register theirs in src/renderer/overlay/<module>/surfaces.ts.
 import { ConfirmSurface } from './Confirm'
 import { MenuSurface } from './Menu'
 import { ToastSurface } from './Toast'

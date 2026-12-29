@@ -3,6 +3,7 @@
 #include "clu/browser/importer/clu_import_rules.h"
 
 #include <algorithm>
+#include <utility>
 
 #include "base/i18n/char_iterator.h"
 #include "base/strings/string_util.h"
@@ -104,6 +105,45 @@ bool IsBrokenImportName(std::string_view name) {
   name.remove_prefix(1);
   return std::all_of(name.begin(), name.end(),
                      [](char c) { return base::IsAsciiDigit(c); });
+}
+
+std::string_view ImportSkipReasonName(ImportSkipReason reason) {
+  switch (reason) {
+    case ImportSkipReason::kAddress:
+      return "address";
+    case ImportSkipReason::kLimit:
+      return "limit";
+    case ImportSkipReason::kKind:
+      return "kind";
+    case ImportSkipReason::kUnreadable:
+      return "unreadable";
+  }
+}
+
+void AddSkippedItem(std::vector<ImportSkippedItem>& items,
+                    std::string_view title,
+                    std::string_view fallback,
+                    ImportSkipReason reason) {
+  constexpr size_t kMaxFallback = 200;
+  if (items.size() >= kMaxSkippedItems) {
+    return;
+  }
+  std::string text = ImportTitle(title);
+  if (text.empty()) {
+    text = ImportTitle(fallback.substr(0, kMaxFallback));
+  }
+  if (!text.empty()) {
+    items.push_back({.title = std::move(text), .reason = reason});
+  }
+}
+
+void AppendSkippedItems(std::vector<ImportSkippedItem>& items, std::vector<ImportSkippedItem> more) {
+  for (ImportSkippedItem& item : more) {
+    if (items.size() >= kMaxSkippedItems) {
+      return;
+    }
+    items.push_back(std::move(item));
+  }
 }
 
 }  // namespace clu

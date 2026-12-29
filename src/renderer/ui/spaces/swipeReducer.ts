@@ -1,4 +1,4 @@
-// Two-finger swipe between spaces (docs/plan/03-spaces.md "Sliding animation and swipe", spaces-t4).
+// Two-finger swipe between spaces (spaces-t4).
 // A pure reducer over wheel events and idle ticks, so the gesture is tested with a fake clock.
 //
 // Travel is signed: positive goes toward the next space (wheel deltaX > 0, fingers moving left). DOM wheel events
@@ -8,7 +8,10 @@
 // momentum event from the decaying delta curve or IDLE ms without events ends it. Momentum never moves the panels or feeds the
 // velocity, and after a release the rest of the momentum is swallowed. One gesture state serves the whole sidebar
 // (`sharedSwipe`), so the momentum of the swipe that opens or closes the Library is swallowed by the view that mounts
-// in its place instead of starting a new swipe there.
+// in its place instead of starting a new swipe there. With phases a touch (a new gesture's phase began) ends the
+// cooldown at once, as Chromium's history swiper starts over on phase began, so consecutive swipes each switch.
+
+import { MAX_SPACES } from '../../../shared/spaces'
 
 export const SWIPE = {
   /** Travel before the axis locks. */
@@ -25,8 +28,14 @@ export const SWIPE = {
   commitVelocity: 0.6,
   /** Finger samples this close to the last one measure the release velocity. */
   velocityWindowMs: 100,
-  /** Past the first or last space the panels follow at this rate. */
+  /** Past the first or last space the panels set off at this rate and give less and less, up to `bandLimit` of the
+   *  width, so a long pull never drags the list out of the sidebar. */
   rubberBand: 0.3,
+  bandLimit: 0.5,
+  /** Fingers this share of the width past the last space fill the "+"... */
+  pullFull: 1.2,
+  /** ...and a lift with it full for this long starts a new space (a fling that only just fills it does not). */
+  pullHoldMs: 100,
   /** Wheel events this soon after a release are swallowed. */
   cooldownMs: 350,
   /** The Library springs back in this long after a swipe out that did not commit. */
@@ -44,9 +53,12 @@ export const SWIPE = {
 export type SwipePhase = 'idle' | 'pending' | 'dragging' | 'ignored' | 'cooldown'
 
 export type SwipeEffect =
-  | { kind: 'begin' | 'update'; travel: number }
+  /** `pull`: how full the "+" past the last space is (0 to 1); absent where no space can be made. */
+  | { kind: 'begin' | 'update'; travel: number; pull?: number }
   | { kind: 'commit'; step: 1 | -1; travel: number; momentum: boolean }
   | { kind: 'cancel'; travel: number; momentum: boolean }
+  /** The fingers lifted with the "+" full: the strip springs back and the new space's page opens. */
+  | { kind: 'create'; travel: number }
 
 export interface SwipeSample { t: number; dx: number }
 
@@ -65,6 +77,10 @@ export interface SwipeState {
   width: number
   hasPrev: boolean
   hasNext: boolean
+  /** Past the last space the pull can start a new one. */
+  canCreate: boolean
+  /** Since when the "+" has been full, or null. */
+  fullSince: number | null
   /** The device reports real trackpad phases: only a lift or momentum ends the drag. */
   phased: boolean
   /** The last release's finger velocity in px/ms (positive toward the next page), for the settle's spring. */
@@ -88,12 +104,17 @@ export type SwipeInput =
       width: number
       hasPrev: boolean
       hasNext: boolean
+      /** A pull past the last space can start a new one (swipeEdges). */
+      canCreate?: boolean
       /** windows[id].wheel.phased: the device reports real trackpad phases. */
       phased?: boolean
     }
   | { kind: 'tick' }
   /** The fingers left the trackpad (phase ended or cancelled, or momentum began). */
   | { kind: 'lift' }
+  /** The fingers touched down for a new gesture (phase began): it ends a cooldown, so a swipe right after the last
+   *  one is never taken for that one's momentum (it was swallowed until the pointer moved). */
+  | { kind: 'touch' }
   /** The active space changed under the gesture: the rest of it is ignored. */
   | { kind: 'abandon' }
 
@@ -108,6 +129,8 @@ export const initialSwipe = (): SwipeState => ({
   width: 0,
   hasPrev: false,
   hasNext: false,
+  canCreate: false,
+  fullSince: null,
   phased: false,
   velocity: 0,
   travel: 0,
@@ -119,8 +142,24 @@ const sum = (samples: SwipeSample[]) => samples.reduce((a, s) => a + s.dx, 0)
 
 function displayed(raw: number, s: Pick<SwipeState, 'width' | 'hasPrev' | 'hasNext'>): number {
   const open = raw > 0 ? s.hasNext : s.hasPrev
-  const t = open ? raw : raw * SWIPE.rubberBand
-  return Math.max(-s.width, Math.min(s.width, t))
+  if (open) return Math.max(-s.width, Math.min(s.width, raw))
+  const limit = SWIPE.bandLimit * s.width
+  return limit > 0 ? Math.sign(raw) * limit * (1 - 1 / ((SWIPE.rubberBand * Math.abs(raw)) / limit + 1)) : 0
+}
+
+/** How full the "+" is `raw` px past the last space, or undefined where there is none: another space comes next, no
+ *  more fit, or the device is a mouse, which never lifts. */
+function pullOf(raw: number, s: Pick<SwipeState, 'width' | 'hasNext' | 'canCreate' | 'phased'>): number | undefined {
+  if (s.hasNext || !s.canCreate || !s.phased || !(raw > 0) || !(s.width > 0)) return undefined
+  return Math.min(1, raw / (SWIPE.pullFull * s.width))
+}
+
+/** A drag that has come `raw` px: the travel drawn, and the "+" with the time it filled. */
+function follow(s: SwipeState, raw: number, now: number, kind: 'begin' | 'update'): SwipeState {
+  const travel = displayed(raw, s)
+  const pull = pullOf(raw, s)
+  const fullSince = pull === 1 ? (s.fullSince ?? now) : null
+  return { ...s, travel, fullSince, effect: { kind, travel, ...(pull === undefined ? {} : { pull }) } }
 }
 
 /** Release velocity in px/ms from finger samples near the last one; fewer than two samples measure nothing. */
@@ -185,13 +224,15 @@ export function springCurve(distance: number, velocity: number): { ms: number; c
   return { ms: t + 8, curve }
 }
 
-function release(s: SwipeState, now: number, momentum: boolean): SwipeState {
+function release(s: SwipeState, now: number, momentum: boolean, lifted = false): SwipeState {
   const raw = sum(s.samples)
   const travel = displayed(raw, s)
   const velocity = releaseVelocity(s.samples)
   const step = settleStep(raw, s.width, velocity, s.hasPrev, s.hasNext)
-  const effect: SwipeEffect = step !== 0 ? { kind: 'commit', step, travel, momentum } : { kind: 'cancel', travel, momentum }
-  return { ...s, phase: 'cooldown', until: now + SWIPE.cooldownMs, lastAt: now, travel: 0, samples: [], velocity, effect }
+  // Only a lift makes a space, never a lost lift's timeout; fingers already heading back fast change their mind.
+  const creates = lifted && s.fullSince !== null && now - s.fullSince >= SWIPE.pullHoldMs && velocity > -SWIPE.commitVelocity
+  const effect: SwipeEffect = creates ? { kind: 'create', travel } : step !== 0 ? { kind: 'commit', step, travel, momentum } : { kind: 'cancel', travel, momentum }
+  return { ...s, phase: 'cooldown', until: now + SWIPE.cooldownMs, lastAt: now, travel: 0, samples: [], fullSince: null, velocity, effect }
 }
 
 function wheel(s: SwipeState, e: Extract<SwipeInput, { kind: 'wheel' }>, now: number): SwipeState {
@@ -202,7 +243,7 @@ function wheel(s: SwipeState, e: Extract<SwipeInput, { kind: 'wheel' }>, now: nu
   // Shift + a vertical mouse wheel counts as horizontal.
   if (e.shiftKey && dx === 0) [dx, dy] = [dy, 0]
   const width = Number.isFinite(e.width) && e.width > 0 ? e.width : 1
-  const ctx = { width, hasPrev: e.hasPrev, hasNext: e.hasNext, phased: e.phased === true }
+  const ctx = { width, hasPrev: e.hasPrev, hasNext: e.hasNext, canCreate: e.canCreate === true, phased: e.phased === true }
 
   // A late idle tick: end what was running before this event. With real phases a pause is fingers resting, not a lift.
   if (s.phase !== 'idle' && s.phase !== 'cooldown' && now - s.lastAt > (s.phased && s.phase === 'dragging' ? SWIPE.lostLiftMs : SWIPE.idleMs)) {
@@ -214,8 +255,8 @@ function wheel(s: SwipeState, e: Extract<SwipeInput, { kind: 'wheel' }>, now: nu
   if (s.phase === 'cooldown') {
     // Inside the cooldown everything is swallowed; after it, so is every event that keeps the stream going. macOS
     // momentum runs for a second or more and its deltas jitter (an integer delta can repeat or grow by one), so a
-    // size test let a late momentum event start a second swipe and carry one page too far. Only a pause
-    // (the fingers lifted and touched again) starts a new gesture.
+    // size test let a late momentum event start a second swipe and carry one page too far. Only a pause or a touch
+    // input (the fingers lifted and touched again) starts a new gesture.
     const continuing = e.momentum === true || now - s.lastAt <= SWIPE.idleMs
     if (now < s.until || continuing) return { ...s, lastDx: dx, lastAt: now, handled: true, effect: null }
     s = initialSwipe()
@@ -236,8 +277,7 @@ function wheel(s: SwipeState, e: Extract<SwipeInput, { kind: 'wheel' }>, now: nu
     const next = { ...s, ...ctx, sumX, sumY, samples, lastDx: dx, lastAt: now, handled: false, effect: null }
     if (Math.max(Math.abs(sumX), Math.abs(sumY)) < SWIPE.lockPx) return next
     if (Math.abs(sumX) > SWIPE.axisRatio * Math.abs(sumY)) {
-      const travel = displayed(sumX, ctx)
-      return { ...next, phase: 'dragging', travel, handled: true, effect: { kind: 'begin', travel } }
+      return follow({ ...next, phase: 'dragging', handled: true }, sumX, now, 'begin')
     }
     return { ...next, phase: 'ignored' }
   }
@@ -251,8 +291,7 @@ function wheel(s: SwipeState, e: Extract<SwipeInput, { kind: 'wheel' }>, now: nu
     // The two newest deltas were already momentum: drop them so they neither move the panels nor feed the velocity.
     return { ...release({ ...s, ...ctx, samples: samples.slice(0, -2) }, now, true), lastDx: dx, handled: true }
   }
-  const travel = displayed(sum(samples), ctx)
-  return { ...s, ...ctx, samples, travel, lastDx: dx, lastAt: now, handled: true, effect: { kind: 'update', travel } }
+  return follow({ ...s, ...ctx, samples, lastDx: dx, lastAt: now, handled: true }, sum(samples), now, 'update')
 }
 
 function tick(s: SwipeState, now: number): SwipeState {
@@ -264,21 +303,23 @@ function tick(s: SwipeState, now: number): SwipeState {
 export function swipeReducer(s: SwipeState, e: SwipeInput, now: number): SwipeState {
   if (e.kind === 'wheel') return wheel(s, e, now)
   if (e.kind === 'tick') return tick(s, now)
+  if (e.kind === 'touch') return s.phase === 'cooldown' ? initialSwipe() : { ...s, handled: false, effect: null }
   if (e.kind === 'lift') {
-    if (s.phase === 'dragging') return { ...release(s, now, false), handled: false }
+    if (s.phase === 'dragging') return { ...release(s, now, false, true), handled: false }
     if (s.phase === 'pending' || s.phase === 'ignored') return initialSwipe()
     return { ...s, handled: false, effect: null }
   }
-  if (s.phase === 'dragging') return { ...s, phase: 'ignored', travel: 0, samples: [], handled: false, effect: { kind: 'cancel', travel: s.travel, momentum: false } }
+  if (s.phase === 'dragging') return { ...s, phase: 'ignored', travel: 0, samples: [], fullSince: null, handled: false, effect: { kind: 'cancel', travel: s.travel, momentum: false } }
   return { ...s, handled: false, effect: null }
 }
 
 /**
  * Where a swipe can go from space index `at` of `count`: the Library sits before the first space, so
- * fingers moving right on the first space follow fully and a commit there opens the Library. -1 means no space.
+ * fingers moving right on the first space follow fully and a commit there opens the Library. Past the last space a pull
+ * starts a new one while more fit. -1 means no space.
  */
-export function swipeEdges(at: number, count: number): { hasPrev: boolean; hasNext: boolean } {
-  return { hasPrev: at >= 0, hasNext: at >= 0 && at < count - 1 }
+export function swipeEdges(at: number, count: number): { hasPrev: boolean; hasNext: boolean; canCreate: boolean } {
+  return { hasPrev: at >= 0, hasNext: at >= 0 && at < count - 1, canCreate: at >= 0 && at === count - 1 && count < MAX_SPACES }
 }
 
 /** A commit of `step` from space index `at` opens the Library instead of switching spaces. */
@@ -295,7 +336,18 @@ export interface LibraryExit { from: number; width: number; at: number; ms: numb
  * The sidebar's one gesture, shared by the space slider and the Library: a swipe that opens or closes the
  * Library unmounts the view it started in, and the view that mounts next must keep swallowing that swipe's momentum.
  */
-export const sharedSwipe: { state: SwipeState; exit: LibraryExit | null } = { state: initialSwipe(), exit: null }
+export const sharedSwipe: { state: SwipeState; exit: LibraryExit | null; touches: number } = { state: initialSwipe(), exit: null, touches: 0 }
+
+/**
+ * Whether `count` (windows[id].wheel.touches) holds a touch no view has read yet. The count read is the sidebar's one,
+ * like the gesture: the Library opened by a swipe never takes that swipe's touch (read by the space list on its first
+ * event) for a new one, so the swipe's momentum stays in the cooldown.
+ */
+export function newTouch(count: number): boolean {
+  const seen = sharedSwipe.touches
+  sharedSwipe.touches = count
+  return count !== seen
+}
 
 const FRAME_MS = 1000 / 60
 

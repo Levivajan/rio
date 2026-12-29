@@ -1,4 +1,4 @@
-// Command bar state (04-command "Keyboard", "Inline autocompletion", "Result kinds"). Holds what was
+// Command bar state. Holds what was
 // typed, the inline completion, the selected result key, the actions-only filter and the rows deleted this session;
 // ranks with src/shared/command/rank.ts and merges history, actions and suggestions as they arrive. The view only
 // renders what this hook returns and forwards input, key and pointer events.
@@ -11,16 +11,22 @@ import { classifyInput, MAX_INPUT } from '../../../shared/command/classify'
 import { contextRows, type ContextRow } from '../../../shared/command/context'
 import { MAX_SUGGEST_QUERY } from '../../../shared/command/limits'
 import { effectiveEntry, SHORTCUTS_KEY } from '../../../shared/shortcuts'
-import { buildHistoryIndex, buildTabIndex, rank, suggestionRows, tabEntries, type HistoryIndex, type RankedRow, type RankState } from '../../../shared/command/rank'
-import { DEFAULT_ENGINE_ID } from '../../../shared/search/engines'
+import { SHORT_NAMES_KEY, shortNamesOf } from '../../../shared/shortNames'
+import { buildHistoryIndex, buildTabIndex, rank, RECENT_TABS_KEY, suggestionRows, tabEntries, type Completion, type HistoryIndex, type LearnedPick, type RankedRow, type RankState } from '../../../shared/command/rank'
+import { urlTextOf } from '../../../shared/command/match'
+import { normalizeForDedupe } from '../../../shared/url'
+import { DEFAULT_ENGINE_ID, isEngineId } from '../../../shared/search/engines'
 import { AI, aiOn } from '../../../shared/ai'
+import { BETA_SKILLS, betaOn, handoffText, type SkillId } from '../../../shared/command/skills'
+import { skillRows } from './skills'
 import { invoke } from '../../common/invoke'
 import { useCluState } from '../../common/useCluState'
 import { applyIndexDelta, dropUrls, emptyHistoryCache } from './historyCache'
+import { archivedPages, libraryRows, librarySearchOn, openLibraryHit, useLibrarySearch, type LibraryHit } from './library'
 import { clu } from '../../common/clu'
 
 export type Disposition = 'default' | 'new-tab' | 'split'
-export type BarGroup = RankedRow['group'] | 'actions' | 'ask'
+export type BarGroup = RankedRow['group'] | 'actions' | 'ask' | 'skills' | 'library'
 export interface BarRow extends Omit<RankedRow, 'group'> {
   group: BarGroup
   /** The Ask row's assistant. */
@@ -33,6 +39,22 @@ export interface BarRow extends Omit<RankedRow, 'group'> {
   context?: ContextRow
   /** The space a Switch to or Move tab to row names: the row draws its icon. */
   space?: { name: string; icon: SpaceIcon }
+  /** A skill row (beta.skills): its glyph, prompt and the assistant that answers long pages. */
+  skill?: { id: SkillId; glyph: string; prompt: string; via: string }
+  /** A Library row (beta.librarySearch): what it opens, and the header it sits under. */
+  library?: LibraryHit
+  /** An archived page's address, for its favicon. */
+  archivedUrl?: string
+  groupLabel?: string
+}
+/** What a skill answered in the bar: the on-device model's reply, or a note when there was nothing to read. */
+export interface SkillAnswer {
+  title: string
+  text: string
+  /** Still waiting on the browser. */
+  busy: boolean
+  /** A page too long for the on-device model: Return sends its text to the Ask assistant at this URL. */
+  handoff?: string
 }
 /** How the last edit changed the input, read from the native input event by the view. */
 export interface InputMeta {
@@ -54,7 +76,7 @@ export interface KeyLike {
 export const MAX_ROWS = 5
 /** Action rows next to other results. */
 export const MAX_ACTIONS = 3
-/** Typing pause before suggestions are asked for (04-command F7). */
+/** Typing pause before suggestions are asked for. */
 const SUGGEST_DEBOUNCE_MS = 60
 const NONE: readonly string[] = []
 const NO_CONTEXT: ContextRow[] = []
@@ -68,10 +90,11 @@ function sameTabList(a: TabList, b: TabList): boolean {
   if (a.activeSpaceId !== b.activeSpaceId || a.activeTabId !== b.activeTabId || a.entries.length !== b.entries.length) return false
   return a.entries.every((e, i) => {
     const f = b.entries[i]
-    return !!f && e.tabId === f.tabId && e.spaceId === f.spaceId && e.url === f.url && e.title === f.title && e.pinned === f.pinned && e.split === f.split && e.lastActiveAt === f.lastActiveAt
+    return !!f && e.tabId === f.tabId && e.spaceId === f.spaceId && e.url === f.url && e.title === f.title && e.name === f.name && e.pinned === f.pinned && e.split === f.split && e.lastActiveAt === f.lastActiveAt && e.containerId === f.containerId
   })
 }
 const NO_ACTIONS: readonly ActionRow[] = []
+const NO_LEARNED: readonly LearnedPick[] = []
 const NO_HISTORY = buildHistoryIndex([])
 /** History rows this overlay view already holds; each open syncs only what changed since. */
 const historyCache = emptyHistoryCache()
@@ -93,14 +116,19 @@ interface BarState {
   askMode: AssistantId | null
   /** The Ask row's assistant menu: open, and its highlighted item. */
   picker: { open: boolean; index: number }
-  /** The selected row's text, which replaces the input text after Up or Down; null shows what was typed. */
-  preview: string | null
+  /** Up or Down moved the selection: the selected row's text replaces the input text (the first row keeps what was typed). */
+  preview: boolean
+  /** The list as it was when the keyboard first moved the selection. It holds still from there until the text changes:
+   *  a late suggestion, history or action answer must not put another row under the selection. */
+  held: HeldList | null
 }
 
+interface HeldList { rows: readonly BarRow[]; completion: Completion | null }
+
 type Action =
-  | { type: 'reset'; text: string }
+  | { type: 'reset'; text: string; ask: AssistantId | null }
   | { type: 'input'; value: string; complete: boolean }
-  | { type: 'select'; key: string | null; preview?: string | null }
+  | { type: 'select'; key: string | null; preview: boolean; hold?: HeldList }
   | { type: 'dropCompletion' }
   | { type: 'acceptCompletion'; text: string }
   | { type: 'actionsOnly'; on: boolean }
@@ -108,7 +136,7 @@ type Action =
   | { type: 'undeleted'; url: string }
   | { type: 'closing' }
   | { type: 'askMode'; id: AssistantId | null }
-  | { type: 'askRow' }
+  | { type: 'askRow'; hold: HeldList }
   | { type: 'picker'; open: boolean; index: number }
 
 const PICKER_CLOSED = { open: false, index: 0 } as const
@@ -122,24 +150,25 @@ const initial = (text: string): BarState => ({
   resetSeq: 0,
   askMode: null,
   picker: PICKER_CLOSED,
-  preview: null
+  preview: false,
+  held: null
 })
 
 function reducer(s: BarState, a: Action): BarState {
   switch (a.type) {
     case 'reset':
-      return { ...initial(a.text), deleted: s.deleted, resetSeq: s.resetSeq + 1 }
+      return { ...initial(a.text), deleted: s.deleted, resetSeq: s.resetSeq + 1, askMode: a.ask }
     case 'input':
       // A new query preselects the first row again.
-      return { ...s, typed: a.value.slice(0, MAX_INPUT), complete: a.complete, selectedKey: null, picker: PICKER_CLOSED, preview: null }
+      return { ...s, typed: a.value.slice(0, MAX_INPUT), complete: a.complete, selectedKey: null, picker: PICKER_CLOSED, preview: false, held: null }
     case 'select':
-      return { ...s, selectedKey: a.key, preview: a.preview === undefined ? s.preview : a.preview }
+      return { ...s, selectedKey: a.key, preview: a.preview, held: s.held ?? a.hold ?? null }
     case 'dropCompletion':
-      return { ...s, complete: false }
+      return { ...s, complete: false, held: null }
     case 'acceptCompletion':
-      return { ...s, typed: a.text, complete: false, preview: null }
+      return { ...s, typed: a.text, complete: false, preview: false, held: null }
     case 'actionsOnly':
-      return { ...s, actionsOnly: a.on, selectedKey: null }
+      return { ...s, actionsOnly: a.on, selectedKey: null, preview: false, held: null }
     case 'deleted':
       return { ...s, deleted: new Set([...s.deleted, a.url]), selectedKey: a.nextKey }
     case 'undeleted':
@@ -148,9 +177,9 @@ function reducer(s: BarState, a: Action): BarState {
       return { ...s, closing: true, picker: PICKER_CLOSED }
     case 'askMode':
       // The prompt starts empty: the assistant's name was the way in, not the question.
-      return { ...s, askMode: a.id, typed: a.id ? '' : s.typed, complete: false, selectedKey: null, picker: PICKER_CLOSED, preview: null }
+      return { ...s, askMode: a.id, typed: a.id ? '' : s.typed, complete: false, selectedKey: null, picker: PICKER_CLOSED, preview: false, held: null }
     case 'askRow':
-      return { ...s, selectedKey: ASK_KEY, preview: null }
+      return { ...s, selectedKey: ASK_KEY, preview: false, held: s.held ?? a.hold }
     case 'picker':
       return { ...s, picker: { open: a.open, index: a.index } }
   }
@@ -220,8 +249,45 @@ function withContext(list: readonly BarRow[], context: readonly BarRow[]): BarRo
   return [...rest.slice(0, at), ...context, ...rest.slice(at)]
 }
 
-/** The providers whose token is a space id (clu_command_bar.h kSpacesProvider, kMoveTabProvider). */
-const SPACE_PROVIDERS: ReadonlySet<string> = new Set(['spaces', 'tabs.moveTab'])
+/** A Library row as a bar row: it runs in the overlay (openLibraryHit), its date where a page shows its address. */
+function libraryBarRow(r: ReturnType<typeof libraryRows>[number]): BarRow {
+  return { key: r.key, group: 'library', result: { kind: 'action', actionId: r.key }, title: r.title, url: r.when, titleRanges: [], urlRanges: [], library: r.hit, groupLabel: r.label }
+}
+
+/** Library rows go after the leading top and contextual rows (never first: Enter keeps doing what was typed),
+ *  ahead of tabs and history. */
+function withLibrary(list: readonly BarRow[], lib: readonly BarRow[]): BarRow[] {
+  if (lib.length === 0) return [...list]
+  let at = 0
+  while (list[at] && (list[at]?.group === 'top' || list[at]?.context)) at++
+  return [...list.slice(0, at), ...lib, ...list.slice(at)]
+}
+
+/** An archived tab as a page row; it runs in the overlay (openLibraryHit). */
+function archivedBarRow(p: ReturnType<typeof archivedPages>[number]): BarRow {
+  const key = `archived:${p.archiveId}`
+  return { key, group: 'history', result: { kind: 'action', actionId: key }, title: p.title, url: urlTextOf(p.url), titleRanges: [], urlRanges: [], library: { kind: 'archived', archiveId: p.archiveId }, archivedUrl: p.url, badge: 'Restore' }
+}
+
+/** Archived pages join the history: one in the list as a history row takes that row's place (restoring brings back its
+ *  own back and forward pages), the rest follow it, ahead of the engine's suggestions. The top rows stay. */
+function withArchived(list: readonly BarRow[], pages: readonly ReturnType<typeof archivedPages>[number][]): BarRow[] {
+  if (pages.length === 0) return [...list]
+  const left = new Map(pages.map((p) => [p.norm, p]))
+  for (const r of list) if (r.group === 'top' && (r.result.kind === 'history' || r.result.kind === 'navigate')) left.delete(normalizeForDedupe(r.result.url))
+  const out = list.map((r) => {
+    const page = r.group === 'history' && r.result.kind === 'history' ? left.get(normalizeForDedupe(r.result.url)) : undefined
+    if (!page) return r
+    left.delete(page.norm)
+    return archivedBarRow(page)
+  })
+  const at = out.findIndex((r) => r.group === 'suggestions')
+  out.splice(at < 0 ? out.length : at, 0, ...[...left.values()].map(archivedBarRow))
+  return out
+}
+
+/** The providers whose token is a space id (clu_command_bar.h kSpacesProvider, kMoveTabProvider, kOpenInSpaceProvider). */
+const SPACE_PROVIDERS: ReadonlySet<string> = new Set(['spaces', 'tabs.moveTab', 'tabs.openInSpace'])
 
 function actionRow(a: ActionRow, spaces: Readonly<Record<string, { name: string; icon: SpaceIcon } | undefined>>): BarRow {
   const result: CommandResult = a.providerId && a.token ? { kind: 'provided', providerId: a.providerId, token: a.token } : { kind: 'command', id: a.id }
@@ -255,6 +321,19 @@ function compose(ranked: readonly RankedRow[], actions: readonly BarRow[], sugge
   return [...exact, ...visible.slice(0, at), ...rest, ...visible.slice(at), ...suggestions.filter((r) => !r.historyUrl || !deleted.has(r.historyUrl))].slice(0, MAX_ROWS)
 }
 
+/** The index in `rows` (what is left of `held`) of the row that takes the place of `key`: the next one still there, else
+ *  the last. */
+function nextHeld(held: readonly BarRow[], rows: readonly BarRow[], key: string): number {
+  const from = held.findIndex((r) => r.key === key)
+  if (from < 0) return -1
+  const left = new Map(rows.map((r, i) => [r.key, i]))
+  for (const r of held.slice(from + 1)) {
+    const i = left.get(r.key)
+    if (i !== undefined) return i
+  }
+  return rows.length - 1
+}
+
 export function useCommandBar(windowId: string) {
   const session = useCluState((s) => s.windows[windowId]?.command ?? null)
   const spaces = useCluState((s) => s.spaces)
@@ -265,12 +344,18 @@ export function useCommandBar(windowId: string) {
     return id ? s.tabs[id] : undefined
   })
   const currentUrl = target?.url ?? null
+  // The page typed in a container's tab, or in a space whose new tabs open in one, belongs to that container.
+  const editing = session?.mode === 'edit-url' && target ? target.containerId : undefined
+  const spaceContainer = useCluState((s) => s.spaces[s.windows[windowId]?.activeSpaceId ?? '']?.containerId ?? undefined)
+  const containerId = editing === undefined ? spaceContainer : editing
   const currentTitle = target ? (target.titleOverride ?? target.title) || null : null
   // The profile's engine labels the search rows; main reads the same setting when it runs one.
   const engineId = useCluState((s) => {
     const profileId = s.spaces[s.windows[windowId]?.activeSpaceId ?? '']?.profileId
     const id = profileId ? s.settings.byProfile[profileId]?.['search.engineId'] : undefined
-    return typeof id === 'string' ? id : DEFAULT_ENGINE_ID
+    // An engine outside the bar's own five (a custom one) is a UUID here: the bar ranks as with the default one, and the
+    // browser searches with the profile's real engine.
+    return isEngineId(id) ? id : DEFAULT_ENGINE_ID
   })
   // The AI tab's switches and the Ask row's assistant (global settings).
   const askOn = useCluState((s) => aiOn(s.settings.global, AI.askRow))
@@ -283,22 +368,39 @@ export function useCommandBar(windowId: string) {
     setPicked((p) => (p === storedAssistant ? null : p))
   }, [storedAssistant])
   const [st, dispatch] = useReducer(reducer, session?.initialText ?? '', initial)
+  const skillsOn = useCluState((s) => betaOn(s.settings.global, BETA_SKILLS))
+  const [skillAnswer, setSkillAnswer] = useState<SkillAnswer | null>(null)
   const [history, setHistory] = useState<HistoryIndex>(() => historyCache.built ?? NO_HISTORY)
-  const [suggestions, setSuggestions] = useState<readonly string[]>(NONE)
+  /** The last answer, with the session that asked: a new session starts without the old one's suggestions. */
+  const [answered, setAnswered] = useState<{ sessionId: string | null; items: readonly string[] }>({ sessionId: null, items: NONE })
+  const [learned, setLearned] = useState<readonly LearnedPick[]>(NO_LEARNED)
   const [actionPool, setActionPool] = useState<readonly ActionRow[]>(NO_ACTIONS)
   const custom = useCluState((s) => s.settings.global[SHORTCUTS_KEY])
+  const recentTabs = useCluState((s) => s.settings.global[RECENT_TABS_KEY] !== false)
+  const storedShortNames = useCluState((s) => s.settings.global[SHORT_NAMES_KEY])
+  const shortNames = useMemo(() => shortNamesOf(storedShortNames), [storedShortNames])
   const prevRank = useRef<RankState | null>(null)
   const suggestRequest = useRef(0)
   const closed = useRef(false)
+  /** The skill run whose reply may still land: Esc, typing, another run or a new session make older replies stale. */
+  const skillRequest = useRef(0)
   /** History URLs deleted in this view; a sync answered before main applied the delete must not bring them back. */
   const deletedUrls = useRef(new Set<string>())
   const sessionId = session?.sessionId ?? null
+  const suggestions = answered.sessionId === sessionId ? answered.items : NONE
+  const libraryOn = useCluState((s) => librarySearchOn(s.settings.global))
+  const profileId = useCluState((s) => s.spaces[s.windows[windowId]?.activeSpaceId ?? '']?.profileId ?? null)
+
+  // Ask Assistant… opens on the assistant's prompt.
+  const openAsk = session?.mode === 'ask' ? storedAssistant : null
 
   // A new session, or a mode switch in place, starts over from the session's text.
   useEffect(() => {
     closed.current = false
-    dispatch({ type: 'reset', text: session?.initialText ?? '' })
-  }, [sessionId, session?.mode, session?.initialText, session?.targetTabId])
+    skillRequest.current++
+    setSkillAnswer(null)
+    dispatch({ type: 'reset', text: session?.initialText ?? '', ask: openAsk })
+  }, [sessionId, session?.mode, session?.initialText, session?.targetTabId, openAsk])
 
   // History arrives after the first frame; tab, search and navigate rows render from state right away. The sync starts
   // once that frame is presented (two frames after commit), so a full first sync of 10,000 rows never delays the open.
@@ -307,11 +409,14 @@ export function useCommandBar(windowId: string) {
     let live = true
     let frame = requestAnimationFrame(() => {
       frame = requestAnimationFrame(() => {
+        const request = ++historyCache.asked
         void invoke(clu().command.syncIndex({ sinceRev: historyCache.rev })).then((r) => {
           if (!r.ok) return
-          applyIndexDelta(historyCache, r.value)
+          applyIndexDelta(historyCache, r.value, request)
           const built = dropUrls(historyCache, deletedUrls.current)
-          if (live) setHistory(built)
+          if (!live) return
+          setHistory(built)
+          setLearned(Array.isArray(r.value.learned) ? r.value.learned : NO_LEARNED)
         })
       })
     })
@@ -322,18 +427,22 @@ export function useCommandBar(windowId: string) {
   }, [sessionId])
 
   const query = st.typed.trim()
+  const searching = !st.actionsOnly && !st.askMode
+  // A pane and a Mini window's page open an address; an archived tab comes back as a tab.
+  const archivedOn = searching && (libraryOn || session?.mode === 'new-tab' || session?.mode === 'edit-url')
+  const library = useLibrarySearch({ files: libraryOn && searching, archived: archivedOn }, sessionId, profileId, query)
 
   // Engine suggestions after a short pause in typing; only the newest request's answer is kept.
   useEffect(() => {
     const requestId = ++suggestRequest.current
     // The last answer stays listed until the next one arrives, so the list does not shrink and grow on every key.
     if (!sessionId || st.actionsOnly || !query || query.length > MAX_SUGGEST_QUERY) {
-      setSuggestions(NONE)
+      setAnswered({ sessionId: null, items: NONE })
       return
     }
     const timer = setTimeout(() => {
       void invoke(clu().command.suggest({ sessionId, requestId, query })).then((r) => {
-        if (r.ok && r.value.requestId === suggestRequest.current) setSuggestions(r.value.items)
+        if (r.ok && r.value.requestId === suggestRequest.current) setAnswered({ sessionId, items: r.value.items })
       })
     }, SUGGEST_DEBOUNCE_MS)
     return () => clearTimeout(timer)
@@ -363,6 +472,7 @@ export function useCommandBar(windowId: string) {
     return st.actionsOnly ? matched : matched.filter((a) => namesQueryAtWord(a, q))
   }, [actionPool, custom, query, st.actionsOnly])
 
+  const openTabs = useMemo(() => new Set(tabList.entries.map((e) => e.tabId)), [tabList])
   const tabIndex = useMemo(() => buildTabIndex(tabList.entries, { activeSpaceId: tabList.activeSpaceId, activeTabId: tabList.activeTabId }), [tabList])
 
   const ranked = useMemo(() => {
@@ -373,46 +483,76 @@ export function useCommandBar(windowId: string) {
         mode: session.mode,
         engineId,
         ...(session.engineName ? { engineName: session.engineName } : {}),
+        ...(containerId === undefined ? {} : { containerId }),
         tabs: tabIndex,
         history,
         targetTabId: session.targetTabId,
         currentUrl,
         currentTitle,
-        complete: st.complete
+        complete: st.complete,
+        learned,
+        shortNames,
+        recentTabs
       },
       prevRank.current
     )
     prevRank.current = out.state
     return out
-  }, [st.typed, st.complete, session, tabIndex, history, currentUrl, currentTitle, engineId])
+  }, [st.typed, st.complete, session, tabIndex, history, learned, shortNames, recentTabs, currentUrl, currentTitle, containerId, engineId])
 
   const contextQuery = st.actionsOnly || st.askMode ? null : query.slice(0, MAX_SUGGEST_QUERY)
   const contextList = useCluState((s) => (contextQuery === null ? NO_CONTEXT : contextRows(s, windowId, contextQuery)), sameJson)
   const context = useMemo<BarRow[]>(() => contextList.map((c) => contextRow(c, custom)), [contextList, custom])
 
   const modeAssistant = st.askMode ? assistantById(st.askMode) : null
-  const rows = useMemo<BarRow[]>(() => {
+  /** The list for what is known now; `rows` is this until the keyboard moves the selection. */
+  const live = useMemo<BarRow[]>(() => {
     if (!ranked) return []
     // The assistant prompt lists only its Ask row.
     if (modeAssistant) {
       const row = askRow(modeAssistant, st.typed)
       return row ? [row] : []
     }
+    const skills = skillRows(st.typed, skillsOn && !st.actionsOnly, assistant.name)
+    if (skills) return skills.slice(0, MAX_ROWS)
     const actionRows = actions.map((a) => actionRow(a, spaces))
     if (st.actionsOnly) return actionRows.slice(0, MAX_ROWS)
-    const list = withContext(compose(ranked.rows, actionRows.slice(0, MAX_ACTIONS), suggestionRows(suggestions, st.typed, ranked.rows, engineId), st.deleted), context).slice(0, MAX_ROWS)
+    const found = compose(ranked.rows, actionRows.slice(0, MAX_ACTIONS), suggestionRows(suggestions, st.typed, ranked.rows, engineId), st.deleted)
+    const composed = withContext(libraryOn ? found : withArchived(found, archivedPages(st.typed, library.archived, tabIndex.byNorm)), context)
+    const list = (libraryOn ? withLibrary(composed, libraryRows(st.typed, library.files, library.archived, (id) => (id ? (spaces[id]?.name ?? null) : null)).map(libraryBarRow)) : composed).slice(0, MAX_ROWS)
     const ask = askOn && offersAsk(st.typed) ? askRow(assistant, st.typed) : null
     if (!ask) return list
     const at = Math.min(ASK_INDEX, list.length)
     return [...list.slice(0, at), ask, ...list.slice(at)].slice(0, MAX_ROWS)
-  }, [ranked, actions, spaces, context, suggestions, st.actionsOnly, st.typed, st.deleted, engineId, askOn, assistant, modeAssistant])
+  }, [ranked, actions, spaces, context, suggestions, st.actionsOnly, st.typed, st.deleted, engineId, askOn, assistant, modeAssistant, skillsOn, libraryOn, library.files, library.archived, tabIndex])
 
-  const completion = st.actionsOnly || st.askMode || st.preview !== null ? null : (ranked?.completion ?? null)
+  const rows = useMemo<BarRow[]>(() => {
+    if (!st.held) return live
+    const now = new Map(live.map((r) => [r.key, r]))
+    // A held row keeps its place and takes its new title; one whose tab, folder or history entry is gone leaves.
+    const gone = (r: BarRow): boolean => {
+      if (r.historyUrl && (st.deleted.has(r.historyUrl) || !historyCache.rows.has(r.historyUrl))) return true
+      if (r.result.kind === 'tab') return !openTabs.has(r.result.tabId)
+      return !!r.context && !contextList.some((c) => c.key === r.key)
+    }
+    return st.held.rows.filter((r) => !gone(r)).map((r) => now.get(r.key) ?? r)
+    // `history` stands for historyCache.rows, which changes with it.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [live, st.held, st.deleted, openTabs, contextList, history])
+
+  const at = rows.findIndex((r) => r.key === st.selectedKey)
+  /** The selected row, or the one that took its place when it left the held list. */
+  const found = at < 0 && st.held && st.selectedKey !== null ? nextHeld(st.held.rows, rows, st.selectedKey) : at
+  const active = rows.length === 0 ? -1 : Math.max(found, 0)
+  // The first row is what Enter on the typed text does, so it shows the typed text.
+  const preview = st.preview && active > 0 ? rows[active] : undefined
+  const offered = st.held ? (rows[0]?.key === st.held.rows[0]?.key ? st.held.completion : null) : (ranked?.completion ?? null)
+  const completion = st.actionsOnly || st.askMode || preview ? null : offered
   /** The assistant whose name was typed: the field's right side hints that Tab opens its prompt. */
   const tabAssistant = askOn && !st.actionsOnly && !st.askMode ? assistantByPrefix(st.typed) : null
-  const text = st.preview ?? (completion ? completion.text : st.typed)
-  const found = st.selectedKey === null ? -1 : rows.findIndex((r) => r.key === st.selectedKey)
-  const active = rows.length === 0 ? -1 : Math.max(found, 0)
+  const text = preview ? rowText(preview, st.typed).slice(0, MAX_INPUT) : completion ? completion.text : st.typed
+  /** What a keyboard move holds: the list on screen. */
+  const hold: HeldList = { rows, completion: offered }
 
   const finishClose = useCallback(() => {
     if (closed.current || !sessionId) return
@@ -425,11 +565,55 @@ export function useCommandBar(windowId: string) {
 
   const execute = (result: CommandResult, disposition: Disposition) => {
     if (!sessionId || closed.current) return
-    void clu().command.execute({ sessionId, result, disposition, input: text.slice(0, MAX_INPUT) })
+    void clu().command.execute({ sessionId, result, disposition, input: st.typed.slice(0, MAX_INPUT) })
+  }
+
+  /** Runs a skill row: the on-device model's answer shows in the bar. A page too long for it offers the Ask assistant,
+   *  which gets the prompt and the page text only when the user presses Return; without the model the bar says so. */
+  const runSkill = (skill: NonNullable<BarRow['skill']>, title: string) => {
+    if (!sessionId || closed.current || st.closing) return
+    const request = ++skillRequest.current
+    if (!skill.prompt) {
+      // New Skill with nothing typed after the slash: the bar says how to write one.
+      setSkillAnswer({ title, text: 'Type what Rio should do with this page after the slash, then press Return.', busy: false })
+      return
+    }
+    setSkillAnswer({ title, text: '', busy: true })
+    const ask = assistant
+    void invoke(clu().command.runSkill({ sessionId, skillId: skill.id, prompt: skill.prompt })).then((r) => {
+      if (closed.current || request !== skillRequest.current) return
+      if (!r.ok || r.value.status === 'off') {
+        setSkillAnswer(null)
+        return
+      }
+      const v = r.value
+      if (v.status === 'answer') setSkillAnswer({ title, text: v.text, busy: false })
+      else if (v.status === 'empty') setSkillAnswer({ title, text: skill.id === 'translate' ? 'Select some text on the page first.' : 'This page has no text to read.', busy: false })
+      else if (v.status === 'no-model') setSkillAnswer({ title, text: 'Skills need Apple Intelligence, which is not available on this Mac.', busy: false })
+      else if (v.status === 'failed') setSkillAnswer({ title, text: 'Couldn’t answer this time. Press Return to try again.', busy: false })
+      else if (v.status === 'handoff') {
+        const url = askUrl(ask, handoffText(skill.prompt, v.text))
+        setSkillAnswer(
+          url
+            ? { title, text: `This page is too long to read on this Mac. Press Return to send its text to ${ask.name} in a new tab.`, busy: false, handoff: url }
+            : { title, text: 'This page is too long to read on this Mac.', busy: false }
+        )
+      }
+    })
   }
 
   const run = (index: number, disposition: Disposition = 'default') => {
     const row = rows[index]
+    if (row?.skill) {
+      runSkill(row.skill, row.title)
+      return
+    }
+    if (row?.library) {
+      if (!sessionId || closed.current || st.closing) return
+      openLibraryHit(row.library)
+      close()
+      return
+    }
     const local = row?.context?.run
     if (local && local.kind !== 'togglePin') {
       if (!sessionId || closed.current || st.closing) return
@@ -457,7 +641,7 @@ export function useCommandBar(windowId: string) {
   const pick = (id: AssistantId) => {
     setPicked(id)
     dispatch({ type: 'picker', open: false, index: 0 })
-    dispatch({ type: 'select', key: ASK_KEY })
+    dispatch({ type: 'select', key: ASK_KEY, preview: false })
     void invoke(clu().settings.set({ key: AI.askAssistant, scope: 'global', value: id })).then((r) => {
       if (!r.ok) setPicked(null)
     })
@@ -465,7 +649,7 @@ export function useCommandBar(windowId: string) {
   const openPicker = () => dispatch({ type: 'picker', open: true, index: Math.max(0, ASSISTANTS.findIndex((a) => a.id === assistant.id)) })
   const closePicker = () => dispatch({ type: 'picker', open: false, index: 0 })
 
-  /** Deletes a history or past-search row from history and drops it from the list (F6). */
+  /** Deletes a history or past-search row from history and drops it from the list. */
   const remove = (index: number) => {
     const row = rows[index]
     if (!row?.historyUrl) return
@@ -487,13 +671,12 @@ export function useCommandBar(windowId: string) {
   const move = (by: number) => {
     if (rows.length === 0) return
     const next = (active + by + rows.length) % rows.length
-    const row = rows[next]
-    // The first row is what Enter on the typed text does, so it shows the typed text again.
-    const preview = next === 0 || !row || st.actionsOnly || st.askMode ? null : rowText(row, st.typed).slice(0, MAX_INPUT)
-    dispatch({ type: 'select', key: row?.key ?? null, preview })
+    dispatch({ type: 'select', key: rows[next]?.key ?? null, preview: !st.actionsOnly && !st.askMode, hold })
   }
 
   const input = (value: string, meta: InputMeta) => {
+    skillRequest.current++
+    if (skillAnswer) setSkillAnswer(null)
     dispatch({ type: 'input', value, complete: meta.insertedAtEnd && !meta.composing })
   }
 
@@ -544,9 +727,24 @@ export function useCommandBar(windowId: string) {
     } else if (e.key === 'Backspace' && plain && st.actionsOnly && !st.typed) {
       e.preventDefault()
       dispatch({ type: 'actionsOnly', on: false })
+    } else if (e.key === 'Enter' && skillAnswer?.busy) {
+      // A skill is reading the page: Return waits for it.
+      e.preventDefault()
+    } else if (e.key === 'Enter' && skillAnswer?.handoff) {
+      // The user chose to send the page to the assistant.
+      e.preventDefault()
+      const url = skillAnswer.handoff
+      skillRequest.current++
+      setSkillAnswer(null)
+      execute({ kind: 'navigate', url }, 'new-tab')
     } else if (e.key === 'Enter') {
       e.preventDefault()
       run(active, e.metaKey ? 'new-tab' : e.altKey ? 'split' : 'default')
+    } else if (e.key === 'Escape' && skillAnswer) {
+      // Esc leaves the answer (or the run still reading) for the list it came from; its reply no longer lands.
+      e.preventDefault()
+      skillRequest.current++
+      setSkillAnswer(null)
     } else if (e.key === 'Escape') {
       e.preventDefault()
       close()
@@ -562,7 +760,7 @@ export function useCommandBar(windowId: string) {
       if (tabAssistant && !e.shiftKey) dispatch({ type: 'askMode', id: tabAssistant.id })
       else if (completion && !e.shiftKey) dispatch({ type: 'acceptCompletion', text: completion.text })
       else if (!st.typed && !st.actionsOnly && !st.askMode && !e.shiftKey) dispatch({ type: 'actionsOnly', on: true })
-      else if (!e.shiftKey && askOn && !st.actionsOnly && !st.askMode && !onAsk && offersAsk(st.typed)) dispatch({ type: 'askRow' })
+      else if (!e.shiftKey && askOn && !st.actionsOnly && !st.askMode && !onAsk && offersAsk(st.typed)) dispatch({ type: 'askRow', hold })
       else move(e.shiftKey ? -1 : 1)
     } else if (completion && (e.key === 'ArrowRight' || e.key === 'End' || e.key === 'ArrowLeft' || e.key === 'Home')) {
       // Moving the caret keeps the completed text; the browser then moves the caret as usual.
@@ -577,6 +775,8 @@ export function useCommandBar(windowId: string) {
     completionRange: completion ? ([st.typed.length, completion.text.length] as const) : null,
     rows,
     active,
+    /** A skill's answer, shown in place of the list. */
+    skillAnswer,
     actionsOnly: st.actionsOnly,
     /** The assistant prompt's assistant (the field's chip), or null. */
     askMode: modeAssistant,
@@ -595,7 +795,8 @@ export function useCommandBar(windowId: string) {
     keyDown,
     hover: (index: number) => {
       const key = rows[index]?.key
-      if (key && index !== active) dispatch({ type: 'select', key })
+      // The pointer's row runs on Enter, so the field drops the text of the row the keyboard was on.
+      if (key && index !== active) dispatch({ type: 'select', key, preview: false })
     },
     run,
     remove,

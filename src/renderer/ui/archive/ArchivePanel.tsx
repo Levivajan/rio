@@ -1,7 +1,8 @@
-// Archive panel (02-tabs F7): replaces the tab list while open (Cmd+Option+A, the footer button or
+// Archive panel: replaces the tab list while open (Cmd+Option+A, the footer button or
 // "Show Archived Tabs"). Rows are grouped by day, newest first, with title, host and reason; a click or Restore brings
 // the tab back at the top of Today, right-click or Delete deletes the row. Search matches title and URL literally;
 // scrolling near the end loads the next 100 rows. In the hover peek Esc closes it; in the Library the back arrow does.
+import { AgentLog } from '../agent/AgentLog'
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import type { ArchiveRow } from '../../../shared/archive'
 import { hostAndPath } from '../../../shared/tabs'
@@ -147,6 +148,7 @@ export function ArchiveView({ filter = false }: { filter?: boolean }) {
             </ul>
           </section>
         ))}
+        <AgentLog />
         {empty ? <p className="clu-archive-empty">{pages.failed ? "The Archive couldn't be loaded" : query ? 'No matches' : 'No archived tabs'}</p> : null}
       </div>
     </section>

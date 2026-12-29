@@ -1,4 +1,4 @@
-// The Icon tab (docs/chromium/icons.md): the seven icons as rows, the default for a missing or junk value, "Current
+// The Icon tab: the seven icons as rows, the default for a missing or junk value, "Current
 // icon" under the one in use, and a pick saved globally.
 import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'

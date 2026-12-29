@@ -17,6 +17,7 @@
 #include "chrome/browser/ui/browser_commands.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
+#include "clu/browser/importer/clu_import_service.h"
 #include "clu/browser/settings/clu_settings_hooks.h"
 #include "clu/browser/settings/clu_settings_prefs.h"
 #include "clu/browser/ui/views/frame/clu_shell.h"
@@ -53,8 +54,8 @@ CluSettingsWindow*& Instance() {
 // (IMPORT_ARC_HASH in GeneralPane.tsx), and import-chrome, General with the Chrome import first (IMPORT_CHROME_HASH);
 // anything else shows the page's own choice.
 bool IsTab(std::string_view tab) {
-  for (std::string_view known : {"general", "profiles", "ai", "links",
-                                 "shortcuts", "icon", "advanced",
+  for (std::string_view known : {"general", "profiles", "ai", "agents",
+                                 "links", "shortcuts", "icon", "advanced",
                                  "import-arc", "import-chrome"}) {
     if (tab == known) {
       return true;
@@ -78,6 +79,12 @@ BrowserWindowInterface* OtherRioWindow(BrowserWindowInterface* except) {
   return found;
 }
 
+// A running import reports to the page that started it, so the page stays with its window until it ends.
+bool ImportRuns() {
+  const CluImportService* import = CluImportService::Get();
+  return import && import->progress();
+}
+
 }  // namespace
 
 // static
@@ -91,6 +98,9 @@ bool CluSettingsWindow::Show(BrowserWindowInterface* browser,
     instance = new CluSettingsWindow(browser, tab);
   } else if (!instance->widget_ || instance->widget_->IsClosed()) {
     return false;
+  } else if (instance->browser_ != browser && !ImportRuns()) {
+    // Asked for from another Rio window: the page shows and saves that window's profile from here on.
+    instance->MoveTo(browser, tab);
   } else {
     instance->Navigate(tab);
   }
@@ -246,23 +256,29 @@ void CluSettingsWindow::OnBrowserClosed(BrowserWindowInterface* browser) {
     Close();
     return;
   }
-  // The page's controller bound to the closed window; a reload binds a new one to the next window.
+  MoveTo(next, std::string_view());
+}
+
+void CluSettingsWindow::MoveTo(BrowserWindowInterface* next,
+                               std::string_view tab) {
+  // The page's controller bound to the window it had; a new document binds a new one to the next window.
   Bind(next);
   content::WebContents* page = contents();
   if (!page) {
     return;
   }
-  // A page outlives its profile only as a crash (~WebContentsOfBrowserContext CHECK): the closed window may
-  // have been its profile's last (a Replace removing an earlier import, a space deleted), so on another profile the
-  // page opens anew there, on the tab it showed.
+  const std::string shown(page->GetLastCommittedURL().ref());
+  const std::string target(IsTab(tab) ? std::string(tab) : shown);
+  // A page outlives its profile only as a crash (~WebContentsOfBrowserContext CHECK): a closed window may have been
+  // its profile's last (a Replace removing an earlier import, a space deleted), so on another profile the page opens
+  // anew there. So it does for another tab, whose URL differs by its fragment only and would keep the old document.
   Profile* profile = next->GetProfile()->GetOriginalProfile();
-  if (page->GetBrowserContext() != profile) {
-    const std::string tab(page->GetLastCommittedURL().ref());
+  if (page->GetBrowserContext() != profile || target != shown) {
     page->SetDelegate(nullptr);
     Observe(nullptr);
     web_view_->SetWebContents(nullptr);
     web_view_->SetBrowserContext(profile);
-    OpenPage(tab);
+    OpenPage(target);
     return;
   }
   page->GetController().Reload(content::ReloadType::NORMAL,
@@ -273,7 +289,7 @@ void CluSettingsWindow::OpenPage(std::string_view tab) {
   content::WebContents* page = web_view_->GetWebContents();
   page->SetDelegate(this);
   Observe(page);
-  // Rio's own UI never zooms (docs/chromium/fixes.md).
+  // Rio's own UI never zooms.
   CluUiZoomLock::Lock(page);
   web_view_->LoadInitialURL(
       GURL(IsTab(tab) ? base::StrCat({kCluSettingsUrl, "#", tab})

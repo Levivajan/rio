@@ -1,4 +1,4 @@
-/* Command bar (04-command "Views and z-order", design.md 1 and 2; M11 geometry and colors): centered on
+/* Command bar (design geometry and colors): centered on
    the window 29% down, a neutral panel with a hairline border and a deep shadow. It opens and closes in one
    frame; only the selected row takes the space accent. */
 /* The bar is a modal surface: the transparent scrim catches the click that closes it, and only the page card under it
@@ -42,6 +42,10 @@
 .clu-cmd:not([data-command-mode='mini']) {
   background: color-mix(in srgb, var(--cmd-bg) 89%, transparent);
   backdrop-filter: blur(30px) saturate(1.4);
+}
+:root[data-reduced-transparency='true'] .clu-cmd:not([data-command-mode='mini']) {
+  background: var(--cmd-bg);
+  backdrop-filter: none;
 }
 .clu-cmd-frame:has(> .clu-cmd[data-command-mode='mini']) {
   top: 0;
@@ -145,6 +149,24 @@
   overflow: hidden;
   clip-path: inset(50%);
   white-space: nowrap;
+}
+/* Library rows (beta.librarySearch) head each source and space visibly ("Work · Archived tabs"). */
+.clu-cmd-group:has(> .clu-cmd-row[data-group='library']) > .clu-cmd-group-label {
+  position: static;
+  width: auto;
+  height: auto;
+  clip-path: none;
+  padding: 6px 12px 2px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--cmd-text2);
+}
+.clu-cmd-when {
+  font-weight: 400;
+  color: var(--cmd-text2);
+}
+.clu-cmd-row[aria-selected='true'] .clu-cmd-when {
+  color: rgb(255 255 255 / 70%);
 }
 .clu-cmd-row {
   display: flex;
@@ -335,7 +357,7 @@
   color: var(--ink);
 }
 
-/* The Ask row (docs/chromium/parity-command.md): the assistant's glyph, the typed text, then "Ask ChatGPT" with a
+/* The Ask row: the assistant's glyph, the typed text, then "Ask ChatGPT" with a
    chevron (the assistant menu) and the arrow pill, in the "Switch to Tab" badge's type and place. */
 .clu-cmd-ask {
   display: inline-flex;
@@ -452,4 +474,45 @@
 /* Dark: the typed text (#e5e7e9) is brighter than the rows' titles (#d3d3d3). */
 :root[data-theme='dark'] .clu-cmd-field input {
   color: #e5e7e9;
+}
+/* Skills (beta.skills): the row's glyph, the assistant chip on the selected row, and the answer in place of the list. */
+.clu-cmd-skill-glyph {
+  display: grid;
+  width: 16px;
+  height: 16px;
+  place-items: center;
+  font-size: 13px;
+  line-height: 1;
+}
+.clu-cmd-skill-via {
+  padding: 3px 6px;
+  border-radius: 5px;
+  background: var(--cmd-accessory);
+  color: var(--cmd-text2);
+  font-weight: 600;
+}
+.clu-cmd-row[aria-selected='true'] .clu-cmd-skill-via {
+  background: #fff;
+  color: var(--accent-select, var(--accent));
+}
+.clu-cmd-answer {
+  display: grid;
+  gap: 6px;
+  max-height: 260px;
+  padding: 10px calc(var(--cmd-row-x) + 6px) 12px;
+  overflow-y: auto;
+  border-top: 0.5px solid var(--cmd-hairline);
+  color: var(--cmd-text);
+  user-select: text;
+}
+.clu-cmd-answer-title {
+  color: var(--accent);
+  font-weight: 600;
+}
+.clu-cmd-answer-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.clu-cmd-answer[data-busy] .clu-cmd-answer-text {
+  color: var(--cmd-text2);
 }

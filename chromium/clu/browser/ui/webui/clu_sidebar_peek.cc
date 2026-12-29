@@ -22,6 +22,23 @@ gfx::Rect SidebarPeekRect(const ShellLayout& layout) {
   return gfx::Rect(0, 0, width + kPeekBleed, height);
 }
 
+bool LeaveIntoFullScreenBar(const gfx::Rect& panel,
+                            const gfx::PointF& at,
+                            bool fullscreen) {
+  return fullscreen && !panel.IsEmpty() && at.y() <= panel.y() &&
+         at.x() >= panel.x() && at.x() < panel.right();
+}
+
+gfx::Point PointerInWindow(const gfx::Point& cursor,
+                           const gfx::Rect& frame,
+                           bool fullscreen) {
+  gfx::Point point = cursor - frame.OffsetFromOrigin();
+  if (fullscreen) {
+    point.set_y(std::max(point.y(), 0));
+  }
+  return point;
+}
+
 bool ReachesPeekZone(const gfx::Rect& zone,
                      const gfx::PointF& point,
                      const std::optional<gfx::PointF>& previous,
@@ -158,6 +175,7 @@ void CluSidebarPeek::Open() {
   window_children_ = 0;
   guard_paused_ = false;
   released_at_ = base::TimeTicks();
+  menu_closed_at_ = base::TimeTicks();
   delegate_->ShowPeek(rect_);
   ArmGuard();
 }
@@ -243,10 +261,23 @@ void CluSidebarPeek::PeekPointerAt(float x) {
 }
 
 void CluSidebarPeek::PeekPointerLeft() {
-  if (open_) {
-    VLOG(1) << "clu-peek leave event from the peek widget";
-    PointerOutsidePeek();
+  if (!open_) {
+    return;
   }
+  // A native menu's closing sends the widget a leave at a point that need not be the pointer's; the system pointer
+  // says whether it went.
+  const bool after_menu =
+      action_.IsRunning() ||
+      (!menu_closed_at_.is_null() &&
+       clock_->NowTicks() - menu_closed_at_ < kPeekMenuSettle);
+  if (after_menu && delegate_->PointerOnPeek(PanelRect())) {
+    VLOG(1) << "clu-peek leave event from the peek widget around a menu, the "
+               "system pointer still on the panel";
+    PeekLeaveWithPointerOn();
+    return;
+  }
+  VLOG(1) << "clu-peek leave event from the peek widget";
+  PointerOutsidePeek();
 }
 
 void CluSidebarPeek::PeekLeaveWithPointerOn() {
@@ -296,7 +327,7 @@ void CluSidebarPeek::OnLeaveCheck() {
     return;
   }
   // A hover card or row menu opened from the peek holds it; the pointer on one of them is not a leave.
-  if (children_ == 0 && !delegate_->PointerOnPeek(PanelRect())) {
+  if (children_ == 0 && !delegate_->PointerOnPanel(PanelRect())) {
     VLOG(1) << "clu-peek leave check: pointer off the panel";
     PointerOutsidePeek();
     return;
@@ -331,6 +362,9 @@ void CluSidebarPeek::Alive() {
 
 void CluSidebarPeek::SetChildren(int count, bool pointer_taken) {
   const int before = children_;
+  if (pointer_taken) {
+    menu_closed_at_ = clock_->NowTicks();
+  }
   window_children_ = std::max(0, count);
   children_ = window_children_ + (action_.IsRunning() ? 1 : 0);
   if (!open_) {
@@ -341,13 +375,17 @@ void CluSidebarPeek::SetChildren(int count, bool pointer_taken) {
     StopLeaving();
     return;
   }
+  // The native menu took the pointer, so the widget's last point says nothing: the system pointer says where it is.
   if (before > 0 && pointer_taken) {
-    hovered_ = false;
+    hovered_ = delegate_->PointerOnPeek(PanelRect());
   }
   VLOG(1) << "clu-peek children 0 (were " << before
           << ") pointer_taken=" << pointer_taken << " hovered=" << hovered_;
   if (guard_paused_) {
     ArmGuard();
+  }
+  if (before > 0 && pointer_taken && hovered_) {
+    StartLeaveCheck();
   }
   StartGrace();
 }
@@ -365,8 +403,10 @@ void CluSidebarPeek::HoldForAction(base::TimeDelta settle) {
 
 void CluSidebarPeek::OnActionSettled() {
   VLOG(1) << "clu-peek the menu action settled";
-  // Ended as a child does: the grace runs unless the pointer is on the panel.
+  // Ended as a child does, then the system pointer decides: a leave event may never have come (the menu took the
+  // pointer), or come false.
   SetChildren(window_children_, /*pointer_taken=*/false);
+  CheckPointer();
 }
 
 void CluSidebarPeek::HoldReleased() {

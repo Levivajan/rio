@@ -10,7 +10,10 @@ source_set("main_menu") {
     "clu_main_menu.h",
     "clu_main_menu.mm",
   ]
-  public_deps = [ "//base" ]
+  public_deps = [
+    "//base",
+    "//ui/gfx",
+  ]
   deps = [
     "//chrome/app:command_ids",
     "//clu/browser/commands",

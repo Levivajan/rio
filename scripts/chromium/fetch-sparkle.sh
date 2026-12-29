@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Downloads the Sparkle release pinned in chromium/sparkle.pin into out/sparkle/<version> and checks it against the
-# pinned SHA-256 before anything uses it (docs/chromium/m12.md). Prints the extracted directory (it holds
+# pinned SHA-256 before anything uses it. Prints the extracted directory (it holds
 # Sparkle.framework). A verified copy is reused; a copy that fails the check is deleted.
 #
 # Usage: fetch-sparkle.sh [--offline]   --offline: use the verified copy only, never the network

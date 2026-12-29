@@ -3,6 +3,7 @@
 #ifndef CLU_BROWSER_MODEL_CLU_ARCHIVE_RULES_H_
 #define CLU_BROWSER_MODEL_CLU_ARCHIVE_RULES_H_
 
+#include <cstddef>
 #include <cstdint>
 #include <deque>
 #include <map>
@@ -12,6 +13,7 @@
 #include <utility>
 #include <vector>
 
+#include "base/time/time.h"
 #include "clu/browser/model/clu_tab_node.h"
 
 // The archive module's rules (src/main/archive): the auto-archive selection, the closed stack behind Cmd+Shift+T and the
@@ -23,17 +25,24 @@ enum class ArchiveReason { kClose, kClear, kAuto, kDelete, kMini };
 std::string_view ArchiveReasonName(ArchiveReason reason);
 std::optional<ArchiveReason> ArchiveReasonFromName(std::string_view name);
 
-// "Archive tabs after" (tabs.archiveAfterHours, PLAN 7.3): 12, 24, 168 or 720 hours. Anything else reads as 12.
+// "Archive tabs after" (tabs.archiveAfterHours): 12, 24, 168 or 720 hours, or never. Anything else reads as
+// 12. ARCHIVE_NEVER in src/shared/archive.ts.
 inline constexpr int kDefaultArchiveAfterHours = 12;
+inline constexpr int kArchiveNever = -1;
 int ArchiveAfterHours(std::optional<double> stored);
 bool IsArchiveAfterHours(double hours);
-int64_t ArchiveAfterMs(int hours);
+// Nullopt for kArchiveNever: the sweep leaves those tabs alone.
+std::optional<int64_t> ArchiveAfterMs(int hours);
+// The toast for tabs the sweep archived while nobody was looking: "Auto archived 1 tab".
+std::string AutoArchivedText(size_t count);
 
-// Retention (PLAN decision 17): rows at least 90 days old, or beyond 5000 per profile, are pruned in the sweep.
+// Retention: rows at least 90 days old, or beyond 5000 per profile, are pruned in the sweep.
 inline constexpr int64_t kArchiveRetentionMs = int64_t{90} * 24 * 60 * 60 * 1000;
 inline constexpr int kArchiveMaxRows = 5000;
-// The sweep runs every 5 minutes, at launch, and when the setting changes (02-tabs "Timings").
+// The sweep runs every 5 minutes, at launch, and when the setting changes.
 inline constexpr int64_t kSweepIntervalMs = 5 * 60 * 1000;
+// How often a waiting "Auto archived N tabs" looks for someone at the window.
+inline constexpr base::TimeDelta kArchiveNoticePoll = base::Seconds(5);
 
 // A Today tab as the sweep sees it.
 struct SweepTab {
@@ -59,17 +68,36 @@ std::vector<std::string> SelectIdleTabs(const std::vector<SweepTab>& tabs,
                                         int64_t threshold_ms,
                                         std::map<std::string, int64_t>& first_seen);
 
+// A tab group some or all of whose rows closed: reopening them puts them back in it,
+// or makes it again when it went with them.
+struct ClosedGroup {
+  ClosedGroup();
+  ClosedGroup(const ClosedGroup&);
+  ClosedGroup& operator=(const ClosedGroup&);
+  ~ClosedGroup();
+
+  TabGroup group;
+  // The closed rows of it, in list order.
+  std::vector<std::string> tab_ids;
+  // No row stayed behind.
+  bool whole = false;
+};
+
 // One Cmd+Shift+T entry: archive rows of a Today close or a Clear batch, or an anchored close with its last URL and
-// history (02-tabs F14).
+// history.
 struct ClosedEntry {
   ClosedEntry();
   ClosedEntry(const ClosedEntry&);
   ClosedEntry& operator=(const ClosedEntry&);
   ~ClosedEntry();
 
-  enum class Kind { kRows, kAnchored };
+  // kSpace: a deleted space (`space_id`), of this profile or another one.
+  enum class Kind { kRows, kAnchored, kSpace };
   Kind kind = Kind::kRows;
   std::vector<std::string> archive_ids;
+  std::string space_id;
+  // The tab groups of those rows.
+  std::vector<ClosedGroup> groups;
   std::string tab_id;
   std::string url;
   std::optional<std::string> nav_state;
@@ -87,10 +115,13 @@ class ClosedStack {
   ~ClosedStack();
 
   // Rows with reason close, clear, delete or mini; any other reason is ignored.
-  void PushRows(std::vector<std::string> archive_ids, ArchiveReason reason);
+  void PushRows(std::vector<std::string> archive_ids,
+                ArchiveReason reason,
+                std::vector<ClosedGroup> groups = {});
   void PushAnchored(std::string tab_id,
                     std::string url,
                     std::optional<std::string> nav_state);
+  void PushSpace(std::string space_id);
   // Pops the newest entry.
   std::optional<ClosedEntry> Pop();
   bool empty() const { return entries_.empty(); }

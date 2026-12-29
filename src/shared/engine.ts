@@ -27,7 +27,7 @@ export function sanitizeTitle(raw: unknown, url: string): string {
   }
 }
 
-/** Two-finger swipe back and forward (PLAN decision 45). Shaped like spaces' swipe, over overscroll on a page. */
+/** Two-finger swipe back and forward. Shaped like spaces' swipe, over overscroll on a page. */
 export const NAV_SWIPE = {
   /** Travel before the axis locks. */
   lockPx: 12,

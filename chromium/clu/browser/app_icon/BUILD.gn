@@ -6,7 +6,7 @@ import("//tools/grit/grit_rule.gni")
 
 assert(is_mac)
 
-# Rio's app icon (docs/chromium/icons.md). `:app_icon` shows the chosen icon in the Dock while Rio runs; the alternates'
+# Rio's app icon. `:app_icon` shows the chosen icon in the Dock while Rio runs; the alternates'
 # PNGs (icons/, rendered by scripts/chromium/make-branding.mjs) ship in resources.pak (`:resources`, clu/build/paks.gni)
 # and in the Dock tile plug-in, which shows the choice while Rio is closed. Patch chrome-BUILD.gn copies the plug-in into
 # Rio.app/Contents/PlugIns, and patch chrome-app-app-Info.plist names it.

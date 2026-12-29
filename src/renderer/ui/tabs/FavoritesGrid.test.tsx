@@ -2,7 +2,7 @@ import { act, fireEvent, render } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { defaultSpaceState, defaultState, defaultTabState, defaultWindowState, type TabState } from '../../../shared/state'
 import { stubClu } from '../../../test-utils/stubClu'
-import { FavoritesGrid } from './FavoritesGrid'
+import { FavoritesGrid, ringColor } from './FavoritesGrid'
 
 const WIN = '00000000-0000-4000-8000-000000000001'
 const SPACE = '00000000-0000-4000-8000-000000000002'
@@ -68,13 +68,30 @@ describe('FavoritesGrid tiles', () => {
   })
 })
 
-// The selected tile's ring is the space's accent (tabs.css), never the site icon's color.
+// The selected tile's ring takes the site icon's color from the browser; junk falls back to the accent.
 describe('FavoritesGrid ring color', () => {
-  it('sets no per-tile ring color, even with an icon color from the browser', () => {
-    const { tile } = mount({ iconColor: '#494949' })
+  it('passes a #rrggbb icon color to the tile and ignores anything else', () => {
+    const { tile } = mount({ iconColor: '#f9cb35' })
     expect(tile(A).getAttribute('data-active')).toBe('true')
+    expect(tile(A).style.getPropertyValue('--favorite-ring')).toBe('#f9cb35')
+    const base = defaultTabState({ id: A, profileId: PROFILE, spaceId: null, section: 'favorite', url: 'https://a.test/' })
+    for (const junk of [null, '', 'red', '#fff', 'url(x)', '#f9cb35; background: red']) expect(ringColor({ ...base, iconColor: junk })).toBeNull()
+  })
+
+  it('leaves the accent for a monochrome icon color: white, black, gray, too pale or too dark', () => {
+    const base = defaultTabState({ id: A, profileId: PROFILE, spaceId: null, section: 'favorite', url: 'https://a.test/' })
+    // White (a white logo on clear, or a fully transparent bitmap), GitHub's black, a two-tone icon's gray, near-white
+    // and near-black tints, and a washed-out gray-blue.
+    for (const mono of ['#ffffff', '#000000', '#808080', '#494949', '#f6f0f2', '#1a0d0d', '#8a8f99']) expect(ringColor({ ...base, iconColor: mono }), mono).toBeNull()
+    // Meet's gold, a brand blue and a deep red keep their color.
+    for (const hue of ['#f9cb35', '#1a73e8', '#8b1a1a', '#F9CB35']) expect(ringColor({ ...base, iconColor: hue }), hue).toBe(hue)
+    const { tile } = mount({ iconColor: '#ffffff' })
     expect(tile(A).style.getPropertyValue('--favorite-ring')).toBe('')
-    expect(tile(A).getAttribute('style')).toBeNull()
+  })
+
+  it('sets no ring color without an icon color, so the ring is the accent', () => {
+    const { tile } = mount()
+    expect(tile(A).style.getPropertyValue('--favorite-ring')).toBe('')
   })
 })
 
@@ -94,6 +111,60 @@ describe('FavoritesGrid unread badge', () => {
     expect(on.tile(A).querySelector('.clu-favorite-icon .clu-favorite-unread')).toBeNull()
   })
 
+  // Gmail dot: the dot and the card share one rule (gmailUnread), the newer of the fresh feed count and the live
+  // page's own title count the browser publishes (titleUnread), never the row's title text, which an asleep or
+  // off-pinned row keeps from an older page.
+  const gmail = { url: 'https://mail.google.com/mail/u/0/#inbox', title: 'Inbox (3) - me@x.com - Gmail' }
+  it('hides an asleep Gmail favorite\'s stored count', () => {
+    const asleep = mount({ ...gmail, lifecycle: 'unloaded' })
+    expect(asleep.tile(A).querySelector('.clu-favorite-unread')).toBeNull()
+    expect(asleep.tile(A).dataset.unread).toBe('false')
+  })
+
+  it('shows a live Gmail page\'s title count', () => {
+    const live = mount({ ...gmail, lifecycle: 'live', titleUnread: 3, titleAt: 1 })
+    expect(live.tile(A).querySelector('.clu-favorite-unread')).not.toBeNull()
+    expect(live.tile(A).dataset.unread).toBe('true')
+  })
+
+  it.each(['unloaded', 'hibernated', 'live'] as const)('lights a %s Gmail favorite from the feed\'s count', (lifecycle) => {
+    const unread = mount({ ...gmail, title: 'Gmail', lifecycle, mailUnread: 5, mailAt: 1 })
+    expect(unread.tile(A).dataset.unread).toBe('true')
+    expect(unread.tile(A).querySelector('.clu-favorite-unread')).not.toBeNull()
+  })
+
+  it.each(['unloaded', 'hibernated', 'live'] as const)('darkens a %s Gmail favorite whose feed has no unread mail', (lifecycle) => {
+    expect(mount({ ...gmail, lifecycle, mailUnread: 0, mailAt: 1 }).tile(A).dataset.unread).toBe('false')
+  })
+
+  it('darkens a live Gmail favorite whose title says 0 after the feed said 1', () => {
+    expect(mount({ ...gmail, lifecycle: 'live', title: 'Inbox - me@x.com - Gmail', mailUnread: 1, mailAt: 1, titleUnread: 0, titleAt: 2 }).tile(A).dataset.unread).toBe('false')
+  })
+
+  it('lights a live Gmail favorite whose title says 1 after the feed said 0', () => {
+    expect(mount({ ...gmail, lifecycle: 'live', title: 'Inbox (1) - me@x.com - Gmail', mailUnread: 0, mailAt: 1, titleUnread: 1, titleAt: 2 }).tile(A).dataset.unread).toBe('true')
+  })
+
+  it('keeps a live Gmail favorite dark when the feed said 0 after the title said 1', () => {
+    expect(mount({ ...gmail, lifecycle: 'live', title: 'Inbox (1) - me@x.com - Gmail', mailUnread: 0, mailAt: 2, titleUnread: 1, titleAt: 1 }).tile(A).dataset.unread).toBe('false')
+  })
+
+  it('lights a Gmail favorite from the live title count while its stored title has none (off its pinned URL)', () => {
+    expect(mount({ ...gmail, lifecycle: 'live', title: 'Inbox - me@x.com - Gmail', titleUnread: 4, titleAt: 1 }).tile(A).dataset.unread).toBe('true')
+  })
+
+  it('darkens a Gmail favorite whose live title has no count while its stored title says 4 (off its pinned URL)', () => {
+    expect(mount({ ...gmail, lifecycle: 'live', title: 'Inbox (4) - me@x.com - Gmail', titleUnread: 0, titleAt: 1 }).tile(A).dataset.unread).toBe('false')
+  })
+
+  it('darkens an asleep Gmail favorite once its feed count is dropped as stale', () => {
+    expect(mount({ ...gmail, lifecycle: 'unloaded', mailUnread: null }).tile(A).dataset.unread).toBe('false')
+  })
+
+  it('shows no feed count with the badge off', () => {
+    expect(mount({ ...gmail, lifecycle: 'unloaded', mailUnread: 5, unreadBadge: false }).tile(A).dataset.unread).toBe('false')
+  })
+
   it('hides it once the badge is off', () => {
     const off = mount({ title: '(3) Inbox', unreadBadge: false })
     expect(off.tile(A).querySelector('.clu-favorite-unread')).toBeNull()
@@ -101,7 +172,7 @@ describe('FavoritesGrid unread badge', () => {
   })
 })
 
-// A mail favorite asks for its preview card 230 ms into a hover, beside the sidebar level with the tile; other
+// A preview favorite asks for its card 230 ms into a hover, on the sidebar under the tile; other
 // favorites ask for nothing, and leaving the tile hides it.
 describe('FavoritesGrid mail preview', () => {
   it('asks for the card after 230 ms on a Gmail tile only', () => {
@@ -187,16 +258,22 @@ describe('FavoritesGrid mail preview', () => {
     }
   })
 
-  // A Calendar tile's live card still opens beside the sidebar, 12.5 right of the grid's edge, level with it.
-  it('hangs a Calendar tile\'s card beside the sidebar', () => {
+  // A Calendar tile hangs its live card on the sidebar under the tile, as Gmail's does, never beside the
+  // sidebar out over the page.
+  it.each([
+    ['Calendar', 'https://calendar.google.com/calendar/u/0/r']
+  ])("hangs a %s tile's card on the sidebar under its tile", (_name, url) => {
     vi.useFakeTimers()
     try {
-      const { stub, tile } = mount({ url: 'https://calendar.google.com/calendar/u/0/r' })
+      const { stub, tile } = mount({ url })
       tile(A).getBoundingClientRect = () => ({ x: 8, y: 90, width: 60.5, height: 47, top: 90, left: 8, right: 68.5, bottom: 137, toJSON: () => null })
+      tile(B).getBoundingClientRect = () => ({ x: 76.5, y: 90, width: 60.5, height: 47, top: 90, left: 76.5, right: 137, bottom: 137, toJSON: () => null })
       ;(tile(A).parentElement as HTMLElement).getBoundingClientRect = () => ({ x: 8, y: 90, width: 197, height: 47, top: 90, left: 8, right: 205, bottom: 137, toJSON: () => null })
-      fireEvent.pointerEnter(tile(A))
+      fireEvent.pointerEnter(tile(B))
       vi.advanceTimersByTime(230)
-      expect(stub.calls.filter((c) => c.name === 'tabs.hover').map((c) => c.payload)).toEqual([{ tabId: A, anchor: { x: Math.round(205 + 12.5 - 11), y: Math.round(90 - 12), width: 0, height: 0 } }])
+      expect(stub.calls.filter((c) => c.name === 'tabs.hover').map((c) => c.payload)).toEqual([{ tabId: B, anchor: { x: Math.round(68.5 - 3.5 - 11), y: Math.round(137 - 3.5 - 12), width: 0, height: 0 } }])
+      fireEvent.pointerLeave(tile(B))
+      expect(stub.calls.filter((c) => c.name === 'tabs.hover').at(-1)?.payload).toEqual({ tabId: null })
     } finally {
       vi.useRealTimers()
     }
@@ -215,6 +292,27 @@ describe('FavoritesGrid mail preview', () => {
       expect(hovers()).toEqual([A, null])
       vi.advanceTimersByTime(230)
       expect(hovers()).toEqual([A, null, B])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  // A Calendar page whose account cannot be read has no live card, so its tile shows
+  // nothing on hover, as its row does (livePreviewUrl), never a title card pinned at the tile's corner. A
+  // Meet tile has no card at all.
+  it.each([
+    ['Calendar with disagreeing accounts', 'https://calendar.google.com/calendar/u/0/r?authuser=1'],
+    ['Workspace Calendar', 'https://calendar.google.com/calendar/a/example.com/r'],
+    ['Meet', 'https://meet.google.com/?authuser=1'],
+    ['Meet with disagreeing accounts', 'https://meet.google.com/u/0/?authuser=2']
+  ])('asks for nothing on a %s tile', (_name, url) => {
+    vi.useFakeTimers()
+    try {
+      const { stub, tile } = mount({ url })
+      fireEvent.pointerEnter(tile(A))
+      vi.advanceTimersByTime(2000)
+      fireEvent.pointerLeave(tile(A))
+      expect(stub.calls.some((c) => c.name === 'tabs.hover')).toBe(false)
     } finally {
       vi.useRealTimers()
     }

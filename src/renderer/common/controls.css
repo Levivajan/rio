@@ -1,4 +1,4 @@
-/* Shared controls (controls.tsx, docs/chromium/ui-polish.md). Every value comes from the control and page tokens in
+/* Shared controls (controls.tsx). Every value comes from the control and page tokens in
    tokens.css, so light and dark each take one family: the control, its card and the window. */
 .clu-btn {
   box-sizing: border-box;

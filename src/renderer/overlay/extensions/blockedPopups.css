@@ -1,0 +1,18 @@
+/* The list borrows the extensions menu's panel and rows. */
+.clu-blocked-popups h2 {
+  margin: 4px 8px 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-2);
+}
+.clu-blocked-popups-open {
+  flex: none;
+  font-weight: 600;
+  color: var(--accent);
+}
+.clu-blocked-popups .clu-extensions-menu-link {
+  overflow: hidden;
+  font-size: 13px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

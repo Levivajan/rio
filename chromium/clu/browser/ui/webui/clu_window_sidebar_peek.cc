@@ -137,6 +137,24 @@ void CluWindowSidebarPeek::SetOpen(bool open) {
   }
 }
 
+bool CluWindowSidebarPeek::CloseFromOverlay(
+    const std::optional<std::string>& instance_id,
+    bool escape) {
+  VLOG(1) << "clu-peek overlay close escape=" << escape
+          << " for_this_peek=" << (!instance_id || *instance_id == instance_id_)
+          << " hovered=" << peek_.hovered() << " leaving=" << peek_.leaving();
+  if (instance_id && *instance_id != instance_id_) {
+    return false;
+  }
+  // The pointer came back while the overlay's slide-out timer ran, or the overlay's own grace ran out while main still
+  // sees the pointer on the panel (after a menu, PeekLeaveWithPointerOn): the peek stays under the pointer.
+  if (!escape && peek_.is_open() && peek_.hovered() && !peek_.leaving()) {
+    return true;
+  }
+  SetOpen(false);
+  return false;
+}
+
 void CluWindowSidebarPeek::Alive() {
   peek_.Alive();
 }
@@ -404,10 +422,14 @@ bool CluWindowSidebarPeek::OnPeekMouseEvent(const blink::WebMouseEvent& event) {
                           std::max(0, rect.width() - kPeekBleed),
                           rect.height());
     const bool at_panel = gfx::RectF(panel).Contains(event.PositionInWidget());
+    // A leave up into macOS's full-screen bar is the bar taking the pointer over the panel's column.
+    const bool at_bar =
+        LeaveIntoFullScreenBar(panel, event.PositionInWidget(),
+                               window_->shell().chrome_state().fullscreen);
     VLOG(1) << "clu-peek leave event at "
             << event.PositionInWidget().ToString() << " at_panel=" << at_panel
-            << " panel=" << panel.ToString();
-    if (at_panel && PointerOnPeek(panel)) {
+            << " at_bar=" << at_bar << " panel=" << panel.ToString();
+    if ((at_panel || at_bar) && PointerOnPeek(panel)) {
       peek_.PeekLeaveWithPointerOn();
     } else {
       peek_.PeekPointerLeft();
@@ -453,6 +475,21 @@ void CluWindowSidebarPeek::ShowPeek(const gfx::Rect& rect) {
   window_->MarkDirty();
   window_->Flush();
   window_->shell().ShowPassive(kPeekSlot, rect);
+  SyncShellPeeking();
+}
+
+void CluWindowSidebarPeek::SyncShellPeeking() {
+  // The shell lays the card out for the floating sidebar on a revealed full-screen bar. In the next task, so the
+  // shell's change does not run back into the peek while it opens or hides; it reads the peek as it is by then.
+  base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+      FROM_HERE, base::BindOnce(
+                     [](base::WeakPtr<CluWindowState> window) {
+                       if (window) {
+                         window->shell().SetSidebarPeeking(
+                             window->sidebar_peek().is_open());
+                       }
+                     },
+                     window_->GetWeakPtr()));
 }
 
 void CluWindowSidebarPeek::HidePeek() {
@@ -473,6 +510,7 @@ void CluWindowSidebarPeek::HidePeek() {
     window_->Hover(std::nullopt, std::nullopt);
   }
   window_->MarkDirty();
+  SyncShellPeeking();
 }
 
 void CluWindowSidebarPeek::SlidePeekOut(bool leaving) {
@@ -487,9 +525,9 @@ bool CluWindowSidebarPeek::PointerInside(const gfx::Rect& rect) {
   if (!frame || !screen) {
     return false;
   }
-  const gfx::Rect window = frame->GetBoundsInScreen();
-  const gfx::Point cursor = screen->GetCursorScreenPoint();
-  return rect.Contains(cursor - window.OffsetFromOrigin());
+  return rect.Contains(PointerInWindow(
+      screen->GetCursorScreenPoint(), frame->GetBoundsInScreen(),
+      window_->shell().chrome_state().fullscreen));
 }
 
 bool CluWindowSidebarPeek::PointerOnPeek(const gfx::Rect& rect) {
@@ -502,6 +540,15 @@ bool CluWindowSidebarPeek::PointerOnPeek(const gfx::Rect& rect) {
   if (peek_pointer_) {
     return gfx::RectF(rect).Contains(*peek_pointer_);
   }
+  return PointerInside(rect);
+}
+
+bool CluWindowSidebarPeek::PointerOnPanel(const gfx::Rect& rect) {
+  if (pointer_on_peek_for_testing_) {
+    return *pointer_on_peek_for_testing_;
+  }
+  // The leave check exists for the widget's late leave, so it never asks peek_pointer_: that stays on the panel until
+  // the leave comes.
   return PointerInside(rect);
 }
 

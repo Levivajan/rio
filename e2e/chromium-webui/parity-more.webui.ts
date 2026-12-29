@@ -1,8 +1,9 @@
-// Main-window look, second pass: the sidebar's
+// Main-window look: the sidebar's
 // label grays, its gradient angle and card grain, the media bar's track buttons, the folder row's hover controls, the
-// collapsed-folder popover and the Library hover peek. Shots go to shots/parity/look-more/.
+// collapsed-folder popover and the Library hover peek.
 import { mkdirSync } from 'node:fs'
 import { join, resolve } from 'node:path'
+import { defaultThemeFor } from '../../src/shared/theme/space'
 import { expect, harnessTest, state, tab, WINDOW, type Harness } from './fixture'
 import { readPng, type Png } from './png'
 
@@ -77,10 +78,15 @@ test('the secondary labels take the design grays in light and dark', async ({ ui
 
 test('the window gradient runs at 120 degrees and the empty card carries a third of its grain', async ({ ui }) => {
   await expect(ui.frame.locator('.clu-theme-bg')).toHaveCSS('background-image', /^linear-gradient\(120deg,/)
+  // An untouched space's grain is 0.6 levels, a third of which an 8-bit shot can't hold, so this one has more.
+  const s = await state(ui)
+  const space = s.spaces[s.windows[WINDOW]?.activeSpaceId ?? '']
+  if (!space) throw new Error('no space')
+  await host(ui, ['spaces', space.id, 'theme'], { ...defaultThemeFor(space.color), grain: 0.5 })
   await host(ui, ['windows', WINDOW, 'activeTabId'], null)
   const card = ui.frame.locator('[data-surface="page-card"][data-empty="true"]')
   await expect(card).toBeVisible()
-    const after = await card.evaluate((el) => ({ opacity: Number(getComputedStyle(el, '::after').opacity), image: getComputedStyle(el, '::after').backgroundImage }))
+  const after = await card.evaluate((el) => ({ opacity: Number(getComputedStyle(el, '::after').opacity), image: getComputedStyle(el, '::after').backgroundImage }))
   expect(after.image).toMatch(/^url\("data:image\/png/)
   expect(after.opacity).toBeGreaterThan(0)
   // The card carries about a third of the window's grain (spread read in the top gutter).
@@ -92,7 +98,7 @@ test('the window gradient runs at 120 degrees and the empty card carries a third
   const light = await spreads('03-empty-card-grain-light')
   expect(light.card).toBeGreaterThan(light.window / 5)
   expect(light.card).toBeLessThan(light.window / 2)
-  // Dark was never captured: the card shows some grain, less than the window.
+  // Dark has no measured value: the card shows some grain, less than the window.
   await darkMode(ui)
   const dark = await spreads('04-empty-card-grain-dark')
   expect(dark.card).toBeGreaterThan(0.05)
@@ -100,12 +106,12 @@ test('the window gradient runs at 120 degrees and the empty card carries a third
 })
 
 test('the media bar has previous and next track buttons that reach the media session', async ({ ui }) => {
-  const bar = ui.frame.locator('.clu-media-card')
+  const bar = ui.frame.locator('.clu-media-card[aria-label="Now playing"]')
   await expect(bar).toBeVisible()
   const labels = await bar.locator('button').evaluateAll((els) => els.map((el) => el.getAttribute('aria-label')))
-  expect(labels.slice(1)).toEqual(['Previous track', 'Pause', 'Next track', 'Mute tab'])
+  expect(labels.slice(1)).toEqual(['Previous track', 'Pause', 'Next track', 'Mute tab', 'Stop and close player'])
   // Five glyphs on an even pitch of about 38.5 across the bar.
-  const centers = await bar.locator('button').evaluateAll((els) => els.map((el) => { const r = el.getBoundingClientRect(); return r.x + r.width / 2 }))
+  const centers = await bar.locator('button:not(.clu-media-close)').evaluateAll((els) => els.map((el) => { const r = el.getBoundingClientRect(); return r.x + r.width / 2 }))
   const pitches = centers.slice(1).map((c, i) => c - (centers[i] ?? 0))
   for (const p of pitches) expect(Math.abs(p - (pitches[0] ?? 0))).toBeLessThanOrEqual(1)
   const tabId = await bar.getAttribute('data-media-tab-id')
@@ -237,7 +243,7 @@ test('library hover peek: the newest files rise above the bottom bar while the t
   await shot(ui, '09-library-peek-light')
   // 40 x 40 tiles at the content's left edge on a 56 pitch; the last ends 6 above the media bar.
   const tiles = await peek.locator('.clu-library-peek-tile').evaluateAll((els) => els.map((el) => el.getBoundingClientRect().toJSON() as DOMRect))
-  const media = await nav.locator('.clu-media-card').boundingBox()
+  const media = await nav.locator('.clu-media-card[aria-label="Now playing"]').boundingBox()
   expect(tiles.map((t) => [t.width, t.height])).toEqual(Array(4).fill([40, 40]))
   expect(tiles[0]?.x).toBe(8)
   expect((tiles[1]?.y ?? 0) - (tiles[0]?.y ?? 0)).toBe(56)

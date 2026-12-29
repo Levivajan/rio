@@ -38,6 +38,44 @@ TEST(CluTabRulesTest, OffPinnedIgnoresFragmentAndTrailingSlash) {
   EXPECT_FALSE(IsOffPinned("https://a.test/y", std::nullopt));
 }
 
+// Calendar rewrites its URL on every view; its views of the pinned account stay on the pinned page, so the
+// row's title follows the page. Another account, a query or another Google page is off it.
+TEST(CluTabRulesTest, CalendarViewsOfTheAccountAreThePinnedPage) {
+  const std::optional<std::string> pinned(
+      "https://calendar.google.com/calendar/u/0/r");
+  for (const char* url :
+       {"https://calendar.google.com/calendar/u/0/r/week/2026/11/11",
+        "https://calendar.google.com/calendar/u/0/r/day",
+        "https://calendar.google.com/calendar/u/0",
+        "https://calendar.google.com/calendar/r/month",
+        "https://calendar.google.com/calendar/u/0/r#x",
+        "https://calendar.google.com/calendar/u/0/r/customweek/2026/11/9",
+        "https://calendar.google.com/"}) {
+    EXPECT_FALSE(IsOffPinned(url, pinned)) << url;
+  }
+  // Calendar's own non-view pages under /r/ (settings, the event editor) are off the pinned page.
+  for (const char* url :
+       {"https://calendar.google.com/calendar/u/1/r/week",
+        "https://calendar.google.com/calendar/u/0/settings",
+        "https://calendar.google.com/calendar/u/0/r/settings",
+        "https://calendar.google.com/calendar/u/0/r/settings/export",
+        "https://calendar.google.com/calendar/u/0/r/eventedit/abc123",
+        "https://calendar.google.com/calendar/r/settings",
+        "https://calendar.google.com/calendar/u/0/r/week/x1",
+        "https://calendar.google.com/calendar/u/0/r/week?authuser=1",
+        "https://mail.google.com/calendar/u/0/r", "http://calendar.google.com/calendar/u/0/r",
+        "not a url"}) {
+    EXPECT_TRUE(IsOffPinned(url, pinned)) << url;
+  }
+  EXPECT_FALSE(IsOffPinned("https://calendar.google.com/calendar/u/Me@X.com/r/day",
+                           std::string("https://calendar.google.com/calendar/u/me@x.com/r")));
+  // A pin at Calendar's root (it opens /calendar/u/0/r) follows account 0's views.
+  const std::optional<std::string> root("https://calendar.google.com/");
+  EXPECT_FALSE(IsOffPinned(
+      "https://calendar.google.com/calendar/u/0/r/week/2026/11/11", root));
+  EXPECT_TRUE(IsOffPinned("https://calendar.google.com/calendar/u/1/r", root));
+}
+
 TEST(CluTabRulesTest, RestorableUrls) {
   EXPECT_TRUE(IsRestorableTabUrl("https://a.test/"));
   EXPECT_TRUE(IsRestorableTabUrl("about:blank"));
@@ -68,6 +106,25 @@ TEST(CluTabRulesTest, StripTrackingDropsOnlyTrackingParams) {
             "https://a.test/p?id=3#f");
   EXPECT_EQ(StripTracking("https://a.test/p?gclid=1"), "https://a.test/p");
   EXPECT_EQ(StripTracking("not a url"), "not a url");
+}
+
+// Rename Current Item: only rows the sidebar draws a rename field for.
+TEST(CluTabRulesTest, InlineRenameOnlyForRowsWithAField) {
+  TabNode row;
+  row.section = Section::kToday;
+  EXPECT_TRUE(HasInlineRename(&row, /*in_split=*/false));
+  row.section = Section::kPinned;
+  EXPECT_TRUE(HasInlineRename(&row, /*in_split=*/false));
+  row.kind = NodeKind::kFolder;
+  EXPECT_TRUE(HasInlineRename(&row, /*in_split=*/false));
+  row.kind = NodeKind::kTab;
+  EXPECT_FALSE(HasInlineRename(&row, /*in_split=*/true));
+  row.section = Section::kToday;
+  EXPECT_FALSE(HasInlineRename(&row, /*in_split=*/true));
+  row.section = Section::kFavorite;
+  EXPECT_FALSE(HasInlineRename(&row, /*in_split=*/false));
+  // A private window's page keeps no row.
+  EXPECT_TRUE(HasInlineRename(nullptr, /*in_split=*/false));
 }
 
 }  // namespace

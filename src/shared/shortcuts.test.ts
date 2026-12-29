@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { chordKey, commandTable, parseChord, routerBindings, type CommandEntry } from './commands'
 import { readSetting } from './settings'
-import { chordFromKey, chordOwner, customShortcuts, effectiveTable, isAssignableChord, isCustomShortcuts, isReservedChord, keysOf } from './shortcuts'
+import { chordFromKey, chordOwner, customShortcuts, effectiveTable, isAssignableChord, isCustomShortcuts, isReservedChord, keysOf, tabShortcuts } from './shortcuts'
 
 // The cases chromium/clu/browser/commands/clu_shortcuts_unittest.cc checks too, on the same small table.
 const TABLE: CommandEntry[] = [
@@ -84,8 +84,28 @@ describe('validation', () => {
   it('reads junk as no custom keys', () => {
     expect(readSetting('shortcuts.custom', 'junk')).toEqual({})
     expect(readSetting('shortcuts.custom', { 'tabs.close': 'Cmd+Q' })).toEqual({})
+    // Who gets a key first reads as the page's unless it is exactly page or browser.
+    expect(readSetting('shortcuts.priority', undefined)).toBe('page')
+    expect(readSetting('shortcuts.priority', 'browser')).toBe('browser')
+    for (const junk of ['rio', true, null, 1]) expect(readSetting('shortcuts.priority', junk)).toBe('page')
     expect(customShortcuts(undefined)).toEqual({})
     expect(customShortcuts({ 'tabs.close': 'Cmd+E' })).toEqual({ 'tabs.close': 'Cmd+E' })
+  })
+})
+
+// The same cases as clu_shortcuts_unittest.cc.
+describe('tabShortcuts', () => {
+  const of = (custom: Record<string, string | null>) => Object.fromEntries(tabShortcuts(custom, TABLE))
+  it('gives a row its key and takes it from the command that has it by default', () => {
+    expect(of({ 'tab:r1': 'Cmd+J' })).toEqual({ 'tab:r1': 'Cmd+J' })
+    expect(keysOf(effectiveTable({ 'tab:r1': 'Cmd+J' }, TABLE).find((e) => e.id === 'a.two'))).toEqual([])
+  })
+  it('leaves a command its own custom key, and the first of two rows theirs', () => {
+    expect(of({ 'tab:r1': 'Cmd+Y', 'a.none': 'Cmd+Y' })).toEqual({})
+    expect(of({ 'tab:r2': 'Cmd+Y', 'tab:r1': 'Cmd+Y' })).toEqual({ 'tab:r1': 'Cmd+Y' })
+  })
+  it('skips no key, an unusable chord and an id with no row', () => {
+    expect(of({ 'tab:r1': null, 'tab:r2': 'Cmd+Q', 'tab:': 'Cmd+Y' })).toEqual({})
   })
 })
 
@@ -101,6 +121,7 @@ describe('chordOwner', () => {
 })
 
 describe('chordFromKey', () => {
+  const press = (code: string, key: string, mods: Partial<Record<'metaKey' | 'altKey' | 'shiftKey', boolean>>) => ({ code, key, metaKey: false, ctrlKey: false, altKey: false, shiftKey: false, ...mods })
   const k = (code: string, mods: Partial<Record<'metaKey' | 'ctrlKey' | 'altKey' | 'shiftKey', boolean>> = {}) =>
     chordFromKey({ code, metaKey: false, ctrlKey: false, altKey: false, shiftKey: false, ...mods })
   it('names a key press in the table syntax', () => {
@@ -110,10 +131,38 @@ describe('chordFromKey', () => {
     expect(k('ArrowLeft', { metaKey: true })).toBe('Cmd+Left')
     expect(k('Backquote', { ctrlKey: true })).toBe('Ctrl+`')
   })
+  it('names the key the layout types, which the browser matches, not its place', () => {
+    const mods = { metaKey: true, ctrlKey: false, altKey: false, shiftKey: false }
+    // AZERTY: the key labelled A sits where Q is, M where ; is. Dvorak: K sits where V is, S where ; is, and Q's place types '.
+    expect(chordFromKey({ code: 'KeyQ', keyCode: 65, ...mods })).toBe('Cmd+A')
+    expect(chordFromKey({ code: 'Semicolon', keyCode: 77, ...mods })).toBe('Cmd+M')
+    expect(chordFromKey({ code: 'KeyV', keyCode: 75, ...mods })).toBe('Cmd+K')
+    expect(chordFromKey({ code: 'KeyQ', keyCode: 222, ...mods })).toBe("Cmd+'")
+    // The digit row keeps its place (AZERTY types & on 1), and Ctrl+M's carriage return stays the M key.
+    expect(chordFromKey({ code: 'Digit1', keyCode: 49, ...mods })).toBe('Cmd+1')
+    expect(chordFromKey({ code: 'KeyM', keyCode: 13, ...mods, metaKey: false, ctrlKey: true })).toBe('Ctrl+M')
+  })
   it('gives null for a lone modifier or a key the table has no name for', () => {
     expect(k('MetaLeft', { metaKey: true })).toBeNull()
     expect(k('F13', { metaKey: true })).toBeNull()
     expect(k('IntlBackslash', { metaKey: true })).toBeNull()
+  })
+  // e.code is the key's place on a US keyboard, not the character on it.
+  it('names the character the user\'s own layout types', () => {
+    // AZERTY: the A key sits where Q is, and the digit row types symbols.
+    const azerty = new Map([['KeyQ', 'a'], ['KeyM', ','], ['Semicolon', 'm'], ['Digit1', '&']])
+    expect(chordFromKey(press('KeyQ', 'a', { metaKey: true }), azerty)).toBe('Cmd+A')
+    expect(chordFromKey(press('KeyM', ',', { metaKey: true }), azerty)).toBe('Cmd+,')
+    expect(chordFromKey(press('Semicolon', 'm', { metaKey: true }))).toBe('Cmd+M')
+    expect(chordFromKey(press('Digit1', '&', { metaKey: true }), azerty)).toBe('Cmd+1')
+    expect(chordFromKey(press('Digit1', '1', { metaKey: true, shiftKey: true }), azerty)).toBe('Cmd+Shift+1')
+    // Option types another character, so the layout names the key, or a US keyboard without one.
+    expect(chordFromKey(press('KeyQ', 'æ', { metaKey: true, altKey: true }), azerty)).toBe('Cmd+Option+A')
+    expect(chordFromKey(press('KeyK', '˚', { metaKey: true, altKey: true }))).toBe('Cmd+Option+K')
+    // Shift+7 types a slash on a German keyboard, and it is still the 7 key.
+    expect(chordFromKey(press('Digit7', '/', { metaKey: true, shiftKey: true }), new Map([['Digit7', '7']]))).toBe('Cmd+Shift+7')
+    expect(chordFromKey(press('Slash', '?', { metaKey: true, shiftKey: true }))).toBe('Cmd+Shift+/')
+    expect(chordFromKey(press('Numpad1', '1', { metaKey: true }))).toBeNull()
   })
   it('round-trips through parseChord', () => {
     expect(chordKey(parseChord(k('Slash', { metaKey: true, altKey: true }) ?? ''))).toBe('MA:Slash')

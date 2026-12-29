@@ -1,6 +1,6 @@
 # Copyright 2026 The Rio Authors. All rights reserved.
 
-# Chrome and sidebar-file import (docs/chromium/m8.md, docs/plan/07-data.md). `:core` is pure: the import
+# Chrome and sidebar-file import. `:core` is pure: the import
 # rules, the Chrome Bookmarks and History readers, the sidebar-file parser, detection and the plan that turns
 # imported trees into tab rows; `:service` runs imports against the profiles' models, HistoryService and
 # CluSpacesService.
@@ -11,20 +11,40 @@ source_set("core") {
     "clu_arc_keychain.mm",
     "clu_arc_secrets.cc",
     "clu_arc_secrets.h",
+    "clu_bookmark_tree.cc",
+    "clu_bookmark_tree.h",
+    "clu_browser_export.cc",
+    "clu_browser_export.h",
+    "clu_browser_plist_mac.mm",
+    "clu_chrome_apps_mac.mm",
     "clu_chrome_bookmarks.cc",
     "clu_chrome_bookmarks.h",
     "clu_chrome_history.cc",
     "clu_chrome_history.h",
+    "clu_firefox_files.cc",
+    "clu_firefox_files.h",
+    "clu_firefox_logins.cc",
+    "clu_firefox_logins.h",
     "clu_import_detect.cc",
     "clu_import_detect.h",
     "clu_import_plan.cc",
     "clu_import_plan.h",
     "clu_import_rules.cc",
     "clu_import_rules.h",
+    "clu_import_sources.cc",
+    "clu_import_sources.h",
+    "clu_native_messaging.cc",
+    "clu_native_messaging.h",
+    "clu_session_file.cc",
+    "clu_session_file.h",
     "clu_sidebar_file.cc",
     "clu_sidebar_file.h",
+    "clu_sidebar_icon_file.cc",
+    "clu_sidebar_icon_file.h",
     "clu_site_data.cc",
     "clu_site_data.h",
+    "clu_space_files.cc",
+    "clu_space_files.h",
   ]
   public_deps = [
     ":site_storage",
@@ -36,10 +56,16 @@ source_set("core") {
     "//base:i18n",
     "//clu/browser/spaces:core",
     "//crypto",
+    "//net",
     "//sql",
     "//third_party/boringssl",
     "//third_party/icu",
+    "//third_party/zlib/google:zip",
     "//url",
+  ]
+  frameworks = [
+    "AppKit.framework",
+    "Foundation.framework",
   ]
 }
 
@@ -54,32 +80,58 @@ source_set("site_storage") {
   deps = [ "//third_party/leveldatabase" ]
 }
 
+source_set("sidebar_tweaks") {
+  sources = [
+    "clu_sidebar_tweaks.cc",
+    "clu_sidebar_tweaks.h",
+  ]
+  public_deps = [
+    "//base",
+    "//clu/browser/site:core",
+  ]
+  deps = [
+    "//third_party/leveldatabase",
+    "//url",
+  ]
+}
+
 source_set("service") {
   sources = [
     "clu_import_service.cc",
     "clu_import_service.h",
+    "clu_sidebar_icons.cc",
+    "clu_sidebar_icons.h",
   ]
   public_deps = [
     ":core",
     "//base",
+    "//services/data_decoder/public/cpp",
+    "//url",
   ]
   deps = [
+    ":sidebar_tweaks",
     "//chrome/browser:browser_process",
     "//chrome/browser/autofill",
     "//chrome/browser/content_settings:content_settings_factory",
+    "//chrome/browser/favicon",
     "//chrome/browser/history",
     "//chrome/browser/password_manager/factories",
     "//chrome/browser/profiles:profile",
     "//chrome/browser/search_engines",
     "//chrome/common:constants",
+    "//clu/browser/model:container_partitions",
     "//clu/browser/model:service",
     "//clu/browser/multitask:core",
     "//clu/browser/settings:prefs",
     "//clu/browser/settings:service",
+    "//clu/browser/site:service",
+    "//clu/browser/site:site",
     "//clu/browser/spaces:service",
     "//components/autofill/core/browser",
     "//components/content_settings/core/browser",
     "//components/content_settings/core/common",
+    "//components/favicon/core",
+    "//components/favicon_base",
     "//components/history/core/browser",
     "//components/keyed_service/core",
     "//components/password_manager/core/browser:password_form",
@@ -91,9 +143,12 @@ source_set("service") {
     "//content/public/common",
     "//crypto",
     "//net",
+    "//services/data_decoder/public/mojom",
     "//services/network/public/mojom",
+    "//skia",
     "//third_party/boringssl",
-    "//url",
+    "//ui/gfx",
+    "//ui/gfx/geometry",
   ]
 }
 
@@ -117,26 +172,39 @@ source_set("unit_tests") {
   testonly = true
   sources = [
     "clu_arc_secrets_unittest.cc",
+    "clu_bookmark_tree_unittest.cc",
+    "clu_browser_export_unittest.cc",
     "clu_chrome_bookmarks_unittest.cc",
     "clu_chrome_history_unittest.cc",
     "clu_chrome_secrets_unittest.cc",
+    "clu_firefox_files_unittest.cc",
+    "clu_firefox_logins_unittest.cc",
     "clu_import_detect_unittest.cc",
     "clu_import_plan_unittest.cc",
     "clu_import_rules_unittest.cc",
+    "clu_import_sources_unittest.cc",
+    "clu_native_messaging_unittest.cc",
+    "clu_session_file_unittest.cc",
     "clu_sidebar_file_unittest.cc",
+    "clu_sidebar_icon_file_unittest.cc",
+    "clu_sidebar_tweaks_unittest.cc",
     "clu_site_data_unittest.cc",
+    "clu_space_files_unittest.cc",
   ]
   deps = [
     ":core",
+    ":sidebar_tweaks",
     ":test_support",
     "//base",
     "//base/test:test_support",
     "//clu/browser/model:core",
+    "//clu/browser/spaces:core",
     "//crypto",
     "//crypto:test_support",
     "//sql",
     "//sql:test_support",
     "//testing/gtest",
     "//third_party/leveldatabase",
+    "//third_party/zlib/google:zip",
   ]
 }

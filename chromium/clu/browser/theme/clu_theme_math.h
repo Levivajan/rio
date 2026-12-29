@@ -12,7 +12,7 @@
 #include "base/values.h"
 #include "third_party/skia/include/core/SkColor.h"
 
-// Space themes (docs/plan/01-shell.md F9, PLAN decision 20), ported from src/shared/theme/space.ts, schema.ts and
+// Space themes, ported from src/shared/theme/space.ts, schema.ts and
 // appearance.ts: the model, its validator, HSL math, the accent, ink contrast and Clu's 12 presets. The frame WebUI
 // paints the theme from state; the browser needs the same numbers for the native accent (bubbles, menus, Settings)
 // and to check what a payload or a stored row holds. Pure, so clu_unittests runs the cases of space.test.ts.
@@ -20,6 +20,8 @@ namespace clu {
 
 inline constexpr size_t kMaxThemeColors = 3;
 inline constexpr double kDefaultThemeIntensity = 0.5;
+// The grain textures the editor's "Cycle noise texture" button steps through (NOISE_TEXTURES in src/shared/types.ts).
+inline constexpr int kNoiseTextures = 4;
 
 struct ThemeColor {
   // [0, 360).
@@ -44,16 +46,19 @@ struct SpaceTheme {
   double intensity = kDefaultThemeIntensity;
   // [0, 1].
   double grain = 0;
+  // [0, kNoiseTextures): the grain texture; 0 is the original tile.
+  int noise = 0;
 };
 
 enum class ResolvedMode { kLight, kDark };
 
 using Rgb = std::array<double, 3>;
 
-// parseSpaceTheme: exactly {colors, intensity, grain} with 1 to 3 colors of exactly {h, s}; h in [0, 360), s,
-// intensity and grain in [0, 1]; anything else (NaN, Infinity, strings, extra keys, null) is nullopt.
+// parseSpaceTheme: exactly {colors, intensity, grain} plus an optional integer noise in [0, kNoiseTextures), with 1
+// to 3 colors of exactly {h, s}; h in [0, 360), s, intensity and grain in [0, 1]; anything else (NaN, Infinity,
+// strings, extra keys, null) is nullopt.
 std::optional<SpaceTheme> ParseSpaceTheme(const base::Value& value);
-// The theme as state and Local State carry it: {colors: [{h, s}], intensity, grain}.
+// The theme as state and Local State carry it: {colors: [{h, s}], intensity, grain}, plus noise when it is not 0.
 base::DictValue SpaceThemeValue(const SpaceTheme& theme);
 
 // HSL (h in degrees, s and l in [0, 1]) to sRGB channels in [0, 255], rounded.
@@ -95,7 +100,8 @@ ThemeInk ThemeInkFor(const SpaceTheme& theme, ResolvedMode mode);
 
 // accentOf: the color at lightness 0.5.
 std::string AccentHex(const ThemeColor& color);
-// spaces[id].accent: the theme's first color when a theme is set, the named space color's hex otherwise.
+// spaces[id].accent: the theme's first color when a theme is set, the named space color's hex otherwise (also for a
+// theme that kept DefaultThemeFor's colors).
 std::string SpaceAccentHex(const std::optional<SpaceTheme>& theme,
                            std::string_view space_color);
 // The same as an SkColor, for the window's native accent.
@@ -103,7 +109,8 @@ SkColor SpaceAccentColor(const std::optional<SpaceTheme>& theme,
                          std::string_view space_color);
 
 // defaultThemeFor: the default gradient, a pastel of the named color's
-// hue (saturation at most 0.5) to a warm corner, intensity 0.5, grain 0.25.
+// hue (saturation at most 0.5) to a warm corner, intensity 0.5, grain 0 (the
+// dial at 12 o'clock).
 SpaceTheme DefaultThemeFor(std::string_view space_color);
 
 struct ThemePreset {

@@ -1,5 +1,5 @@
 diff --git a/chrome/browser/resources/settings/settings_menu/settings_menu.ts b/chrome/browser/resources/settings/settings_menu/settings_menu.ts
-index 931eefe24e39355e12ee80ce97d30d31918c630c..86599c964645e39b7d45e9c937eea3db0c872fbc 100644
+index 1323457cd9314b62e9235633e628ac072b281a17..27c72f4321f5062f2ccff59af983c353bb791dd1 100644
 --- a/chrome/browser/resources/settings/settings_menu/settings_menu.ts
 +++ b/chrome/browser/resources/settings/settings_menu/settings_menu.ts
 @@ -10,6 +10,8 @@ import 'chrome://resources/cr_elements/cr_menu_selector/cr_menu_selector.js';
@@ -11,14 +11,14 @@ index 931eefe24e39355e12ee80ce97d30d31918c630c..86599c964645e39b7d45e9c937eea3db
  import '../icons.html.js';
  // <if expr="_google_chrome">
  import '../internal/icons.html.js';
-@@ -133,7 +135,9 @@ export class SettingsMenuElement extends SettingsMenuElementBase {
+@@ -158,8 +160,9 @@ export class SettingsMenuElement extends SettingsMenuElementBase {
     * accessibility purposes, taps are handled separately.
     */
    protected onLinkClick_(event: Event) {
--    if ((event.target as HTMLElement).matches('a:not(#extensionsLink)')) {
 +    // Clu: #rioAi opens Rio's app settings, like the extensions link.
-+    if ((event.target as HTMLElement)
-+            .matches('a:not(#extensionsLink):not(#rioAi)')) {
+     if ((event.target as HTMLElement)
+-            .matches('a:not(#extensionsLink):not(#managementIcon)')) {
++            .matches('a:not(#extensionsLink):not(#managementIcon):not(#rioAi)')) {
        event.preventDefault();
      }
    }

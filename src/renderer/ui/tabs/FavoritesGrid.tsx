@@ -1,20 +1,21 @@
-// Favorites grid (02-tabs.md F1): icon tiles for the profile of the window's space, shared by every space of
+// Favorites grid: icon tiles for the profile of the window's space, shared by every space of
 // that profile. The width sets the columns (2 below 173, 3 from 173, 4 from 228; tiles 47 tall
 // and as wide as the columns make them); tiles stretch to fill the row when there
 // are fewer; the 16 pt favicon sits alone in the tile with no loaded state. A hover shows no title
 // tooltip and a tile carries no speaker badge (audio shows only on rows and the media bar). The active
-// tile takes the selected row's fill (it follows the theme) and a ring in the space's accent, the theme's main color
-// (a gray site icon gave a gray ring), and a page whose title carries an unread count gets a 5 pt red dot on the favicon's
-// top right corner.
-// Tiles drag and select like rows (F8, multi-select) and select on the press, as rows do;
-// with zero favorites a drag gets a zero-height drop marker, so nothing moves. A mail favorite opens its preview
-// card on the sidebar just under the tile, 230 ms into a hover; every other preview site (previewSite) opens its card
-// beside the sidebar, level with the tile;
-// other tiles show nothing on hover.
-import { memo } from 'react'
+// tile takes the selected row's fill (it follows the theme) and a ring in its site icon's own color, such as a
+// gold ring on Meet, the space's accent while the browser has no icon color for it, and a page whose title carries an unread count gets a 5 pt red dot on the favicon's
+// top right corner. A Gmail tile's dot and its card show one count (gmailUnread): the newer of its account's fresh
+// feed count (mailUnread) and its live page's own title count (titleUnread); an asleep tile has no title count.
+// Tiles drag and select like rows (multi-select) and select on the press, as rows do;
+// with zero favorites a drag gets a zero-height drop marker, so nothing moves. A preview site's favorite
+// (Gmail, and Calendar or Meet on an account the browser can read: livePreviewUrl, as TabRow) opens its card on the
+// sidebar just under the tile, 230 ms into a hover; other tiles show nothing on hover.
+import { memo, type CSSProperties } from 'react'
 import type { TabState } from '../../../shared/state'
 import { sameItems, useCluState, useWindowId } from '../../common/useCluState'
 import { hoverEnter, hoverLeave, hoverPointerLeave } from './hoverCard'
+import { ContainerMark } from './ContainerMark'
 import { RowIcon } from './RowIcon'
 import { openRowMenu } from './renaming'
 import { rowView } from './rowModel'
@@ -24,15 +25,34 @@ import './tabs.css'
 import { clu } from '../../common/clu'
 import { SIDEBAR_WIDTH } from '../../../shared/shell/layout'
 import { favoriteColumns } from '../../../shared/shell/sidebarMetrics'
-import { HOVER_CARD, LIVE_PREVIEW, mailCardAnchor, MAIL_PREVIEW, previewSite } from '../../../shared/tabs'
+import { gmailUnread, isMailPreview, livePreviewUrl, mailCardAnchor, MAIL_PREVIEW } from '../../../shared/tabs'
+
+/**
+ * The ring color of a selected tile: the browser's #rrggbb for the site icon, anything else ignored. A color
+ * Chromium's k-means falls back to for a monochrome icon (white for a transparent or white-on-clear one, black for a
+ * GitHub glyph, gray from a two-tone icon's edges) would draw an invisible or faint ring, so it leaves the accent:
+ * HSL lightness below 0.15 or above 0.85, or saturation under 0.15, the bounds the k-means itself prefers.
+ */
+export const ringColor = (tab: TabState): string | null => {
+  const hex = tab.iconColor
+  if (!hex || !/^#[0-9a-f]{6}$/i.test(hex)) return null
+  const rgb = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255)
+  const max = Math.max(...rgb)
+  const min = Math.min(...rgb)
+  const l = (max + min) / 2
+  const s = max === min ? 0 : (max - min) / (1 - Math.abs(2 * l - 1))
+  return l < 0.15 || l > 0.85 || s < 0.15 ? null : hex
+}
 
 // Memoized: a patch to one favorite's tab re-renders that tile only.
 const FavoriteTile = memo(function FavoriteTile({ tab, active }: { tab: TabState; active: boolean }) {
   const v = rowView(tab)
-  const preview = previewSite(tab.url) !== null
-  const mail = previewSite(tab.url) === 'Gmail'
+  const mail = isMailPreview(tab.url)
+  const preview = mail || livePreviewUrl(tab.url) !== null
   const loaded = tab.lifecycle === 'live'
+  const unread = tab.unreadBadge && (!mail ? v.unread : (gmailUnread(tab).unread ?? 0) > 0)
   const selected = useSelected(tab.id)
+  const ring = ringColor(tab)
   return (
     <div
       role="listitem"
@@ -45,22 +65,19 @@ const FavoriteTile = memo(function FavoriteTile({ tab, active }: { tab: TabState
       data-muted={String(tab.muted)}
       data-off-pinned={String(v.offPinned)}
       data-selected={String(selected)}
-      data-unread={String(v.unread && tab.unreadBadge)}
+      data-unread={String(unread)}
+      style={ring ? ({ '--favorite-ring': ring } as CSSProperties) : undefined}
       onPointerEnter={
         preview
           ? (e) => {
-              // The card opens beside the sidebar as a pinned row's does, 12.5 right of the grid's edge (the
-              // rows' edge), its top level with the tile; never over the sidebar (hoverCardRect adds the offsets).
-              // Gmail's card hangs from the tile's lower right corner, 3.5 over it
-              // (the first tile's card at left 65, top 133.5); a tile in a later
-              // column hangs it at the first column's place, so it starts inside the sidebar (mailCardAnchor).
+              // Every preview card hangs from the tile's lower right corner, 3.5 over it, on top
+              // of the sidebar (the first tile's card at left
+              // 65, top 133.5); a tile in a later column hangs it at the first column's place, so it starts inside
+              // the sidebar (mailCardAnchor). The browser keeps it inside the window (HoverCardRect).
               const r = e.currentTarget.getBoundingClientRect()
               const grid = e.currentTarget.parentElement ?? e.currentTarget
-              const edge = grid.getBoundingClientRect().right
               const first = grid.querySelector('.clu-favorite') ?? e.currentTarget
-              const at = mail
-                ? mailCardAnchor(r, first.getBoundingClientRect().right)
-                : { x: edge + LIVE_PREVIEW.rowGap - HOVER_CARD.offsetX, y: r.top - HOVER_CARD.offsetY }
+              const at = mailCardAnchor(r, first.getBoundingClientRect().right)
               hoverEnter(tab.id, e.currentTarget, at, MAIL_PREVIEW.delayMs, mail)
             }
           : undefined
@@ -68,8 +85,8 @@ const FavoriteTile = memo(function FavoriteTile({ tab, active }: { tab: TabState
       onPointerLeave={preview ? hoverPointerLeave : undefined}
       onPointerDown={(e) => {
         if (preview) hoverLeave()
-        if (e.button === 0 && !e.metaKey && !e.shiftKey && !e.ctrlKey && !active) void clu().tabs.activate({ tabId: tab.id })
         pressRow(e, tab.id, actingTabs(tab.id))
+        if (e.button === 0 && !e.metaKey && !e.shiftKey && !e.ctrlKey && !active) void clu().tabs.activate({ tabId: tab.id })
       }}
     >
       <button
@@ -87,7 +104,8 @@ const FavoriteTile = memo(function FavoriteTile({ tab, active }: { tab: TabState
         <span className="clu-favorite-icon">
           <RowIcon tab={tab} title={v.title} />
         </span>
-        {v.unread && tab.unreadBadge ? <span className="clu-favorite-unread" aria-hidden="true" /> : null}
+        {unread ? <span className="clu-favorite-unread" aria-hidden="true" /> : null}
+        <ContainerMark tab={tab} className="clu-favorite-container" />
       </button>
     </div>
   )

@@ -35,6 +35,7 @@
 #import "chrome/browser/ui/cocoa/chrome_command_dispatcher_delegate.h"
 #include "chrome/test/base/in_process_browser_test.h"
 #include "clu/browser/commands/clu_command_routes.h"
+#include "clu/browser/commands/clu_shortcuts.h"
 #include "clu/browser/commands/command_table.h"
 #include "clu/browser/spaces/clu_spaces_service.h"
 #include "clu/browser/ui/views/frame/clu_shell.h"
@@ -65,8 +66,8 @@
 #include "testing/gtest_mac.h"
 #include "url/gurl.h"
 
-// The CluKeys* checks of the M5 "Done when" row (docs/chromium/PLAN.md section 6): every docs/PLAN.md 8 chord from a
-// focused page, with real NSEvents on the Mac key path. Router chords run in ChromeCommandDispatcherDelegate's
+// Every key table chord from a focused page, with real NSEvents on the Mac key path. Router chords run in
+// ChromeCommandDispatcherDelegate's
 // prePerformKeyEquivalent and never reach the page; menu chords reach the page first and run once it leaves them.
 namespace clu {
 namespace {
@@ -378,15 +379,23 @@ IN_PROC_BROWSER_TEST_F(CluKeysBrowserTest,
     EXPECT_TRUE(base::test::RunUntil([&] { return ShellRan(id); })) << id;
     page->Focus();
   }
-  // Every menu chord ran but the split and Peek chords with no split or Peek to act on, and the four with nothing to do
-  // on a page just loaded: no history to go back or forward through, nothing loading, the default zoom.
+  // Every menu chord ran but the split and Peek chords with no split or Peek to act on, Move Tab to Space with one space
+  // only, and the four with nothing to do on a page just loaded: no history to go back or forward through, nothing
+  // loading, the default zoom.
   EXPECT_EQ(skipped,
             (std::set<std::string>{"nav.back", "nav.forward", "nav.stop",
-                                   "zoom.reset", "split.separate",
+                                   "zoom.reset", "split.closePane",
                                    "split.focus1", "split.focus2",
                                    "split.focus3", "split.focus4", "split.next",
-                                   "split.prev", "peek.expand"}));
-  EXPECT_EQ(checked, 31);
+                                   "split.prev", "split.focusLeft",
+                                   "split.focusRight", "split.focusUp",
+                                   "split.focusDown", "peek.expand",
+                                   "tabs.moveToSpace1", "tabs.moveToSpace2",
+                                   "tabs.moveToSpace3", "tabs.moveToSpace4",
+                                   "tabs.moveToSpace5", "tabs.moveToSpace6",
+                                   "tabs.moveToSpace7", "tabs.moveToSpace8",
+                                   "tabs.moveToSpace9"}));
+  EXPECT_EQ(checked, 43);
 }
 
 IN_PROC_BROWSER_TEST_F(CluKeysBrowserTest,
@@ -442,8 +451,32 @@ IN_PROC_BROWSER_TEST_F(CluKeysBrowserTest, CluKeysAnExtensionShortcutNeverTakesA
             std::vector<std::string>{"tabs.goto1"});
 }
 
-// The chords run their commands for real, from the focused page: a sample across the lanes (CluTabs*, CluSpaces* and
-// CluCommand* check each command's effect in depth).
+// A row's own key (shortcuts.custom, "tab:<row id>") shows the row, and
+// goes on where the window has no such row.
+IN_PROC_BROWSER_TEST_F(CluKeysBrowserTest, CluKeysAPinnedTabsKeyOpensIt) {
+  const base::expected<std::string, std::string> row = window().CreateRow(
+      embedded_test_server()->GetURL("/tabs/a.html"), std::nullopt,
+      /*activate=*/true);
+  ASSERT_TRUE(row.has_value());
+  FocusedKeylog();
+  ASSERT_NE(window().ActiveRowId(), row.value());
+
+  const ui::Accelerator key(ui::VKEY_8,
+                            ui::EF_COMMAND_DOWN | ui::EF_CONTROL_DOWN |
+                                ui::EF_ALT_DOWN);
+  EXPECT_FALSE(focus_manager()->ProcessAccelerator(key));
+  SetCustomShortcuts(base::DictValue()
+                         .Set("tab:" + row.value(), "Cmd+Ctrl+Option+8")
+                         .Set("tab:gone", "Cmd+Ctrl+Option+9"));
+  EXPECT_TRUE(focus_manager()->ProcessAccelerator(key));
+  EXPECT_EQ(window().ActiveRowId(), row.value());
+  EXPECT_FALSE(focus_manager()->ProcessAccelerator(
+      ui::Accelerator(ui::VKEY_9, key.modifiers())));
+  ResetShortcutsForTesting();
+}
+
+// The chords run their commands for real, from the focused page: a sample across the features (CluTabs*, CluSpaces*
+// and CluCommand* check each command's effect in depth).
 IN_PROC_BROWSER_TEST_F(CluKeysBrowserTest, CluKeysChordsRunTheirCommands) {
   content::WebContents* page = FocusedKeylog();
   ChromeCommandDispatcherDelegate* delegate =
@@ -552,7 +585,7 @@ IN_PROC_BROWSER_TEST_F(CluKeysBrowserTest, CluKeysArcMenuItemsAreInTheMenuBar) {
   }
 }
 
-// The roles of PLAN 8's last rows keep Chromium's items and keys, Cmd+Left and Cmd+Right stay Back and Forward for a
+// The role commands keep Chromium's items and keys, Cmd+Left and Cmd+Right stay Back and Forward for a
 // page that leaves them, View Source keeps its key, and the Spaces menu shows the space names.
 IN_PROC_BROWSER_TEST_F(CluKeysBrowserTest, CluKeysTheRoleItemsKeepTheirKeys) {
   FocusedKeylog();
@@ -633,7 +666,7 @@ IN_PROC_BROWSER_TEST_F(CluKeysBrowserTest, CluKeysTheRoleItemsKeepTheirKeys) {
             !ninth);
 }
 
-// Settings, Shortcuts (docs/chromium/parity-settings.md section 4): a custom shortcut runs its command
+// Settings, Shortcuts: a custom shortcut runs its command
 // from the key table, the shipped key is free, the menu shows the new key, and clearing the map brings the table back.
 IN_PROC_BROWSER_TEST_F(CluKeysBrowserTest, CluKeysCustomShortcutsTakeEffectEverywhere) {
   auto has = [](const ui::Accelerator& accelerator, const std::string& id) {
@@ -709,6 +742,38 @@ IN_PROC_BROWSER_TEST_F(CluKeysBrowserTest, CluKeysCustomShortcutsTakeEffectEvery
   ASSERT_TRUE(reset.Get()->is_value_json());
   EXPECT_TRUE(has(cmd_t, "commandbar.newTab"));
   EXPECT_FALSE(has(custom, "commandbar.newTab"));
+}
+
+// Settings, Shortcuts, "…", Rio gets the keys first. A menu key (Cmd+F) becomes a high-priority binding that
+// Chromium reserves, so the page never sees it first; back to the page's first, it is a menu key again.
+IN_PROC_BROWSER_TEST_F(CluKeysBrowserTest, CluKeysRioFirstReservesMenuKeys) {
+  FocusedKeylog();
+  chrome::BrowserCommandController* controller =
+      chrome::BrowserCommandController::From(browser());
+  const input::NativeWebKeyboardEvent dummy(
+      blink::WebInputEvent::Type::kRawKeyDown, 0, base::TimeTicks());
+  const ui::Accelerator cmd_f(ui::VKEY_F, ui::EF_COMMAND_DOWN);
+  auto set = [&](const char* json) {
+    CluSettingsHandler settings(window().GetWeakPtr());
+    base::test::TestFuture<mojom::CallResultPtr> done;
+    settings.Set(
+        mojom::SettingsSetInput::New("shortcuts.priority", "global", json),
+        done.GetCallback());
+    return done.Get()->is_value_json();
+  };
+  ASSERT_FALSE(focus_manager()->HasPriorityHandler(cmd_f));
+  ASSERT_FALSE(controller->IsReservedCommandOrKey(IDC_FIND, dummy));
+
+  ASSERT_TRUE(set(R"("browser")"));
+  EXPECT_TRUE(focus_manager()->HasPriorityHandler(cmd_f));
+  EXPECT_TRUE(controller->IsReservedCommandOrKey(IDC_FIND, dummy));
+
+  EXPECT_FALSE(set(R"("rio")"));
+  EXPECT_TRUE(controller->IsReservedCommandOrKey(IDC_FIND, dummy));
+
+  ASSERT_TRUE(set(R"("page")"));
+  EXPECT_FALSE(focus_manager()->HasPriorityHandler(cmd_f));
+  EXPECT_FALSE(controller->IsReservedCommandOrKey(IDC_FIND, dummy));
 }
 
 }  // namespace

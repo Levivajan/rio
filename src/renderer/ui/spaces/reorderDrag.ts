@@ -1,4 +1,4 @@
-// Switcher drag reorder (docs/plan/03-spaces.md "Switcher row"): which gap the pointer is over and the
+// Switcher drag reorder: which gap the pointer is over and the
 // spaces.reorder index it means. Pure, unit tested.
 export const DRAG_THRESHOLD = 4
 

@@ -15,7 +15,7 @@
 #include "net/test/embedded_test_server/embedded_test_server.h"
 #include "ui/base/page_transition_types.h"
 
-// Motion (docs/chromium/motion.md): the page loading indicator above the card runs
+// Motion: the page loading indicator above the card runs
 // each phase's animation once, on transform and opacity only, and a finished load fades out before the grabber
 // returns.
 namespace clu {

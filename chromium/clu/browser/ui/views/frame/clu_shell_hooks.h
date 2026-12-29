@@ -10,6 +10,7 @@ class BrowserWindowInterface;
 
 namespace gfx {
 class Point;
+class Rect;
 }  // namespace gfx
 
 namespace ui {
@@ -31,7 +32,7 @@ namespace clu {
 bool HandleBrowserCommand(BrowserWindowInterface* browser, int command_id);
 
 // BrowserCommandController::IsReservedCommandOrKey(): Clu's router keys that Chromium does not reserve itself
-// (Cmd+1..9, Cmd+L, the IDC_CLU_* ids of router entries, docs/PLAN.md 8) never reach the page.
+// (Cmd+1..9, Cmd+L, the IDC_CLU_* ids of router entries) never reach the page.
 bool IsReservedCommand(BrowserWindowInterface* browser, int command_id);
 
 // BrowserCommandController::SupportsCommand() and IsCommandEnabled(): Clu's IDC_CLU_* ids exist in every normal
@@ -40,7 +41,7 @@ bool SupportsCluCommand(BrowserWindowInterface* browser, int command_id);
 bool IsCluCommandEnabled(BrowserWindowInterface* browser, int command_id);
 
 // BrowserCommandController::IsCommandEnabled(): while a Peek takes page commands (its page or its find bar has focus),
-// Back, Forward, Reload, Stop, Find and Zoom follow the Peek page, not the tab under it (docs/chromium/m6.md). True
+// Back, Forward, Reload, Stop, Find and Zoom follow the Peek page, not the tab under it. True
 // when Clu decides, with the answer in `enabled`.
 bool OverrideCommandEnabled(BrowserWindowInterface* browser,
                             int command_id,
@@ -54,7 +55,7 @@ bool KeepsCommandEnabled(BrowserWindowInterface* browser, int command_id);
 // (CluAnchorView).
 views::View* GetBubbleAnchorView(BrowserWindowInterface* browser);
 
-// The look (M11, clu_look.cc):
+// The look (clu_look.cc):
 // BrowserNativeWidgetMac::GetWindowFrameTitlebarHeight(): the titlebar height that centers macOS's window buttons on
 // the sidebar's top row (twice the buttons' center y). True for a normal Clu window.
 bool GetTitlebarHeight(BrowserWindowInterface* browser, float* height);
@@ -64,6 +65,23 @@ bool GetTitlebarHeight(BrowserWindowInterface* browser, float* height);
 bool IsWindowDragArea(BrowserWindowInterface* browser,
                       views::View* browser_view,
                       const gfx::Point& point);
+// BrowserView's ExclusiveAccessContext::IsFullscreen() and the View menu's Full Screen title: true while `browser`'s
+// window shows in another window's full screen (JoinFullScreenOf()). Its FullscreenController then treats it as a
+// window in full screen: a page's full screen runs in place with no window change (Chromium's browser to tab full
+// screen path), Escape and document.exitFullscreen() end it, and ⌃⌘F leaves the full screen.
+bool IsInJoinedFullScreen(BrowserWindowInterface* browser);
+// BrowserView::OnWindowCloseRequested(), before the window hides: windows showing in `browser`'s full screen
+// (JoinFullScreenOf()) leave it first and become windows of their own (ReleaseFullScreenGuestsOf()). Never while
+// every window closes (a quit, the updater's restart): those guests close in the same pass, and stay where they are.
+void ReleaseFullScreenGuests(BrowserWindowInterface* browser);
+// Chrome::OnClosingAllBrowsers() began (true) or was cancelled (false), from Clu's closing-all subscription.
+void SetClosingAllWindows(bool closing);
+bool IsClosingAllWindows();
+// BrowserView::RequestFullscreen(): true when the request is handled and the window must not toggle its own full
+// screen. A window showing in another's full screen (JoinFullScreenOf()) cannot open one of its own. Leaving
+// full screen (⌃⌘F, View > Exit Full Screen) takes the host out of its full screen. An extension's full screen, or a
+// page's full screen on another display, keeps the window as it is and completes the controller's transition.
+bool RouteFullscreenRequest(BrowserWindowInterface* browser, bool fullscreen);
 // TabModalDialogHost: the y, in widget coordinates, tab-modal dialogs drop from (the page card's top edge). True
 // when `browser` has a Clu shell.
 bool GetTabModalDialogTop(BrowserWindowInterface* browser, int* y);
@@ -73,16 +91,16 @@ bool GetTabModalDialogTop(BrowserWindowInterface* browser, int* y);
 void AdjustColorProviderKey(BrowserWindowInterface* browser,
                             ui::ColorProviderKey& key);
 // DownloadToolbarUIController::ShowBubble(): the view Chromium's downloads bubble hangs from, the sidebar's downloads
-// button while it shows, else CluAnchorView (docs/chromium/fixes.md). Null for a window without a Clu shell.
+// button while it shows, else CluAnchorView. Null for a window without a Clu shell.
 views::View* GetDownloadBubbleAnchorView(BrowserWindowInterface* browser);
 // Extension popups (ExtensionsToolbarDesktop::GetReferenceButtonForPopup): for `action_id`, the action button the user
-// just clicked in the sidebar's action row or the extensions menu, else CluAnchorView (M7). A popup from a keyboard
+// just clicked in the sidebar's action row or the extensions menu, else CluAnchorView. A popup from a keyboard
 // shortcut, chrome.action.openPopup() or another extension never hangs from an old click's button.
 views::View* GetExtensionPopupAnchorView(BrowserWindowInterface* browser,
                                          const std::string& action_id);
 
 // BrowserViewLayout::CreateLayout() and BrowserNativeWidgetMac: the popup
-// window being made right now is Clu's Mini window (docs/chromium/m6.md), so it
+// window being made right now is Clu's Mini window, so it
 // gets the Clu layout and a hidden title bar with its toolbar in that row.
 bool IsCreatingMiniWindow();
 
@@ -94,6 +112,18 @@ std::unique_ptr<views::View> CreatePaneBar(BrowserWindowInterface* browser,
                                            views::View* contents_web_view);
 bool UpdatePaneBar(views::View* container, bool in_split, bool active);
 views::View* PaneBarOf(views::View* container);
+
+// ContentsContainerView (docked DevTools): the strip with a dot between a page and its DevTools (CluDevToolsHandle).
+// CreateDevToolsHandle answers null outside a normal window; PlaceDevToolsHandle finds it for the layout, takes its
+// room out of `page` (the place the DevTools frontend left the page inside `container_bounds`) and answers where it
+// goes in `handle`, empty while no DevTools are docked. Null when `container` has none.
+std::unique_ptr<views::View> CreateDevToolsHandle(
+    BrowserWindowInterface* browser,
+    views::View* devtools_web_view);
+views::View* PlaceDevToolsHandle(const views::View* container,
+                                 const gfx::Rect& container_bounds,
+                                 gfx::Rect& page,
+                                 gfx::Rect& handle);
 
 }  // namespace clu
 

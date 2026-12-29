@@ -67,10 +67,10 @@ TEST(CluThemeMathTest, ExpandsEveryThemeToThreeStops) {
       ThemeStops(Theme({{0, 1}, {240, 1}}), ResolvedMode::kLight);
   EXPECT_EQ(two[1], MixRgb(two[0], two[2], 0.5));
   const std::array<Rgb, 3> dark = ThemeStops(Theme({{10, 0.5}}), ResolvedMode::kDark);
-  EXPECT_EQ(dark[0], HslToRgb(10, 0.15, 0.17));
+  EXPECT_EQ(dark[0], HslToRgb(10, 0.2, 0.176));
 }
 
-// The theme editor's intensity slider (docs/chromium/parity-theme.md): 0 is a
+// The theme editor's intensity slider: 0 is a
 // lighter pastel that keeps its color, 0.5 the mode's tint, 1
 // doubles the saturation and deepens the tint. The values below 0.5 are
 // legacyColorRgb's in src/shared/theme/space.ts.
@@ -80,9 +80,9 @@ TEST(CluThemeMathTest, IntensityScalesTheColorsStrength) {
   EXPECT_EQ(ThemeStops(Theme({{10, 0.5}}, 0.25), ResolvedMode::kLight)[0],
             (Rgb{250, 230, 226}));
   EXPECT_EQ(ThemeStops(Theme({{10, 0.5}}, 0), ResolvedMode::kDark)[0],
-            (Rgb{64, 59, 58}));
+            (Rgb{66, 60, 59}));
   EXPECT_EQ(ThemeStops(Theme({{10, 0.5}}, 0.25), ResolvedMode::kDark)[0],
-            (Rgb{57, 49, 48}));
+            (Rgb{60, 49, 47}));
   EXPECT_EQ(ThemeStops(Theme({{10, 0.5}}, 0.5), ResolvedMode::kLight)[0],
             HslToRgb(10, 0.5, 0.9));
   EXPECT_EQ(ThemeStops(Theme({{10, 0.5}}, 1), ResolvedMode::kLight)[0],
@@ -90,7 +90,7 @@ TEST(CluThemeMathTest, IntensityScalesTheColorsStrength) {
   EXPECT_EQ(ThemeStops(Theme({{10, 0.5}}, 0.75), ResolvedMode::kLight)[0],
             HslToRgb(10, 0.75, 0.84));
   EXPECT_EQ(ThemeStops(Theme({{10, 0.5}}, 1), ResolvedMode::kDark)[0],
-            HslToRgb(10, 0.3, 0.22));
+            HslToRgb(10, 0.4, 0.226));
   // Junk intensity reads as the default.
   EXPECT_EQ(ThemeStops(Theme({{10, 0.5}},
                              std::numeric_limits<double>::quiet_NaN()),
@@ -162,6 +162,31 @@ TEST(CluThemeMathTest, ParsesOneToThreeColorsInRange) {
   EXPECT_TRUE(ParseSpaceTheme(Json(R"({"colors":[{"h":1,"s":0.1},{"h":2,"s":0.2},{"h":3,"s":0.3}],"intensity":0,"grain":1})")));
 }
 
+// The noise texture is optional (old rows have none and read as texture 0), an integer below kNoiseTextures,
+// and written only when it is not 0, so a theme without one keeps its old shape.
+TEST(CluThemeMathTest, CarriesTheNoiseTextureWhenSet) {
+  std::optional<SpaceTheme> t = ParseSpaceTheme(
+      Json(R"({"colors":[{"h":10,"s":0.5}],"intensity":0.5,"grain":0.25,"noise":3})"));
+  ASSERT_TRUE(t);
+  EXPECT_EQ(t->noise, 3);
+  EXPECT_EQ(*SpaceThemeValue(*t).FindInt("noise"), 3);
+  EXPECT_EQ(ParseSpaceTheme(base::Value(SpaceThemeValue(*t))), t);
+  t->noise = 0;
+  EXPECT_FALSE(SpaceThemeValue(*t).contains("noise"));
+  EXPECT_EQ(ParseSpaceTheme(Json(R"({"colors":[{"h":10,"s":0.5}],"intensity":0.5,"grain":0})"))->noise, 0);
+  const char* junk[] = {
+      R"({"colors":[{"h":10,"s":0.5}],"intensity":0.5,"grain":0,"noise":4})",
+      R"({"colors":[{"h":10,"s":0.5}],"intensity":0.5,"grain":0,"noise":-1})",
+      R"({"colors":[{"h":10,"s":0.5}],"intensity":0.5,"grain":0,"noise":1.5})",
+      R"({"colors":[{"h":10,"s":0.5}],"intensity":0.5,"grain":0,"noise":"1"})",
+      R"({"colors":[{"h":10,"s":0.5}],"intensity":0.5,"grain":0,"noise":null})",
+      R"({"colors":[{"h":10,"s":0.5}],"intensity":0.5,"noise":1,"extra":0})",
+  };
+  for (const char* text : junk) {
+    EXPECT_EQ(ParseSpaceTheme(Json(text)), std::nullopt) << text;
+  }
+}
+
 TEST(CluThemeMathTest, RejectsEveryJunkTheme) {
   const char* junk[] = {
       R"({"colors":[],"intensity":0.5,"grain":0})",
@@ -194,7 +219,7 @@ TEST(CluThemeMathTest, DefaultsComeFromTheNamedColor) {
     const SpaceTheme t = DefaultThemeFor(color);
     EXPECT_EQ(ParseSpaceTheme(base::Value(SpaceThemeValue(t))), t) << color;
     EXPECT_DOUBLE_EQ(t.intensity, 0.5);
-    EXPECT_DOUBLE_EQ(t.grain, 0.25);
+    EXPECT_DOUBLE_EQ(t.grain, 0);
     ASSERT_EQ(t.colors.size(), 2u);
     EXPECT_DOUBLE_EQ(t.colors[1].h, 0);
     EXPECT_DOUBLE_EQ(t.colors[1].s, 0.3);
@@ -213,6 +238,10 @@ TEST(CluThemeMathTest, TheAccentIsTheFirstThemeColorElseTheNamedColor) {
   EXPECT_EQ(SpaceAccentHex(std::nullopt, "red"), "#ef4444");
   EXPECT_EQ(SpaceAccentHex(std::nullopt, "blue"), "#3b82f6");
   EXPECT_EQ(SpaceAccentColor(std::nullopt, "blue"), SkColorSetRGB(0x3b, 0x82, 0xf6));
+  // A row that kept the default's colors (only the grain moved) keeps the named color's accent.
+  SpaceTheme grain_only = DefaultThemeFor("indigo");
+  grain_only.grain = 0.4;
+  EXPECT_EQ(SpaceAccentHex(grain_only, "indigo"), SpaceAccentHex(std::nullopt, "indigo"));
   const Rgb accent = HslToRgb(150, 0.45, 0.68);
   EXPECT_EQ(SpaceAccentColor(t, "red"),
             SkColorSetRGB(static_cast<U8CPU>(accent[0]), static_cast<U8CPU>(accent[1]),

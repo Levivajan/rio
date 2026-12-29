@@ -24,7 +24,7 @@ namespace clu {
 
 class CluWindowState;
 
-// The space switcher's native menus (docs/plan/03-spaces.md T5, PLAN 8.2): an icon's Edit Space…, Move Left, Move
+// The space switcher's native menus: an icon's Edit Space…, Move Left, Move
 // Right and Delete Space… (with a confirmation), and the overflow button's list of every space. Build*() makes the
 // items and Run*() does what one says; the browser tests call those directly, since a native menu cannot be clicked
 // from a test.

@@ -1,4 +1,4 @@
-// External-app prompt (docs/plan/09-platform.md F3): "Open “Mail”?" under the page frame's top edge.
+// External-app prompt: "Open “Mail”?" under the page frame's top edge.
 import { useState } from 'react'
 import { Dialog } from '../../common/Dialog'
 import type { SurfaceProps } from '../core/types'

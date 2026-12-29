@@ -108,8 +108,21 @@ struct MediaNextInput {
   string tab_id;  // UUID v4
 };
 
+struct MediaDismissInput {
+  string tab_id;  // UUID v4
+};
+
 struct MediaFocusInput {
   string tab_id;  // UUID v4
+};
+
+struct MediaPictureInPictureInput {
+  string tab_id;  // UUID v4
+};
+
+struct MediaSeekInput {
+  string tab_id;  // UUID v4
+  int32 position_ms;  // [0, 604800000]
 };
 
 interface SplitHandler {
@@ -148,6 +161,15 @@ interface MediaHandler {
   // media.next; allow: ui, overlay.
   Next(MediaNextInput input) => (CallResult result);
 
+  // media.dismiss; allow: ui, overlay.
+  Dismiss(MediaDismissInput input) => (CallResult result);
+
   // media.focus; allow: ui, overlay.
   Focus(MediaFocusInput input) => (CallResult result);
+
+  // media.pictureInPicture; allow: ui, overlay.
+  PictureInPicture(MediaPictureInPictureInput input) => (CallResult result);
+
+  // media.seek; allow: ui, overlay.
+  Seek(MediaSeekInput input) => (CallResult result);
 };

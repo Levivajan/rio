@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "base/command_line.h"
+#include "base/functional/bind.h"
 #include "base/json/json_reader.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/scoped_refptr.h"
@@ -27,6 +28,7 @@
 #include "chrome/browser/themes/theme_service_factory.h"
 #include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_commands.h"
+#include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
 #include "chrome/common/chrome_switches.h"
 #include "chrome/test/base/in_process_browser_test.h"
@@ -35,6 +37,7 @@
 #include "clu/browser/settings/clu_settings_prefs.h"
 #include "clu/browser/settings/clu_settings_registry.h"
 #include "clu/browser/spaces/clu_spaces_service.h"
+#include "clu/browser/system/clu_open_at_login.h"
 #include "clu/browser/theme/clu_overlay_scrollbars.h"
 #include "clu/browser/theme/clu_theme_math.h"
 #include "clu/browser/ui/views/frame/clu_layout.h"
@@ -43,6 +46,7 @@
 #include "clu/browser/ui/webui/clu_default_browser.h"
 #include "clu/browser/ui/webui/clu_platform_handler.h"
 #include "clu/browser/ui/webui/clu_space_actions.h"
+#include "clu/browser/ui/webui/clu_tab_id.h"
 #include "clu/browser/ui/webui/clu_window_app_state.h"
 #include "clu/browser/ui/webui/clu_settings_window.h"
 #include "clu/browser/ui/webui/clu_window_handlers.h"
@@ -57,6 +61,7 @@
 #include "net/test/embedded_test_server/embedded_test_server.h"
 #include "ui/base/base_window.h"
 #include "ui/base/models/menu_model.h"
+#include "ui/events/event_constants.h"
 #include "ui/events/keycodes/dom/dom_code.h"
 #include "ui/events/keycodes/dom/dom_key.h"
 #include "ui/events/keycodes/keyboard_codes.h"
@@ -71,10 +76,8 @@
 #include "ui/views/widget/widget.h"
 #include "url/gurl.h"
 
-// The CluTheme* checks of docs/PLAN.md 12.4 (M8, docs/chromium/m8.md) and the CluShellRestore* checks M8 adds for
-// 12.3: appearance modes in pages and Chromium's UI, Reduce transparency, space themes with the native accent,
-// first-run onboarding, the sidebar's remembered width and hidden state, and the back and forward history menu. The
-// boxes each test covers are in docs/chromium/acceptance-map.md.
+// Appearance modes in pages and Chromium's UI, Reduce transparency, space themes with the native accent, first-run
+// onboarding, the sidebar's remembered width and hidden state, and the back and forward history menu.
 namespace clu {
 namespace {
 
@@ -96,7 +99,8 @@ mojom::SpaceThemePtr MojoTheme(const SpaceTheme& theme) {
   for (const ThemeColor& c : theme.colors) {
     colors.push_back(mojom::ThemeColor::New(c.h, c.s));
   }
-  return mojom::SpaceTheme::New(std::move(colors), theme.intensity, theme.grain);
+  return mojom::SpaceTheme::New(std::move(colors), theme.intensity, theme.grain,
+                                theme.noise);
 }
 
 const SpaceTheme& Preset(const std::string& id) {
@@ -424,6 +428,8 @@ IN_PROC_BROWSER_TEST_F(CluThemeBrowserTest,
     if (*s.GetDict().FindString("surface") == "theme-picker") {
       picker = *s.GetDict().FindString("instanceId");
       EXPECT_EQ(*s.GetDict().FindStringByDottedPath("props.spaceId"), tide);
+      // Only the space menu's Edit Theme Color… waits for a menu fade.
+      EXPECT_FALSE(s.GetDict().FindBoolByDottedPath("props.afterMenu"));
     }
   }
   ASSERT_FALSE(picker.empty());
@@ -458,7 +464,56 @@ IN_PROC_BROWSER_TEST_F(CluThemeBrowserTest,
   EXPECT_EQ(unknown.Take()->get_error()->code, mojom::ErrorCode::kNotFound);
 }
 
-// The theme editor (docs/chromium/parity-theme.md): a drag sends a preview per frame, each one repaints
+// A row that kept the default's colors (only the grain was edited) follows Edit Space…'s color change through
+// spaces.update, so the space keeps the untouched tint and the named color's accent in the new color; a moved-handle
+// row stays as it is.
+IN_PROC_BROWSER_TEST_F(CluThemeBrowserTest, CluThemeADefaultColorsRowFollowsAColorChange) {
+  base::expected<std::string, SpacesError> made = space_actions::CreateSpace(
+      &window(), std::string("Grain only"), std::nullopt, std::string("indigo"),
+      std::nullopt);
+  ASSERT_TRUE(made.has_value());
+  const std::string id = made.value();
+  SpaceTheme grain_only = DefaultThemeFor("indigo");
+  grain_only.grain = 0.3;
+  CluThemeHandler themes(window().GetWeakPtr());
+  CallFuture set;
+  themes.SetSpaceTheme(mojom::ThemeSetSpaceThemeInput::New(id, MojoTheme(grain_only)),
+                       set.GetCallback());
+  ASSERT_TRUE(IsOk(set.Take()));
+
+  CluSpacesHandler spaces(window().GetWeakPtr());
+  CallFuture red;
+  spaces.Update(mojom::SpacesUpdateInput::New(id, std::nullopt, nullptr,
+                                              mojom::SpacesUpdateInputColor::kRed),
+                red.GetCallback());
+  ASSERT_TRUE(IsOk(red.Take()));
+  SpaceTheme expected = DefaultThemeFor("red");
+  expected.grain = 0.3;
+  const base::DictValue state = State();
+  const base::DictValue* space_state = state.FindDict("spaces")->FindDict(id);
+  EXPECT_EQ(*space_state->FindString("color"), "red");
+  EXPECT_EQ(ParseSpaceTheme(*space_state->Find("theme")), expected);
+  EXPECT_EQ(*space_state->FindString("accent"), SpaceAccentHex(std::nullopt, "red"));
+  EXPECT_EQ(ParseSpaceTheme(*g_browser_process->local_state()
+                                 ->GetDict(kCluSpaceThemesPref)
+                                 .Find(id)),
+            expected);
+
+  // A moved handle is the user's color: a color change leaves it.
+  CallFuture moss;
+  themes.SetSpaceTheme(mojom::ThemeSetSpaceThemeInput::New(id, MojoTheme(Preset("moss"))),
+                       moss.GetCallback());
+  ASSERT_TRUE(IsOk(moss.Take()));
+  CallFuture teal;
+  spaces.Update(mojom::SpacesUpdateInput::New(id, std::nullopt, nullptr,
+                                              mojom::SpacesUpdateInputColor::kTeal),
+                teal.GetCallback());
+  ASSERT_TRUE(IsOk(teal.Take()));
+  EXPECT_EQ(ParseSpaceTheme(*State().FindDict("spaces")->FindDict(id)->Find("theme")),
+            Preset("moss"));
+}
+
+// The theme editor: a drag sends a preview per frame, each one repaints
 // the space in state at once while Local State keeps the committed theme; the release commits the editor's exact
 // values (three colors, a continuous intensity, grain on the dial's 0.05 steps), and closing the editor keeps them.
 IN_PROC_BROWSER_TEST_F(CluThemeBrowserTest, CluThemeEditorDragPreviewsLiveAndCommitsOnRelease) {
@@ -547,6 +602,10 @@ IN_PROC_BROWSER_TEST_F(CluThemeBrowserTest,
   CluWindowState* private_window = CluWindowState::GetOrCreate(incognito);
   private_window->Flush();
   EXPECT_EQ(private_window->CurrentState().FindBoolByDottedPath("app.onboarding.show"), false);
+
+  // A quit halfway: the next launch is not Chromium's first run, and setup shows again.
+  settings().SetFirstRunForTesting(false);
+  EXPECT_TRUE(settings().onboarding_show());
 
   // Skip setup.
   EXPECT_TRUE(content::ExecJs(frame(), R"(
@@ -640,7 +699,7 @@ IN_PROC_BROWSER_TEST_F(CluThemeBrowserTest,
                                                               ".clu-ob .clu-tp-swatch")));
   const auto background = [&] {
     return content::EvalJs(frame(), R"(
-        (() => { const s = getComputedStyle(document.querySelector('.clu-ob'));
+        (() => { const s = getComputedStyle(document.querySelector('.clu-ob-bg'));
                  return s.backgroundImage + s.backgroundColor; })())")
         .ExtractString();
   };
@@ -687,13 +746,82 @@ IN_PROC_BROWSER_TEST_F(CluThemeBrowserTest,
   EXPECT_EQ(settings().ShownTheme(order[0]), first_before);
 }
 
+// "Pick a look" shows the grain the space will have. The takeover's backdrop paints the same gradient and the same
+// grain layer as the window's own theme layer behind it, the swatches wear that grain, and a new grain or a new mode
+// repaints them at once, in light and in dark.
+IN_PROC_BROWSER_TEST_F(CluThemeBrowserTest, CluThemeOnboardingLookShowsTheChosenGrain) {
+  settings().SetFirstRunForTesting(true);
+  window().MarkDirty();
+  ASSERT_EQ(true, content::EvalJs(frame(), content::JsReplace(kWaitForSelector, ".clu-ob")));
+  ASSERT_TRUE(ClickOnboarding("Get started"));
+  ASSERT_TRUE(base::test::RunUntil([&] { return OnboardingStep() == "look"; }));
+  ASSERT_EQ(true, content::EvalJs(frame(), content::JsReplace(kWaitForSelector,
+                                                              ".clu-ob .clu-tp-swatch")));
+  const std::string home = space();
+  // Each layer as "gradient|grain opacity": the takeover's, the window's, and the first swatch's grain opacity.
+  const auto paint = [&](const char* which) {
+    return content::EvalJs(frame(), content::JsReplace(R"(
+        (() => {
+          const bgs = [...document.querySelectorAll('.clu-theme-bg')];
+          const bg = $1 === 'onboarding' ? bgs.find(e => e.classList.contains('clu-ob-bg'))
+                                         : bgs.find(e => !e.classList.contains('clu-ob-bg'));
+          if (!bg) return 'none';
+          const grain = bg.querySelector(':scope > .clu-theme-grain');
+          return getComputedStyle(bg).backgroundImage + '|' +
+              (grain ? getComputedStyle(grain).opacity : 'no grain');
+        })())",
+                                                       which))
+        .ExtractString();
+  };
+  const auto grain_of = [](const std::string& painted) {
+    return painted.substr(painted.rfind('|') + 1);
+  };
+  const auto swatch_grain = [&] {
+    return content::EvalJs(frame(), R"(
+        getComputedStyle(document.querySelector('.clu-ob .clu-tp-swatch'), '::after').opacity)")
+        .ExtractString();
+  };
+
+  std::string least;
+  for (const mojom::ThemeSetModeInputMode mode :
+       {mojom::ThemeSetModeInputMode::kLight, mojom::ThemeSetModeInputMode::kDark}) {
+    SetMode(mode);
+    for (const double grain : {0.0, 1.0}) {
+      SpaceTheme theme = Preset("ember");
+      theme.grain = grain;
+      CluThemeHandler handler(window().GetWeakPtr());
+      CallFuture done;
+      handler.SetSpaceTheme(mojom::ThemeSetSpaceThemeInput::New(home, MojoTheme(theme)),
+                            done.GetCallback());
+      ASSERT_TRUE(IsOk(done.Take()));
+      // The window's own layer is how the space looks once onboarding ends; the takeover matches it exactly.
+      ASSERT_TRUE(base::test::RunUntil([&] {
+        const std::string window_paint = paint("window");
+        return window_paint != "none" && grain_of(window_paint) != "no grain" &&
+               paint("onboarding") == window_paint &&
+               swatch_grain() == grain_of(window_paint);
+      })) << paint("onboarding") << " vs " << paint("window") << " swatch " << swatch_grain();
+      if (grain == 0.0) {
+        least = grain_of(paint("window"));
+      } else {
+        EXPECT_NE(grain_of(paint("onboarding")), least);
+      }
+    }
+  }
+  EXPECT_EQ(OnboardingStep(), "look");
+}
+
 // At the smallest window onboarding allows, "Pick a look" is the whole space theme editor, every control of
 // it inside the card: the canvas with the mode buttons, minus and plus, the swatch row with all 5 pages and both
 // arrows, the intensity slider and the grain dial.
 IN_PROC_BROWSER_TEST_F(CluThemeBrowserTest,
                        CluThemeOnboardingLookIsTheWholeEditorAtTheSmallestWindow) {
   const gfx::Rect bounds = widget()->GetWindowBoundsInScreen();
-  widget()->SetBounds(gfx::Rect(bounds.origin(), gfx::Size(kMinWindowWidth, kMinWindowHeight)));
+  // The smallest window a person can drag to: 560 wide, and 420 high, not kMinWindowHeight's 400, since
+  // BrowserFrameViewMac::GetMinimumSize() keeps a window's height at three quarters of its smallest width.
+  const gfx::Size smallest = widget()->GetMinimumSize();
+  ASSERT_EQ(smallest.width(), kMinWindowWidth);
+  widget()->SetBounds(gfx::Rect(bounds.origin(), smallest));
   settings().SetFirstRunForTesting(true);
   window().MarkDirty();
   ASSERT_EQ(true, content::EvalJs(frame(), content::JsReplace(kWaitForSelector, ".clu-ob")));
@@ -703,8 +831,8 @@ IN_PROC_BROWSER_TEST_F(CluThemeBrowserTest,
                                                               ".clu-ob .clu-theme-picker")));
   ASSERT_TRUE(base::test::RunUntil([&] {
     return content::EvalJs(frame(), content::JsReplace(
-                                        "window.innerWidth <= $1 && window.innerHeight <= $2",
-                                        kMinWindowWidth, kMinWindowHeight))
+                                        "window.innerWidth === $1 && window.innerHeight === $2",
+                                        smallest.width(), smallest.height()))
         .ExtractBool();
   }));
   // Every part of the editor lies inside the card and the card inside the window; one string per failure.
@@ -792,7 +920,7 @@ IN_PROC_BROWSER_TEST_F(CluThemeBrowserTest,
   SetMode(mojom::ThemeSetModeInputMode::kDark);
   EXPECT_EQ(settings().ShownTheme(space()), Preset("ember"));
   // The import step opens the app settings window at General (its import), then ends onboarding as the step does
-  // once the window opened (docs/chromium/parity-settings.md).
+  // once the window opened.
   CluSettingsHandler settings_handler(window().GetWeakPtr());
   CallFuture opened;
   settings_handler.Open(mojom::SettingsOpenInput::New(mojom::SettingsOpenInputSection::kGeneral),
@@ -806,7 +934,7 @@ IN_PROC_BROWSER_TEST_F(CluThemeBrowserTest,
   CluSettingsWindow::Get()->Close();
 }
 
-// Onboarding's default browser step (docs/chromium/fixes.md, leftovers 1): "Set as default browser" asks macOS through
+// Onboarding's default browser step (leftovers 1): "Set as default browser" asks macOS through
 // shell_integration and moves on; the step and app.defaultBrowser show the answer once the user comes back.
 IN_PROC_BROWSER_TEST_F(CluThemeBrowserTest,
                        CluThemeOnboardingAsksMacOSToMakeRioTheDefaultBrowser) {
@@ -847,6 +975,49 @@ IN_PROC_BROWSER_TEST_F(CluThemeBrowserTest,
   EXPECT_EQ(RequestDefaultBrowserStatus(), "not-packaged");
   EXPECT_EQ(DefaultBrowserState(), "unavailable");
   EXPECT_EQ(default_browser_.sets.load(), 1);
+}
+
+// platform.setOpenAtLogin and app.openAtLogin, against a login item in memory: no test touches the Mac's own.
+IN_PROC_BROWSER_TEST_F(CluThemeBrowserTest, CluPlatformOpenAtLoginFollowsMacOS) {
+  CluPlatformHandler handler(window().GetWeakPtr());
+  auto status = [](mojom::CallResultPtr result) {
+    const std::optional<base::Value> value =
+        IsOk(result) ? base::JSONReader::Read(result->get_value_json(), base::JSON_PARSE_RFC) : std::nullopt;
+    const std::string* text = value && value->is_dict() ? value->GetDict().FindString("status") : nullptr;
+    return text ? *text : std::string("error");
+  };
+  auto get = [&] {
+    const base::DictValue state = window().CurrentState();
+    const std::string* text = state.FindStringByDottedPath("app.openAtLogin");
+    return text ? *text : std::string("missing");
+  };
+  auto set = [&](bool on) {
+    CallFuture future;
+    handler.SetOpenAtLogin(mojom::PlatformSetOpenAtLoginInput::New(on), future.GetCallback());
+    return status(future.Take());
+  };
+  EXPECT_EQ(get(), "unavailable");
+  EXPECT_EQ(set(true), "unavailable");
+  // As macOS does: an item the user turned off in System Settings stays off. The calls run off the UI thread.
+  static std::atomic<OpenAtLoginState> item;
+  item = OpenAtLoginState::kOff;
+  CluOpenAtLogin::Get().SetBackendForTesting(
+      {base::BindRepeating([] { return item.load(); }),
+       base::BindRepeating([](bool on) {
+         if (on && item == OpenAtLoginState::kNeedsApproval) {
+           return false;
+         }
+         item = on ? OpenAtLoginState::kOn : OpenAtLoginState::kOff;
+         return true;
+       })});
+  EXPECT_EQ(set(true), "on");
+  EXPECT_EQ(get(), "on");
+  EXPECT_EQ(set(false), "off");
+  // Turned off in System Settings: only the user turns it on again, there.
+  item = OpenAtLoginState::kNeedsApproval;
+  EXPECT_EQ(set(true), "needs-approval");
+  EXPECT_EQ(get(), "needs-approval");
+  CluOpenAtLogin::Get().ResetForTesting();
 }
 
 // Rio ▸ Set as Default Browser asks macOS once through the same request as onboarding; when Rio
@@ -926,7 +1097,13 @@ IN_PROC_BROWSER_TEST_F(CluThemeBrowserTest,
   window().Flush();
   // Only the size changes, so the window stays on the display it opened on.
   const gfx::Rect bounds = browser()->GetWindow()->GetBounds();
+  views::Widget* widget =
+      views::Widget::GetWidgetForNativeWindow(browser()->GetWindow()->GetNativeWindow());
+  const std::string saved = widget->GetWorkspace();
   browser()->GetWindow()->SetBounds(gfx::Rect(bounds.origin(), gfx::Size(1100, 760)));
+  // The session restores the window with AppKit's own state too, whose frame wins over the saved bounds. AppKit saves
+  // it on a later turn of the run loop (-[NativeWidgetMacNSWindow invalidateRestorableState]).
+  ASSERT_TRUE(base::test::RunUntil([&] { return widget->GetWorkspace() != saved; }));
 }
 
 IN_PROC_BROWSER_TEST_F(CluThemeBrowserTest,
@@ -974,6 +1151,38 @@ IN_PROC_BROWSER_TEST_F(CluThemeBrowserTest,
   std::unique_ptr<ui::MenuModel> forward = window().NavHistoryModel(/*back=*/false);
   ASSERT_GE(forward->GetItemCount(), 1u);
   EXPECT_EQ(forward->GetLabelAt(0), u"Bravo");
+}
+
+// Cmd+click on Back or Forward, and a Cmd+pick in their menus: the step opens as a new row with the page's history, and
+// the page on screen stays where it is.
+IN_PROC_BROWSER_TEST_F(CluThemeBrowserTest, CluShellBackOpensInANewTab) {
+  content::WebContents* page = Open(Url("/shell/a.html"));
+  ASSERT_TRUE(content::NavigateToURL(page, Url("/shell/b.html")));
+  TabStripModel* strip = browser()->GetTabStripModel();
+  const std::string row = window().ActiveRowId();
+  const int before = strip->count();
+  window().GoInNewTab(window().ActiveTab(), /*back=*/true,
+                      /*foreground=*/false);
+  ASSERT_EQ(strip->count(), before + 1);
+  content::WebContents* copy = strip->GetWebContentsAt(before);
+  ASSERT_TRUE(content::WaitForLoadStop(copy));
+  EXPECT_EQ(copy->GetLastCommittedURL(), Url("/shell/a.html"));
+  EXPECT_TRUE(copy->GetController().CanGoForward());
+  EXPECT_EQ(window().ActiveRowId(), row);
+  EXPECT_EQ(page->GetLastCommittedURL(), Url("/shell/b.html"));
+  // It is a row of its own.
+  EXPECT_NE(CluTabId::Get(copy), row);
+
+  std::unique_ptr<ui::MenuModel> menu = window().NavHistoryModel(/*back=*/true);
+  menu->MenuWillShow();
+  menu->ActivatedAt(0, ui::EF_COMMAND_DOWN);
+  EXPECT_EQ(strip->count(), before + 2);
+  EXPECT_EQ(window().ActiveRowId(), row);
+
+  // Nothing ahead: no copy.
+  window().GoInNewTab(window().ActiveTab(), /*back=*/false,
+                      /*foreground=*/true);
+  EXPECT_EQ(strip->count(), before + 2);
 }
 
 // The theme: the frame's chrome follows the tint, not only the mode; three colors
@@ -1032,7 +1241,7 @@ IN_PROC_BROWSER_TEST_F(CluThemeBrowserTest, CluThemeChromeFollowsTheTintAndTheEd
             2);
 
   // The editor is solid #f3eae8 in light mode (the page never shows through it). Motion
-  // (docs/chromium/motion.md, the theme editor): it opens once with a spring scale from its left middle and a fade,
+  // (the theme editor): it opens once with a spring scale from its left middle and a fade,
   // as transitions on transform and opacity, and rests at full size with nothing running.
   window().OpenThemePicker(home, std::nullopt);
   content::WebContents* overlay = shell().overlay_contents();
@@ -1074,7 +1283,7 @@ IN_PROC_BROWSER_TEST_F(CluThemeBrowserTest, CluThemeChromeFollowsTheTintAndTheEd
   }));
 }
 
-// Motion (docs/chromium/motion.md, the theme editor): a mode click twinkles that icon's stars once, after the state
+// Motion (the theme editor): a mode click twinkles that icon's stars once, after the state
 // confirms the mode, and Esc shrinks the editor toward the sidebar in 150 ms before the surface goes.
 IN_PROC_BROWSER_TEST_F(CluThemeBrowserTest, CluThemeEditorMotionRunsOncePerTrigger) {
   const std::string home = space();
@@ -1167,19 +1376,21 @@ IN_PROC_BROWSER_TEST_F(CluThemeBrowserTest, CluThemeTintIsTheMainColorOfATwoColo
     return content::EvalJs(frame(), kTintIsMainStop).ExtractString() == "true,false";
   }));
 
-  // Making orange the main color moves the tint with it.
+  constexpr char kTint[] = "getComputedStyle(document.documentElement).getPropertyValue('--tint').trim()";
+  const std::string green = content::EvalJs(frame(), kTint).ExtractString();
+
+  // Making orange the main color moves the tint with it. The frame still shows green, itself "true,false", until the
+  // new state reaches it, so the wait is for the tint to change too.
   std::swap(theme.colors[0], theme.colors[1]);
   CallFuture swapped;
   handler.SetSpaceTheme(mojom::ThemeSetSpaceThemeInput::New(space(), MojoTheme(theme)),
                         swapped.GetCallback());
   ASSERT_TRUE(IsOk(swapped.Take()));
   ASSERT_TRUE(base::test::RunUntil([&] {
-    return content::EvalJs(frame(), kTintIsMainStop).ExtractString() == "true,false";
+    return content::EvalJs(frame(), kTint).ExtractString() != green &&
+           content::EvalJs(frame(), kTintIsMainStop).ExtractString() == "true,false";
   }));
-  const std::string tint =
-      content::EvalJs(frame(),
-                      "getComputedStyle(document.documentElement).getPropertyValue('--tint').trim()")
-          .ExtractString();
+  const std::string tint = content::EvalJs(frame(), kTint).ExtractString();
   // The overlay (tooltips, menus, hover cards) publishes the same tint once it shows a layer (a hidden overlay
   // applies state when it next shows).
   window().OpenThemePicker(space(), std::nullopt);
@@ -1188,10 +1399,7 @@ IN_PROC_BROWSER_TEST_F(CluThemeBrowserTest, CluThemeTintIsTheMainColorOfATwoColo
   ASSERT_TRUE(content::WaitForLoadStop(overlay));
   std::string overlay_tint;
   EXPECT_TRUE(base::test::RunUntil([&] {
-    overlay_tint =
-        content::EvalJs(overlay,
-                        "getComputedStyle(document.documentElement).getPropertyValue('--tint').trim()")
-            .ExtractString();
+    overlay_tint = content::EvalJs(overlay, kTint).ExtractString();
     return overlay_tint == tint;
   })) << "frame " << tint << ", overlay " << overlay_tint;
 }
@@ -1220,6 +1428,8 @@ IN_PROC_BROWSER_TEST_F(CluThemeBrowserTest, CluThemeIntensityMinimumKeepsAPastel
   drag.colors = {{340, 0.6}};  // a pink pick
   drag.intensity = 0.5;
   drag.grain = 0;
+  // The space's own color still shows until the first preview paints: that is not the middle.
+  const std::string own = content::EvalJs(frame(), kFirstStopChroma).ExtractString();
   CallFuture middle;
   handler.PreviewSpaceTheme(mojom::ThemePreviewSpaceThemeInput::New(space(), MojoTheme(drag)),
                             middle.GetCallback());
@@ -1227,7 +1437,7 @@ IN_PROC_BROWSER_TEST_F(CluThemeBrowserTest, CluThemeIntensityMinimumKeepsAPastel
   std::string mid;
   ASSERT_TRUE(base::test::RunUntil([&] {
     mid = content::EvalJs(frame(), kFirstStopChroma).ExtractString();
-    return mid != "none";
+    return mid != "none" && mid != own;
   }));
 
   // Dragging to the minimum repaints the frame without a commit, and the color stays.
@@ -1322,13 +1532,21 @@ IN_PROC_BROWSER_TEST_F(CluThemeBrowserTest, CluThemeEditorOfASpaceWithNoThemeSho
   EXPECT_EQ(g_browser_process->local_state()->GetDict(kCluSpaceThemesPref).Find(space()), nullptr);
 }
 
-// The selected favorite's ring is the space's accent (the theme's main color), never the site icon's color.
+// A selected favorite with no site icon color rings in the space's accent (the theme's main color); with one, its ring
+// takes the icon's color (CluTabsSelectedFavoriteRingAndUnreadDot).
 // Returns "<ring color>|<accent color>" for a selected tile drawn in the frame's favorites grid.
 constexpr char kFavoriteRing[] = R"(
   (() => {
     const grid = document.createElement('div');
     grid.className = 'clu-favorites';
-    grid.innerHTML = '<div class="clu-favorite" data-active="true"><button class="clu-favorite-tile"></button></div>';
+    // Built node by node: the frame's Trusted Types policy refuses an innerHTML string.
+    const favorite = document.createElement('div');
+    favorite.className = 'clu-favorite';
+    favorite.dataset.active = 'true';
+    const tile = document.createElement('button');
+    tile.className = 'clu-favorite-tile';
+    favorite.append(tile);
+    grid.append(favorite);
     document.body.append(grid);
     const shadow = getComputedStyle(grid.querySelector('.clu-favorite-tile')).boxShadow;
     const d = document.createElement('div');
@@ -1411,7 +1629,7 @@ IN_PROC_BROWSER_TEST_F(CluThemeBrowserTest, CluThemeOverlayFollowsTheSpaceLookAn
     })())";
   ASSERT_TRUE(base::test::RunUntil([&] { return overlay_js(kSelect) != "none"; }));
   EXPECT_EQ(overlay_js(kSelect), "ok");
-  // On the light chrome the command bar is frosted (86% of #f8f9f9), not opaque.
+  // On the light chrome the command bar is frosted (89% of #f8f9f9), not opaque.
   constexpr char kPanel[] = R"(
     (() => {
       const d = document.createElement('div');
@@ -1419,7 +1637,7 @@ IN_PROC_BROWSER_TEST_F(CluThemeBrowserTest, CluThemeOverlayFollowsTheSpaceLookAn
       document.body.append(d);
       const c = getComputedStyle(d).backgroundColor;
       d.remove();
-      return /[\/,] ?0\.86\)$/.test(c) ? 'translucent' : c;
+      return /[\/,] ?0\.89\)$/.test(c) ? 'translucent' : c;
     })())";
   EXPECT_EQ(overlay_js(kPanel), "translucent");
 

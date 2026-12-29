@@ -12,8 +12,7 @@
 #include "base/containers/span.h"
 #include "base/values.h"
 
-// Split view rules (docs/plan/05-multitask.md "Split view",
-// src/shared/split.ts), pure so clu_unittests covers them without a browser. A
+// Split view rules (src/shared/split.ts), pure so clu_unittests covers them without a browser. A
 // split is 2 to 4 tab rows of one space, side by side or stacked. Two panes
 // show in Chromium's native split with the first pane's share of the room;
 // three and four show at even shares, the active page in MultiContentsView and
@@ -129,7 +128,7 @@ struct SplitRepairResult {
   std::vector<std::string> rewritten;
 };
 
-// Load-time repair (05 "Loading saved splits"). `members` are the profile's tab
+// Load-time repair. `members` are the profile's tab
 // rows in sidebar order.
 // - A row without a UUID v4 id is dropped; a second row with the same id is
 // skipped.
@@ -154,9 +153,26 @@ struct DropPlacement {
 };
 DropPlacement PlaceDrop(SplitEdge edge);
 
+// Add Split View (split.add) and the Developer Mode strip's split menu: refused
+// in a window without rows (a private or Mini window) or with no row shown, the
+// split-full toast while the split on screen holds kMaxSplitPanes, else the
+// split-add bar.
+enum class SplitAddCheck { kRefused, kFull, kOpenBar };
+SplitAddCheck CheckSplitAdd(bool has_model,
+                            bool has_shown_row,
+                            size_t shown_split_panes);
+
+// A Peek's Open in split: `source_panes` is how many panes the split of the row under the Peek holds (0 when it is in
+// none). A favorite belongs to no space, so it takes no pane beside it; a full split takes no more.
+enum class PeekSplitCheck { kNoRow, kFavorite, kFull, kNewSplit, kJoin };
+PeekSplitCheck CheckPeekSplit(bool has_row,
+                              bool favorite,
+                              size_t source_panes);
+inline constexpr char kFavoriteSplitToast[] = "A favorite can't be in a split";
+
 // The first pane's share after a resize to `ratio` over `avail` DIP: each pane
 // keeps at least `min_pane` while the room allows; a room smaller than two
-// minimum panes splits evenly (05 "computeBounds": sizes scale and the minimum
+// minimum panes splits evenly (sizes scale and the minimum
 // is ignored). Junk ratios keep `current`.
 double ClampSplitRatio(double ratio, int avail, int min_pane, double current);
 
@@ -184,6 +200,16 @@ std::optional<std::string> PaneAt(base::span<const std::string> panes,
 std::optional<std::string> StepPane(base::span<const std::string> panes,
                                     std::string_view current,
                                     int step);
+// split.focusLeft, Right, Up and Down: the pane next to `current` on `side`,
+// without wrap-around; nullopt when there is none or the panes line up the
+// other way.
+std::optional<std::string> PaneOnSide(base::span<const std::string> panes,
+                                      SplitDir dir,
+                                      std::string_view current,
+                                      SplitEdge side);
+// split.addRight and split.addBottom: whether a split whose panes line up as
+// `dir` can take a new pane on `side`.
+bool SplitTakesSide(SplitDir dir, SplitEdge side);
 
 }  // namespace clu
 

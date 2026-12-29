@@ -26,7 +26,7 @@ namespace clu {
 
 namespace {
 
-// A broken list must never stall browsing: past this the page loads unblocked (R6).
+// A broken list must never stall browsing: past this the page loads unblocked.
 constexpr base::TimeDelta kMaxBlockerWait = base::Seconds(5);
 
 class CluBlockerReadyThrottle : public content::NavigationThrottle {

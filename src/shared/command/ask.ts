@@ -1,4 +1,4 @@
-// The command bar's Ask row and Shift+Enter (docs/chromium/parity-command.md): which assistant a query
+// The command bar's Ask row and Shift+Enter: which assistant a query
 // goes to, the address that asks it, when the row shows, and the first-result address of a web search. Pure, so the
 // overlay and its tests share it; the browser checks every address again before it opens one.
 import { classifyInput } from './classify'

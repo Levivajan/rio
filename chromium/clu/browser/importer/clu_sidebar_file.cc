@@ -5,10 +5,12 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <functional>
 #include <map>
 #include <set>
 #include <utility>
 
+#include "base/containers/fixed_flat_map.h"
 #include "base/functional/function_ref.h"
 #include "base/i18n/char_iterator.h"
 #include "base/json/json_reader.h"
@@ -16,9 +18,11 @@
 #include "base/memory/raw_ref.h"
 #include "base/strings/strcat.h"
 #include "base/strings/string_util.h"
+#include "base/strings/utf_string_conversion_utils.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/values.h"
 #include "clu/browser/importer/clu_import_rules.h"
+#include "clu/browser/model/clu_tab_rules.h"
 #include "clu/browser/spaces/clu_space_rules.h"
 #include "third_party/icu/source/common/unicode/uchar.h"
 
@@ -98,6 +102,15 @@ std::optional<std::string> EmojiOf(const base::DictValue& custom_info) {
     return std::nullopt;
   }
   for (const char* key : {"emoji_v2", "emoji", "icon"}) {
+    // The older form of an emoji is its code point as a number.
+    if (const std::optional<int> code = icon->FindInt(key); code && base::IsValidCodepoint(*code)) {
+      std::string emoji;
+      base::WriteUnicodeCharacter(*code, &emoji);
+      if (LooksLikeEmoji(emoji)) {
+        return emoji;
+      }
+      continue;
+    }
     const std::string* v = icon->FindString(key);
     if (!v || v->empty() || !base::IsStringUTF8(*v)) {
       continue;
@@ -148,29 +161,8 @@ std::optional<ThemeColor> ColorOf(const base::DictValue& o) {
       alpha && (alpha->is_int() || alpha->is_double()) && alpha->GetDouble() == 0) {
     return std::nullopt;
   }
-  const double scale = (ch[0] > 1 || ch[1] > 1 || ch[2] > 1) ? 255 : 1;
-  const double r = std::clamp(ch[0] / scale, 0.0, 1.0);
-  const double g = std::clamp(ch[1] / scale, 0.0, 1.0);
-  const double b = std::clamp(ch[2] / scale, 0.0, 1.0);
-  const double max = std::max({r, g, b});
-  const double min = std::min({r, g, b});
-  const double d = max - min;
-  const double l = (max + min) / 2;
-  const double s = d == 0 ? 0 : d / (1 - std::abs(2 * l - 1));
-  double h = 0;
-  if (d != 0) {
-    h = max == r   ? std::fmod((g - b) / d + 6, 6.0)
-        : max == g ? (b - r) / d + 2
-                   : (r - g) / d + 4;
-  }
-  ThemeColor color;
-  color.h = Round3(std::min(360.0, h * 60));
-  // The theme model wants h below 360.
-  if (color.h >= 360) {
-    color.h = 0;
-  }
-  color.s = Round3(std::min(1.0, s));
-  return color;
+  const double scale = (ch[0] > 1 || ch[1] > 1 || ch[2] > 1) ? 1 : 255;
+  return ThemeColorFromRgb(ch[0] * scale, ch[1] * scale, ch[2] * scale);
 }
 
 // Depth first over dictionaries and lists, at most kMaxThemeWalk values; `visit` answering true skips below.
@@ -252,7 +244,8 @@ class Parser {
   Parser(const base::DictValue& main, SidebarPlan& plan) : plan_(plan) {
     for (const auto& [id, item] : Pairs(main.Find("items"))) {
       if (id->is_string() && item->is_dict()) {
-        items_.emplace(id->GetString(), &item->GetDict());
+        // An id a damaged file lists twice is its later entry, the one the browser that wrote it shows.
+        items_.insert_or_assign(id->GetString(), &item->GetDict());
       }
     }
   }
@@ -286,6 +279,12 @@ class Parser {
     };
     std::vector<SidebarSplitPlan> found;
     std::map<std::string, size_t, std::less<>> split_index;
+    // What each split of `found` says about its panes, until the panes that come over are known.
+    struct SplitDetails {
+      std::map<std::string, double> factors;
+      std::string focused_key;
+    };
+    std::vector<SplitDetails> details;
     push(*container, std::string(), std::string());
     while (!stack.empty()) {
       Step step = std::move(stack.back());
@@ -303,10 +302,12 @@ class Parser {
         const std::optional<std::string> url = ImportUrl(tab->Find("savedURL"));
         if (!url) {
           ++plan_->skipped.bad_urls;
+          Leave(*item, tab, ImportSkipReason::kAddress);
           continue;
         }
         if (nodes_ >= kMaxImportItems) {
           ++plan_->skipped.over_cap;
+          Leave(*item, tab, ImportSkipReason::kLimit);
           continue;
         }
         ++nodes_;
@@ -341,6 +342,10 @@ class Parser {
         if (folder.title.empty()) {
           folder.title = kUntitledFolderTitle;
         }
+        const base::DictValue* look = data->FindDict("list")->FindDict("customInfo");
+        if (std::optional<std::string> emoji = look ? EmojiOf(*look) : std::nullopt; emoji && IsOneEmoji(*emoji)) {
+          folder.icon = std::move(emoji);
+        }
         folder.collapsed = item->FindBool("isCollapsed").value_or(false) ||
                            item->FindBool("isExpanded") == false;
         out.push_back(std::move(folder));
@@ -352,26 +357,56 @@ class Parser {
           const std::string* orientation =
               data->FindDict("splitView")->FindString("layoutOrientation");
           entry.stacked = orientation && *orientation == "vertical";
+          SplitDetails detail;
+          if (const base::ListValue* factors = data->FindDict("splitView")->FindList("itemWidthFactors")) {
+            for (size_t i = 0; i + 1 < factors->size(); i += 2) {
+              const std::optional<double> factor = (*factors)[i + 1].GetIfDouble();
+              if ((*factors)[i].is_string() && factor && std::isfinite(*factor) && *factor > 0) {
+                detail.factors["item:" + (*factors)[i].GetString()] = *factor;
+              }
+            }
+          }
+          if (const std::string* focus = data->FindDict("splitView")->FindString("focusItemID")) {
+            detail.focused_key = "item:" + *focus;
+          }
           found.push_back(std::move(entry));
+          details.push_back(std::move(detail));
         }
         push(*item, step.parent_key, key);
       } else if (list) {
         push(*item, step.parent_key, std::string());
       } else {
         ++plan_->skipped.unsupported;
+        Leave(*item, nullptr, ImportSkipReason::kKind);
       }
     }
     if (splits) {
-      for (SidebarSplitPlan& entry : found) {
-        if (entry.keys.size() >= 2) {
-          splits->push_back(std::move(entry));
+      for (size_t i = 0; i < found.size(); ++i) {
+        SidebarSplitPlan& entry = found[i];
+        if (entry.keys.size() < 2) {
+          continue;
         }
+        entry.sizes = PaneSizes(entry.keys, details[i].factors);
+        if (std::ranges::contains(entry.keys, details[i].focused_key)) {
+          entry.focused_key = details[i].focused_key;
+        }
+        splits->push_back(std::move(entry));
       }
     }
     return out;
   }
 
  private:
+  // Names an item that stays behind in the summary's list.
+  void Leave(const base::DictValue& item, const base::DictValue* tab, ImportSkipReason reason) {
+    const std::string* title = item.FindString("title");
+    const std::string* page = tab ? tab->FindString("savedTitle") : nullptr;
+    const std::string* url = tab ? tab->FindString("savedURL") : nullptr;
+    const std::string empty;
+    AddSkippedItem(plan_->skipped_items, title && !title->empty() ? *title : page ? *page : empty,
+                   url ? *url : empty, reason);
+  }
+
   // The item for an id, counting a missing one; null when it was already visited (a cycle).
   const base::DictValue* Enter(const base::Value* id) {
     const auto it = id && id->is_string() ? items_.find(id->GetString())
@@ -393,7 +428,55 @@ class Parser {
   size_t nodes_ = 0;
 };
 
+// The container that holds the sidebar: of the ones with a `spaces` list, the one with the most `items` (the first of
+// equals). A file can hold others before it (a small window's, an old stub with one empty space).
+const base::DictValue* SpacesContainer(const base::ListValue& containers) {
+  const base::DictValue* best = nullptr;
+  size_t most = 0;
+  for (const base::Value& value : containers) {
+    const base::DictValue* container = value.GetIfDict();
+    if (!container || !container->FindList("spaces")) {
+      continue;
+    }
+    const base::ListValue* items = container->FindList("items");
+    const size_t count = items ? items->size() : 0;
+    if (!best || count > most) {
+      best = container;
+      most = count;
+    }
+  }
+  return best;
+}
+
 }  // namespace
+
+std::optional<ThemeColor> ThemeColorFromRgb(double red, double green, double blue) {
+  if (!std::isfinite(red) || !std::isfinite(green) || !std::isfinite(blue)) {
+    return std::nullopt;
+  }
+  const double r = std::clamp(red / 255, 0.0, 1.0);
+  const double g = std::clamp(green / 255, 0.0, 1.0);
+  const double b = std::clamp(blue / 255, 0.0, 1.0);
+  const double max = std::max({r, g, b});
+  const double min = std::min({r, g, b});
+  const double d = max - min;
+  const double l = (max + min) / 2;
+  const double s = d == 0 ? 0 : d / (1 - std::abs(2 * l - 1));
+  double h = 0;
+  if (d != 0) {
+    h = max == r   ? std::fmod((g - b) / d + 6, 6.0)
+        : max == g ? (b - r) / d + 2
+                   : (r - g) / d + 4;
+  }
+  ThemeColor color;
+  color.h = Round3(std::min(360.0, h * 60));
+  // The theme model wants h below 360.
+  if (color.h >= 360) {
+    color.h = 0;
+  }
+  color.s = Round3(std::min(1.0, s));
+  return color;
+}
 
 SidebarSplitPlan::SidebarSplitPlan() = default;
 SidebarSplitPlan::SidebarSplitPlan(const SidebarSplitPlan&) = default;
@@ -431,10 +514,8 @@ SidebarPlan ParseSidebarFile(std::string_view text) {
       data && data->is_dict() ? data->GetDict().FindDict("sidebar") : nullptr;
   const base::ListValue* containers =
       sidebar ? sidebar->FindList("containers") : nullptr;
-  const base::DictValue* main =
-      containers && containers->size() > 1 ? (*containers)[1].GetIfDict()
-                                            : nullptr;
-  if (!main || !main->FindList("spaces")) {
+  const base::DictValue* main = containers ? SpacesContainer(*containers) : nullptr;
+  if (!main) {
     plan.error = kSidebarUnsupported;
     return plan;
   }
@@ -505,6 +586,153 @@ SidebarPlan ParseSidebarFile(std::string_view text) {
     }
   }
   return plan;
+}
+
+void KeepSpaces(SidebarPlan& plan, const std::vector<std::string>& keys) {
+  const std::set<std::string> kept(keys.begin(), keys.end());
+  std::erase_if(plan.spaces, [&](const SidebarSpacePlan& s) { return !kept.contains(s.key); });
+  std::set<std::string> profiles;
+  for (const SidebarSpacePlan& s : plan.spaces) {
+    profiles.insert(s.profile_key);
+  }
+  std::erase_if(plan.profiles, [&](const SidebarProfilePlan& p) { return !profiles.contains(p.key); });
+}
+
+SidebarArchive::SidebarArchive() = default;
+SidebarArchive::SidebarArchive(SidebarArchive&&) = default;
+SidebarArchive& SidebarArchive::operator=(SidebarArchive&&) = default;
+SidebarArchive::~SidebarArchive() = default;
+
+std::vector<double> PaneSizes(const std::vector<std::string>& keys, const std::map<std::string, double>& factors) {
+  double total = 0;
+  size_t known = 0;
+  for (const std::string& key : keys) {
+    if (const auto it = factors.find(key); it != factors.end()) {
+      total += it->second;
+      ++known;
+    }
+  }
+  const size_t unknown = keys.size() - known;
+  if (known == 0 || !std::isfinite(total) || (unknown > 0 && total >= 1)) {
+    return {};
+  }
+  // The panes it leaves out share what the others leave of the whole.
+  const double rest = unknown > 0 ? (1 - total) / static_cast<double>(unknown) : 0;
+  const double whole = unknown > 0 ? 1 : total;
+  std::vector<double> sizes;
+  for (const std::string& key : keys) {
+    const auto it = factors.find(key);
+    sizes.push_back((it == factors.end() ? rest : it->second) / whole);
+  }
+  return sizes;
+}
+
+std::optional<int> ArchiveHoursFromName(std::string_view name) {
+  static constexpr auto kNames = base::MakeFixedFlatMap<std::string_view, int>({
+      {"twelveHours", 12},
+      {"twentyFourHours", 24},
+      {"sevenDays", 168},
+      {"thirtyDays", 720},
+      {"ninetyDays", 720},
+      {"oneHundredEightyDays", 720},
+  });
+  const auto it = kNames.find(name);
+  return it == kNames.end() ? std::nullopt : std::optional<int>(it->second);
+}
+
+SidebarSettings ParseSidebarSettings(base::span<const uint8_t> preferences, std::string_view windows) {
+  SidebarSettings settings;
+  if (!preferences.empty()) {
+    ReadSidebarPreferences(preferences, settings);
+  }
+  const std::optional<base::Value> data = base::JSONReader::Read(windows, base::JSON_PARSE_RFC, kMaxImportJsonDepth);
+  const base::DictValue* view =
+      data && data->is_dict() ? data->GetDict().FindDict("sidebarViewPreferences") : nullptr;
+  const std::optional<double> width = view ? view->FindDouble("sidebarWidth") : std::nullopt;
+  if (width && std::isfinite(*width) && *width > 0) {
+    // shell.lastSidebarWidth's own range.
+    settings.sidebar_width = static_cast<int>(std::round(std::clamp(*width, 164.0, 500.0)));
+  }
+  return settings;
+}
+
+SidebarArchive ParseSidebarArchive(std::string_view text, int64_t now_ms, int64_t max_age_ms, size_t max_items) {
+  // Its dates are seconds since 2001-01-01.
+  constexpr int64_t kAppleEpochMs = 978'307'200'000;
+  SidebarArchive out;
+  const std::optional<base::Value> data = base::JSONReader::Read(text, base::JSON_PARSE_RFC, kMaxImportJsonDepth);
+  const base::ListValue* items = data && data->is_dict() ? data->GetDict().FindList("items") : nullptr;
+  if (!items) {
+    out.unreadable = true;
+    return out;
+  }
+  std::set<std::string> seen;
+  for (const base::Value& value : *items) {
+    const base::DictValue* entry = value.GetIfDict();
+    const base::DictValue* item = entry ? entry->FindDict("sidebarItem") : nullptr;
+    const base::DictValue* tab = item ? item->FindDictByDottedPath("data.tab") : nullptr;
+    const std::string* id = item ? item->FindString("id") : nullptr;
+    if (!tab || !id) {
+      // Folders and other items: their tabs have entries of their own.
+      continue;
+    }
+    const std::optional<double> seconds = entry->FindDouble("archivedAt");
+    // Compared as doubles first: a hostile number has no int64_t.
+    const double at = seconds ? *seconds * 1000 + static_cast<double>(kAppleEpochMs) : 0;
+    if (!(at > static_cast<double>(now_ms - max_age_ms) && at <= static_cast<double>(now_ms))) {
+      continue;
+    }
+    std::string title = ImportTitle(item->Find("title"));
+    if (title.empty()) {
+      title = ImportTitle(tab->Find("savedTitle"));
+    }
+    const std::optional<std::string> url = ImportUrl(tab->Find("savedURL"));
+    if (!url) {
+      const std::string* raw = tab->FindString("savedURL");
+      // An empty new tab is nothing to miss.
+      if (raw && !raw->empty() && !raw->starts_with("about:")) {
+        ++out.skipped;
+        AddSkippedItem(out.skipped_items, title, *raw, ImportSkipReason::kAddress);
+      }
+      continue;
+    }
+    if (!seen.insert(*id).second) {
+      continue;
+    }
+    SidebarArchiveItem row;
+    row.key = base::StrCat({"archive:", *id});
+    if (const std::string* space = entry->FindStringByDottedPath("source.space._0")) {
+      row.space_key = base::StrCat({"space:", *space});
+    }
+    row.url = *url;
+    row.title = title.empty() ? ImportHost(*url) : std::move(title);
+    row.archived_at = static_cast<int64_t>(at);
+    const std::string* reason = entry->FindString("reason");
+    row.automatic = reason && *reason == "auto";
+    out.items.push_back(std::move(row));
+  }
+  LimitArchive(out.items, now_ms, max_age_ms, max_items, out.skipped, out.skipped_items);
+  return out;
+}
+
+void LimitArchive(std::vector<SidebarArchiveItem>& items,
+                  int64_t now_ms,
+                  int64_t max_age_ms,
+                  size_t max_items,
+                  int& skipped,
+                  std::vector<ImportSkippedItem>& skipped_items) {
+  std::erase_if(items, [&](const SidebarArchiveItem& item) {
+    return item.archived_at <= now_ms - max_age_ms || item.archived_at > now_ms;
+  });
+  std::ranges::stable_sort(items, std::ranges::greater(), &SidebarArchiveItem::archived_at);
+  if (items.size() <= max_items) {
+    return;
+  }
+  skipped += static_cast<int>(items.size() - max_items);
+  for (size_t i = max_items; i < items.size(); ++i) {
+    AddSkippedItem(skipped_items, items[i].title, items[i].url, ImportSkipReason::kLimit);
+  }
+  items.resize(max_items);
 }
 
 }  // namespace clu

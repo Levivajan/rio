@@ -2,8 +2,10 @@
 
 #include "clu/browser/capabilities/clu_keep_live.h"
 
+#include <algorithm>
 #include <memory>
 #include <tuple>
+#include <vector>
 
 #include "base/functional/bind.h"
 #include "base/no_destructor.h"
@@ -16,6 +18,7 @@
 #include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "clu/browser/capabilities/clu_keep_live_rules.h"
+#include "clu/browser/capabilities/clu_tab_sleep.h"
 #include "components/performance_manager/public/user_tuning/prefs.h"
 #include "components/prefs/pref_service.h"
 #include "components/sessions/core/session_id.h"
@@ -37,6 +40,8 @@ CluKeepLive* g_instance = nullptr;
 void CluKeepLive::Start() {
   static base::NoDestructor<CluKeepLive> instance;
   std::ignore = *instance;
+  // Rio's own sleep rule runs on top of Memory Saver.
+  CluTabSleep::Start();
 }
 
 // static
@@ -67,6 +72,10 @@ bool CluKeepLive::IsHeld(content::WebContents* contents) const {
   return contents && contents->GetUserData(kHeldKey);
 }
 
+void CluKeepLive::Update() {
+  ScheduleApply();
+}
+
 void CluKeepLive::OnBrowserCreated(BrowserWindowInterface* browser) {
   Watch(browser);
 }
@@ -84,6 +93,13 @@ void CluKeepLive::OnTabStripModelChanged(
     TabStripModel* tab_strip_model,
     const TabStripModelChange& change,
     const TabStripSelectionChange& selection) {
+  // A discard that replaces the page moves its lifecycle unit, flag included, to the new page: Clu's mark goes with
+  // it, or Clu's hold would read as an extension's and never go back.
+  if (change.type() == TabStripModelChange::kReplaced &&
+      IsHeld(change.GetReplace()->old_contents)) {
+    change.GetReplace()->new_contents->SetUserData(
+        kHeldKey, std::make_unique<base::SupportsUserData::Data>());
+  }
   if (change.type() == TabStripModelChange::kInserted ||
       change.type() == TabStripModelChange::kReplaced ||
       change.type() == TabStripModelChange::kMoved) {
@@ -131,12 +147,22 @@ void CluKeepLive::Apply(BrowserWindowInterface* browser) {
     return;
   }
   const bool normal = browser->GetType() == BrowserWindowInterface::TYPE_NORMAL;
+  // A split of 3 or 4 is no Chromium split: the panes the window shows besides its active tab (which Chromium's
+  // policy keeps) are the shell's hosted panes, held while the split shows, in a minimized or covered window too.
+  tabs::TabInterface* active = tabs->GetActiveTab();
+  const std::vector<content::WebContents*> shown =
+      CluTabSleep::Get() ? CluTabSleep::Get()->ShownPages(browser)
+                         : std::vector<content::WebContents*>();
   for (int i = 0; i < tabs->count(); ++i) {
     tabs::TabInterface* tab = tabs->GetTabAtIndex(i);
     if (!tab || !tab->GetContents()) {
       continue;
     }
-    const KeepLiveFacts facts{.normal_window = normal, .split = tab->IsSplit()};
+    const KeepLiveFacts facts{
+        .normal_window = normal,
+        .split = tab->IsSplit() ||
+                 (tab != active &&
+                  std::ranges::contains(shown, tab->GetContents()))};
     Hold(tab->GetContents(), KeepLiveReason(facts).has_value());
   }
 }

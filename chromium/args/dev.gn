@@ -1,4 +1,4 @@
-# Fast incremental Clu builds (docs/chromium/PLAN.md 3.3). Used by scripts/chromium/build.sh dev -> out/Dev.
+# Fast incremental Clu builds. Used by scripts/chromium/build.sh dev -> out/Dev.
 target_cpu = "arm64"
 is_debug = false
 is_component_build = true

@@ -4,12 +4,24 @@ module clu.mojom;
 
 import "clu/common/mojom/bridge.mojom";
 
+enum NavBackInputNewTab {
+  kBackground = 0,  // "background"
+  kForeground = 1,  // "foreground"
+};
+
 struct NavBackInput {
   string? tab_id;  // UUID v4
+  NavBackInputNewTab? new_tab;
+};
+
+enum NavForwardInputNewTab {
+  kBackground = 0,  // "background"
+  kForeground = 1,  // "foreground"
 };
 
 struct NavForwardInput {
   string? tab_id;  // UUID v4
+  NavForwardInputNewTab? new_tab;
 };
 
 struct NavStopInput {
@@ -80,18 +92,6 @@ struct IssueActInput {
   IssueActInputAction action;
 };
 
-struct PagePrintInput {
-  string? tab_id;  // UUID v4
-};
-
-struct PageDevtoolsInput {
-  string? tab_id;  // UUID v4
-};
-
-struct PageSavePageInput {
-  string? tab_id;  // UUID v4
-};
-
 interface NavHandler {
   // nav.back; allow: ui, overlay.
   Back(NavBackInput input) => (CallResult result);
@@ -141,15 +141,4 @@ interface PromptHandler {
 interface IssueHandler {
   // issue.act; allow: ui, overlay, mini-ui.
   Act(IssueActInput input) => (CallResult result);
-};
-
-interface PageHandler {
-  // page.print; allow: ui, overlay.
-  Print(PagePrintInput input) => (CallResult result);
-
-  // page.devtools; allow: ui, overlay.
-  Devtools(PageDevtoolsInput input) => (CallResult result);
-
-  // page.savePage; allow: ui, overlay.
-  SavePage(PageSavePageInput input) => (CallResult result);
 };

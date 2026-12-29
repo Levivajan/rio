@@ -13,7 +13,7 @@
 #include "base/values.h"
 
 // The downloads rows of CluState (DownloadState in src/shared/state/capabilities.ts), built from plain facts about
-// Chromium's download items so the rules are testable without a profile (docs/chromium/m9.md). Chromium owns the
+// Chromium's download items so the rules are testable without a profile. Chromium owns the
 // downloads themselves: the file names on disk, the folder, resumption, the danger checks and the bubble. These rows
 // feed the sidebar's downloads button and its progress ring.
 namespace clu {
@@ -22,7 +22,7 @@ namespace clu {
 inline constexpr size_t kMaxDownloadRows = 200;
 // A shown file name: at most 200 code points, extension kept.
 inline constexpr size_t kMaxDownloadNameLength = 200;
-// Updates of a running download reach state at most 4 times a second (docs/plan/06-engine.md 2.10).
+// Updates of a running download reach state at most 4 times a second.
 inline constexpr base::TimeDelta kDownloadUpdateInterval = base::Milliseconds(250);
 
 // download::DownloadItem::DownloadState plus IsPaused().

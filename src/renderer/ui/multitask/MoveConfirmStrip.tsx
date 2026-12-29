@@ -1,4 +1,4 @@
-// The Mini window's confirm strip (05 Moving to a space): when the target space uses another profile, the toolbar
+// The Mini window's confirm strip: when the target space uses another profile, the toolbar
 // grows this strip and the page moves down under it. Move opens the URL fresh in that profile; Cancel keeps the page.
 import { MINI_CONFIRM_H, MINI_TOOLBAR_H, miniConfirmText } from '../../../shared/multitask'
 import type { MiniWindowState } from '../../../shared/state/multitask'

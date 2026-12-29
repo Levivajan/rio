@@ -8,7 +8,7 @@
 #include "base/uuid.h"
 #include "testing/gtest/include/gtest/gtest.h"
 
-// tabs-t1: a DB seeded with each junk row kind loads without throwing and yields a valid tree, one repair count per
+// A DB seeded with each junk row kind loads without throwing and yields a valid tree, one repair count per
 // kind (the cases of src/main/tabs/tabStore.repair.test.ts).
 namespace clu {
 namespace {

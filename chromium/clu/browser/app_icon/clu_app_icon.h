@@ -7,7 +7,7 @@
 #include <string>
 #include <string_view>
 
-// Rio's app icon in the Dock (docs/chromium/icons.md). The setting appearance.appIcon names one of seven icons
+// Rio's app icon in the Dock. The setting appearance.appIcon names one of seven icons
 // (src/shared/appIcons.ts): the default is the bundle's own icon, the six alternates are PNGs in Clu's resources and in
 // the Dock tile plug-in (dock_tile/). Nothing here writes into the app bundle, which would break its signature.
 namespace clu {

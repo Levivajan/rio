@@ -1,4 +1,4 @@
-// Client certificate picker (PLAN decision 10). Nothing starts selected, so no identity goes out without a click.
+// Client certificate picker. Nothing starts selected, so no identity goes out without a click.
 import { useState } from 'react'
 import { Dialog } from '../../common/Dialog'
 import type { SurfaceProps } from '../core/types'

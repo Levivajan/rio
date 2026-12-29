@@ -1,4 +1,4 @@
-// The control and page tokens (src/renderer/common/tokens.css, controls.css; docs/chromium/ui-polish.md): each mode is
+// The control and page tokens (src/renderer/common/tokens.css, controls.css): each mode is
 // one color family, controls share one height and hairline and draw no shadow, and no surface keeps its own control
 // styles.
 import { readdirSync, readFileSync, statSync } from 'node:fs'

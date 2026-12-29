@@ -1,27 +1,30 @@
 diff --git a/chrome/browser/resources/settings/route.ts b/chrome/browser/resources/settings/route.ts
-index 257eee5f0e7f7b9a14f56041384ddd7b0ee0ba9d..60ffdc6fa6f60528c2dd1927429690ea1efe2237 100644
+index 6fc01d20aa44c72e34b6d7a73c554c2bdbb66d14..caa18ab38120d3e511467e83b000f49e27646a0f 100644
 --- a/chrome/browser/resources/settings/route.ts
 +++ b/chrome/browser/resources/settings/route.ts
-@@ -158,20 +158,13 @@ function createRoutes(): SettingsRoutes {
-   if (visibility.people !== false) {
-     r.PEOPLE = r.BASIC.createSection(
-         '/people', 'people', loadTimeData.getString('peoplePageTitle'));
--    if (loadTimeData.getBoolean('replaceSyncPromosWithSignInPromos')) {
--      r.ACCOUNT = r.PEOPLE.createChild('/account');
--      r.GOOGLE_SERVICES = r.PEOPLE.createChild('/googleServices');
--    }
-+    // Clu: no Google account, sync or Google services pages; the section
-+    // keeps the profile and import (docs/chromium/m12.md).
-     // <if expr="not is_chromeos">
--    r.SIGN_OUT = r.PEOPLE.createChild('/signOut');
--    r.SIGN_OUT.isNavigableDialog = true;
-     r.IMPORT_DATA = r.PEOPLE.createChild('/importData');
-     r.IMPORT_DATA.isNavigableDialog = true;
-     r.MANAGE_PROFILE = r.PEOPLE.createChild('/manageProfile');
-     // </if>
+@@ -188,23 +188,13 @@ function addPrivacyChildRoutes(r: Partial<SettingsRoutes>) {
+  * Add all of the child routes that originate from the people/home route.
+  */
+ function addSharedPeopleRoutes(r: Partial<SettingsRoutes>, parent: Route) {
+-  r.ACCOUNT = parent.createChild('/account');
+-  r.GOOGLE_SERVICES = parent.createChild('/googleServices');
+-  if (loadTimeData.getBoolean('enableDeviceTabVisibilitySettings')) {
+-    // TODO(crbug.com/570417844): Finalize the settings URL path with UX/PM
+-    // before launch.
+-    r.DEVICE_TAB_VISIBILITY = r.ACCOUNT.createChild('/deviceTabVisibility');
+-  }
++  // Clu: no Google account, sync or Google services pages; the section
++  // keeps the profile and import.
+   // <if expr="not is_chromeos">
+-  r.SIGN_OUT = parent.createChild('/signOut');
+-  r.SIGN_OUT.isNavigableDialog = true;
+   r.IMPORT_DATA = parent.createChild('/importData');
+   r.IMPORT_DATA.isNavigableDialog = true;
+   r.MANAGE_PROFILE = parent.createChild('/manageProfile');
+   // </if>
 -
--    r.SYNC = r.PEOPLE.createChild('/syncSetup');
--    r.SYNC_ADVANCED = r.SYNC.createChild('/syncSetup/advanced');
-   }
+-  r.SYNC = parent.createChild('/syncSetup');
+-  r.SYNC_ADVANCED = r.SYNC.createChild('/syncSetup/advanced');
+ }
  
-   if (visibility.ai !== false && loadTimeData.getBoolean('showAiPage')) {
+ /**

@@ -23,10 +23,14 @@
 #include "chrome/browser/profiles/profile_attributes_storage.h"
 #include "chrome/browser/profiles/profile_manager.h"
 #include "chrome/browser/profiles/profile_metrics.h"
+#include "chrome/browser/profiles/profiles_state.h"
+#include "chrome/browser/ui/browser_window/public/create_browser_window.h"
+#include "chrome/browser/ui/profiles/profile_picker.h"
 #include "chrome/common/pref_names.h"
 #include "clu/browser/importer/clu_import_rules.h"
 #include "clu/browser/model/clu_store.h"
 #include "clu/browser/settings/clu_settings_prefs.h"
+#include "clu/browser/settings/clu_settings_registry.h"
 #include "clu/browser/spaces/clu_space_rules.h"
 #include "components/prefs/pref_service.h"
 #include "components/prefs/scoped_user_pref_update.h"
@@ -39,7 +43,19 @@ std::string NewId() {
   return base::Uuid::GenerateRandomV4().AsLowercaseString();
 }
 
+// The beta switch as the settings registry reads it from Local State, so a held switch reads off whatever is stored.
+bool SpacePrivacyOn() {
+  PrefService* local_state = g_browser_process ? g_browser_process->local_state() : nullptr;
+  const SettingDef* def = FindSetting(kSpacePrivacySwitch);
+  if (!local_state || !def) {
+    return false;
+  }
+  const base::Value value = ReadSetting(*def, local_state->GetDict(kCluSettingsPref).Find(kSpacePrivacySwitch));
+  return value.is_bool() && value.GetBool();
+}
+
 std::vector<SpaceRow> RowsOf(const std::vector<SpaceEntry>& spaces) {
+  const bool privacy_on = SpacePrivacyOn();
   std::vector<SpaceRow> rows;
   for (const SpaceEntry& space : spaces) {
     SpaceRow row;
@@ -48,6 +64,7 @@ std::vector<SpaceRow> RowsOf(const std::vector<SpaceEntry>& spaces) {
     row.icon_kind = space.icon_kind;
     row.icon_value = space.icon_value;
     row.color = space.color;
+    row.archive_after_hours = privacy_on ? space.privacy.archive_after_hours : 0;
     rows.push_back(std::move(row));
   }
   return rows;
@@ -100,10 +117,12 @@ void CluSpacesService::EnsureLoaded() {
     return;
   }
   loaded_ = true;
+  list_.LoadDeleted(local_state->GetList(kCluDeletedSpacesPref));
   const std::set<SpacesFix> fixes =
       list_.Load(&local_state->GetList(kCluProfilesPref),
                  &local_state->GetList(kCluSpacesPref),
                  local_state->GetString(kCluLastSpacePref));
+  list_.LoadRestorable(local_state->GetList(kCluRestorableSpacesPref));
   bool changed = !fixes.empty();
   if (changed) {
     LOG(WARNING) << "clu: spaces repaired (" << fixes.size() << " kinds)";
@@ -220,7 +239,22 @@ void CluSpacesService::Save() {
   }
   local_state->SetList(kCluProfilesPref, list_.ProfilesValue());
   local_state->SetList(kCluSpacesPref, list_.SpacesValue());
+  local_state->SetList(kCluDeletedSpacesPref, list_.DeletedValue());
+  local_state->SetList(kCluRestorableSpacesPref, list_.RestorableValue());
   local_state->SetString(kCluLastSpacePref, list_.last_space());
+}
+
+void CluSpacesService::SaveNow() {
+  Save();
+  FlushRegistry();
+}
+
+void CluSpacesService::FlushRegistry() {
+  // The tab rows reach clu.db at once. Local State must not wait out its 10 s commit interval, or a crash inside it
+  // leaves rows of a space the registry does not have, or has on another profile.
+  if (PrefService* local_state = LocalState()) {
+    local_state->CommitPendingWrite();
+  }
 }
 
 void CluSpacesService::AddObserver(Observer* observer) {
@@ -237,15 +271,51 @@ void CluSpacesService::NotifyChanged() {
   }
 }
 
+void CluSpacesService::OnSpacePrivacySwitchChanged() {
+  EnsureLoaded();
+  PushSpaces();
+}
+
 void CluSpacesService::PushSpaces() {
   // A copy: SetSpaces() commits, and a window may react by closing.
   const auto models = models_;
   for (const auto& [profile_id, model] : models) {
     if (models_.contains(profile_id)) {
-      model->SetSpaces(RowsOf(list_.SpacesOf(profile_id)));
+      std::set<std::string> elsewhere = model->SpacesWithRows();
+      std::erase_if(elsewhere, [&](const std::string& id) {
+        const SpaceEntry* space = list_.FindSpace(id);
+        return !space || space->profile_id == profile_id;
+      });
+      model->SetSpaces(RowsOf(list_.SpacesOf(profile_id)), elsewhere);
     }
   }
+  FinishMoves();
   NotifyChanged();
+}
+
+void CluSpacesService::FinishMoves() {
+  const auto models = models_;
+  for (const auto& [profile_id, source] : models) {
+    if (!models_.contains(profile_id)) {
+      continue;
+    }
+    for (const std::string& space_id : source->SpacesWithRows()) {
+      const SpaceEntry* space = list_.FindSpace(space_id);
+      if (!space || space->profile_id == profile_id) {
+        continue;
+      }
+      const auto target = models_.find(space->profile_id);
+      if (target == models_.end()) {
+        continue;
+      }
+      // Rows the other profile already has stay as they are there.
+      CluModelService::MovedRows rows = source->TakeSpaceRows(space_id);
+      const int move_id = rows.move_id;
+      target->second->AddSpaceRows(space_id, std::move(rows));
+      CluModelService::SettleMove(source->GetWeakPtr(), move_id,
+                                  *target->second);
+    }
+  }
 }
 
 // Profiles -------------------------------------------------------------------------------------------------------------
@@ -286,11 +356,46 @@ void CluSpacesService::LoadProfile(std::string_view profile_id,
     return;
   }
   if (Profile* loaded = profiles->GetProfileByPath(path)) {
-    std::move(callback).Run(loaded);
+    // A profile going away (removed, or destroyed while an import still ran on it) takes no window or page: content
+    // CHECKs that no renderer starts once its shutdown has started.
+    std::move(callback).Run(loaded->ShutdownStarted() ? nullptr : loaded);
     return;
   }
   // Runs the callback in every case, with null when the directory is gone.
   profiles->LoadProfileByPath(path, /*incognito=*/false, std::move(callback));
+}
+
+void CluSpacesService::LoadProfileForWindow(std::string_view profile_id,
+                                            ProfileCallback callback) {
+  if (IsProfileLocked(profile_id)) {
+    ShowLockedProfilePicker();
+    std::move(callback).Run(nullptr);
+    return;
+  }
+  LoadProfile(profile_id,
+              base::BindOnce(
+                  [](ProfileCallback callback, Profile* profile) {
+                    std::move(callback).Run(
+                        profile && CanOpenWindow(*profile) ? profile : nullptr);
+                  },
+                  std::move(callback)));
+}
+
+// static
+bool CluSpacesService::CanOpenWindow(Profile& profile) {
+  return GetBrowserWindowCreationStatusForProfile(profile) ==
+         BrowserWindowInterface::CreationStatus::kOk;
+}
+
+bool CluSpacesService::IsProfileLocked(std::string_view profile_id) {
+  const base::FilePath path = ProfilePath(profile_id);
+  return !path.empty() && profiles::IsProfileLocked(path);
+}
+
+// static
+void CluSpacesService::ShowLockedProfilePicker() {
+  ProfilePicker::Show(ProfilePicker::Params::FromEntryPoint(
+      ProfilePicker::EntryPoint::kProfileLocked));
 }
 
 CluModelService* CluSpacesService::LoadedModel(std::string_view profile_id) {
@@ -333,7 +438,7 @@ void CluSpacesService::OnProfileCreated(std::string profile_id,
     // The directory could not be made: the entry goes again, so no "Profile N" stays behind.
     if (entry) {
       std::ignore = list_.RemoveProfile(profile_id);
-      Save();
+      SaveNow();
       NotifyChanged();
     }
     std::move(callback).Run(base::unexpected(SpacesError::kNotFound));
@@ -347,6 +452,9 @@ void CluSpacesService::OnProfileCreated(std::string profile_id,
                                       /*is_default_name=*/false);
     }
   }
+  // After Chromium's own entry for the directory, which is in Local State too: a registry profile without one is
+  // dropped at the next launch (EnsureLoaded()).
+  FlushRegistry();
   std::move(callback).Run(profile_id);
 }
 
@@ -425,7 +533,7 @@ void CluSpacesService::FinishDeleteProfile(const std::string& profile_id) {
     model_observations_.RemoveObservation(it->second.get());
     models_.erase(it);
   }
-  Save();
+  SaveNow();
   NotifyChanged();
   ProfileManager* profiles = Profiles();
   if (profiles && !path.empty()) {
@@ -453,7 +561,7 @@ void CluSpacesService::MarkProfilesForRemoval(
     }
   }
   // On disk at once: a quit or crash inside Local State's commit interval must not lose the marks.
-  local_state->CommitPendingWrite();
+  FlushRegistry();
 }
 
 // Spaces ---------------------------------------------------------------------------------------------------------------
@@ -467,7 +575,7 @@ base::expected<std::string, SpacesError> CluSpacesService::CreateSpace(
   base::expected<std::string, SpacesError> id =
       list_.CreateSpace(name, icon, color, profile_id);
   if (id.has_value()) {
-    Save();
+    SaveNow();
     PushSpaces();
   }
   return id;
@@ -485,12 +593,23 @@ base::expected<void, SpacesError> CluSpacesService::UpdateSpace(
     return base::unexpected(changed.error());
   }
   if (changed.value()) {
+    SaveNow();
+    PushSpaces();
+  }
+  return base::ok();
+}
+
+base::expected<void, SpacesError> CluSpacesService::SetSpacePrivacy(
+    std::string_view space_id,
+    const SpacePrivacyPatch& patch) {
+  EnsureLoaded();
+  base::expected<bool, SpacesError> changed =
+      list_.SetSpacePrivacy(space_id, patch);
+  if (!changed.has_value()) {
+    return base::unexpected(changed.error());
+  }
+  if (changed.value()) {
     Save();
-    // The rows move between the two clu.db files now; Local State must not wait out its 10 s commit interval, or a
-    // crash inside it leaves the registry naming the old profile for rows that have left it.
-    if (PrefService* local_state = LocalState()) {
-      local_state->CommitPendingWrite();
-    }
     PushSpaces();
   }
   return base::ok();
@@ -506,12 +625,7 @@ base::expected<void, SpacesError> CluSpacesService::ReorderSpace(
     return base::unexpected(changed.error());
   }
   if (changed.value()) {
-    Save();
-    // The rows move between the two clu.db files now; Local State must not wait out its 10 s commit interval, or a
-    // crash inside it leaves the registry naming the old profile for rows that have left it.
-    if (PrefService* local_state = LocalState()) {
-      local_state->CommitPendingWrite();
-    }
+    SaveNow();
     PushSpaces();
   }
   return base::ok();
@@ -523,10 +637,48 @@ base::expected<std::string, SpacesError> CluSpacesService::DeleteSpace(
   base::expected<std::string, SpacesError> fallback =
       list_.DeleteSpace(space_id);
   if (fallback.has_value()) {
-    Save();
+    SaveNow();
     PushSpaces();
   }
   return fallback;
+}
+
+base::expected<std::string, SpacesError> CluSpacesService::DeleteSpaceWithUndo(
+    std::string_view space_id) {
+  const std::string id(space_id);
+  base::expected<std::string, SpacesError> fallback = DeleteSpace(id);
+  if (fallback.has_value()) {
+    for (const auto& [profile_id, model] : models_) {
+      model->NoteSpaceDeleted(id);
+    }
+  }
+  return fallback;
+}
+
+void CluSpacesService::RestoreSpace(const std::string& space_id,
+                                    base::OnceCallback<void(bool)> done) {
+  EnsureLoaded();
+  if (!list_.RestoreSpace(space_id).has_value()) {
+    std::move(done).Run(false);
+    return;
+  }
+  SaveNow();
+  PushSpaces();
+  const SpaceEntry* space = list_.FindSpace(space_id);
+  CluModelService* model = space ? LoadedModel(space->profile_id) : nullptr;
+  if (!model) {
+    std::move(done).Run(space != nullptr);
+    return;
+  }
+  model->RestoreSpaceRows(space_id, std::move(done));
+}
+
+void CluSpacesService::FlushToDisk() {
+  FlushRegistry();
+  const auto models = models_;
+  for (const auto& [profile_id, model] : models) {
+    model->WriteWaitingChanges();
+  }
 }
 
 base::expected<void, SpacesError> CluSpacesService::SetSpaceProfile(
@@ -539,12 +691,7 @@ base::expected<void, SpacesError> CluSpacesService::SetSpaceProfile(
     return base::unexpected(changed.error());
   }
   if (changed.value()) {
-    Save();
-    // The rows move between the two clu.db files now; Local State must not wait out its 10 s commit interval, or a
-    // crash inside it leaves the registry naming the old profile for rows that have left it.
-    if (PrefService* local_state = LocalState()) {
-      local_state->CommitPendingWrite();
-    }
+    SaveNow();
     PushSpaces();
   }
   return base::ok();
@@ -581,6 +728,7 @@ void CluSpacesService::AttachModel(const base::FilePath& profile_path,
   std::string profile_id;
   if (const ProfileEntry* known = list_.FindProfileByDir(dir)) {
     profile_id = known->id;
+    ReconcileSpaces(profile_id, *model);
   } else {
     profile_id =
         list_.AdoptProfile(model->profile_id(), dir, EntriesOf(model->spaces()));
@@ -591,11 +739,42 @@ void CluSpacesService::AttachModel(const base::FilePath& profile_path,
   }
   model->SetProfileId(profile_id);
   if (!models_.contains(profile_id)) {
+    // A crash in the middle of a move to another profile left its rows in both.
+    for (const auto& [other_id, other] : models_) {
+      other->EndMovesTo(*model);
+      model->EndMovesTo(*other);
+    }
     models_[profile_id] = model;
+    // One service for the whole process: it outlives every model.
+    model->SetSpaceRestorer(base::BindRepeating(&CluSpacesService::RestoreSpace,
+                                                base::Unretained(this)));
     model_observations_.AddObservation(model);
   }
-  Save();
+  SaveNow();
   PushSpaces();
+}
+
+void CluSpacesService::ReconcileSpaces(const std::string& profile_id,
+                                       CluModelService& model) {
+  std::vector<SpaceRow> lost;
+  const std::vector<SpaceRow> mirrored = model.spaces();
+  for (const SpaceRow& row : mirrored) {
+    // Without rows there is nothing to bring back: it is the "Home" an older Rio's clu.db made for itself, or a
+    // profile's last space, whose mirror stays when it leaves (CluModelService::SetSpaces()).
+    if (list_.FindSpace(row.id) || !model.HasSpaceRows(row.id)) {
+      continue;
+    }
+    if (list_.WasDeleted(row.id)) {
+      // The delete reached Local State and not clu.db: it ends here, in the archive, as the user asked.
+      model.DeleteSpaceRows(row.id);
+    } else {
+      lost.push_back(row);
+    }
+  }
+  if (list_.AdoptSpaces(profile_id, EntriesOf(lost))) {
+    LOG(WARNING) << "clu: spaces only clu.db knew came back ("
+                 << lost.size() << ")";
+  }
 }
 
 void CluSpacesService::OnModelShuttingDown(CluModelService* model) {

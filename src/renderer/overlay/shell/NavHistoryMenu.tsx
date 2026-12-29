@@ -1,4 +1,4 @@
-// Back and forward history menu (docs/plan/01-shell.md F7), surface nav-history: up to 15 entries of the
+// Back and forward history menu, surface nav-history: up to 15 entries of the
 // tab's history in that direction, nearest first, each with its favicon or a letter glyph. Picking one calls
 // nav.goToIndex. Opened by main under the long-pressed or right-clicked button; light-dismiss, Esc closes.
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react'

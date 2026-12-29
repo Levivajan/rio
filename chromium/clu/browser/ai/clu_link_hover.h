@@ -9,7 +9,7 @@ namespace content {
 class WebContents;
 }  // namespace content
 
-// The link under the pointer in a page (Chromium's status bubble URL), for hover previews (docs/chromium/parity-ai.md).
+// The link under the pointer in a page (Chromium's status bubble URL), for hover previews.
 // BrowserWebContentsDelegate::UpdateTargetURL calls OnTargetUrl (patch
 // chrome-browser-ui-browser_web_contents_delegate-browser_web_contents_delegate.cc); Clu's window side sets the
 // handler (clu_link_hover.cc, in //clu/browser/ai, which the window side links into the same binary).

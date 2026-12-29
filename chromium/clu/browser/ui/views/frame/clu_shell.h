@@ -12,18 +12,23 @@
 #include <vector>
 
 #include "base/callback_list.h"
+#include "base/functional/callback.h"
 #include "base/memory/raw_ptr.h"
+#include "base/memory/weak_ptr.h"
 #include "base/observer_list.h"
 #include "base/observer_list_types.h"
 #include "base/scoped_multi_source_observation.h"
 #include "base/scoped_observation.h"
+#include "base/time/time.h"
 #include "base/timer/timer.h"
+#include "base/values.h"
 #include "clu/browser/ui/views/frame/clu_layout.h"
 #include "content/public/browser/web_contents_delegate.h"
 #include "third_party/skia/include/core/SkRegion.h"
 #include "ui/base/accelerators/accelerator.h"
 #include "ui/base/interaction/element_identifier.h"
 #include "ui/base/unowned_user_data/scoped_unowned_user_data.h"
+#include "ui/color/color_provider_key.h"
 #include "ui/gfx/geometry/rect.h"
 #include "ui/views/controls/webview/unhandled_keyboard_event_handler.h"
 #include "ui/views/view_observer.h"
@@ -39,6 +44,10 @@ class BrowserContext;
 class WebContents;
 }  // namespace content
 
+namespace ui {
+class Layer;
+}  // namespace ui
+
 namespace views {
 class FocusManager;
 class View;
@@ -48,6 +57,8 @@ class WebView;
 namespace clu {
 
 class TitlebarRevealWatch;
+enum class LivePreviewDay;
+struct KeptLivePreview;
 
 class CluAnchorView;
 class CluPeekView;
@@ -55,7 +66,7 @@ class CluPeekView;
 DECLARE_ELEMENT_IDENTIFIER_VALUE(kCluFrameWebViewElementId);
 DECLARE_ELEMENT_IDENTIFIER_VALUE(kCluOverlayWebViewElementId);
 
-// One normal window's Clu shell (docs/chromium/PLAN.md 1.3): the sidebar and focus-mode state and the shell layout
+// One normal window's Clu shell: the sidebar and focus-mode state and the shell layout
 // computed from it, the frame WebUI view under the page card, the top overlay widget over the window, and the anchor
 // view native bubbles hang from. The window's BrowserViewCluLayoutImpl owns it, so it lives exactly as long as the
 // Clu layout of that window. It is registered on the window, so CluShell::From(browser) finds it.
@@ -84,6 +95,8 @@ class CluShell : public content::WebContentsDelegate,
     // Whether RunCommand(id) would run something now: the main menu enables the item, and the command bar lists
     // the palette row, only then.
     virtual bool CanRunCommand(std::string_view id) = 0;
+    // True when the shown page's reloads skip the cache (its site has Refresh Without Cache on).
+    virtual bool ReloadsWithoutCache() = 0;
     // A page command (nav.*, find.*, zoom.*) for the window's Peek while it takes page commands: nullopt when there
     // is none, so Chromium runs it on the active tab; else whether it would run (`run` false) or ran.
     virtual std::optional<bool> PeekPageCommand(std::string_view id,
@@ -91,6 +104,10 @@ class CluShell : public content::WebContentsDelegate,
     // The site controls popover for the active page, hanging from `anchor` (frame WebUI coordinates): a split
     // pane's toolbar opens it as the URL pill's glyph does.
     virtual void OpenSiteControls(const gfx::Rect& anchor) = 0;
+    // A mouse event on the under-peek overlay (the Peek's scrim, card frame, summary strip and rail) before its
+    // renderer sees it; true when the Peek took it.
+    virtual bool PreHandlePeekChromeMouseEvent(
+        const blink::WebMouseEvent& event) = 0;
   };
 
   class Observer : public base::CheckedObserver {
@@ -109,7 +126,7 @@ class CluShell : public content::WebContentsDelegate,
   // Null when `browser` is not a normal window with the Clu layout.
   static CluShell* From(BrowserWindowInterface* browser);
 
-  // ---- Mini window and Peek (docs/chromium/m6.md) -------------------------------------------------------------------
+  // ---- Mini window and Peek -------------------------------------------------------------------
 
   // While one lives, a popup window being made is Clu's Mini window: it gets
   // the Clu layout in Mini mode (its toolbar over one page, no sidebar), the
@@ -123,6 +140,19 @@ class CluShell : public content::WebContentsDelegate,
     ~ScopedCreatingMiniWindow();
   };
   bool is_mini() const { return mini_; }
+  // While one lives, a normal window being made is a Blank Window: the main layout, with tabs that belong to no space
+  // (CluWindowState::is_blank()).
+  class ScopedCreatingBlankWindow {
+   public:
+    ScopedCreatingBlankWindow();
+    ScopedCreatingBlankWindow(const ScopedCreatingBlankWindow&) = delete;
+    ScopedCreatingBlankWindow& operator=(const ScopedCreatingBlankWindow&) =
+        delete;
+    ~ScopedCreatingBlankWindow();
+  };
+  bool is_blank() const { return blank_; }
+  // The launch brings a Blank Window back (space_actions::ComesBackBlank()), before the window has any state.
+  void MarkBlank() { blank_ = true; }
   // The Mini window's confirm strip pushes its page down (MiniPageRect).
   void SetMiniConfirming(bool confirming);
 
@@ -130,6 +160,13 @@ class CluShell : public content::WebContentsDelegate,
   // (CluPeekView). Shown only while a Peek is open or closing.
   CluPeekView* EnsurePeekView();
   CluPeekView* peek_view() { return peek_view_; }
+  // While Reader shows in a Peek, the under-peek overlay holds the keys: they reach this handler before the window's
+  // accelerators, so the Peek's page commands act on the Peek page (CluPeek::HandleReaderKey).
+  using UnderPeekKeyHandler =
+      base::RepeatingCallback<bool(const input::NativeWebKeyboardEvent&)>;
+  void SetUnderPeekKeyHandler(UnderPeekKeyHandler handler) {
+    under_peek_keys_ = std::move(handler);
+  }
   void SetPeekShown(bool shown);
   bool peek_shown() const { return peek_shown_; }
   // OverlaySlotOf() for the under-peek overlay's contents.
@@ -143,9 +180,21 @@ class CluShell : public content::WebContentsDelegate,
     gfx::Rect rect;
   };
   std::vector<PaneRect> SplitPaneRects();
+  // Puts `contents` in pane `index` of Chromium's split on screen when that
+  // pane holds no page or another one. Chromium fills its panes only as the
+  // active tab or the split changes, never when a replacing discard swaps a
+  // background pane's page.
+  void ShowSplitPage(content::WebContents* contents, size_t index);
   // The layout hands over the window's MultiContentsView; pane moves notify the
   // observers.
   void SetMultiContentsView(MultiContentsView* view);
+  // The chrome set the frame wears for the active space's tint
+  // (shell.setChrome). The two-pane split's pill takes it, so it matches the
+  // frame's pill for 3 and 4 panes.
+  void SetSplitChrome(ui::ColorProviderKey::ColorMode chrome);
+  std::optional<ui::ColorProviderKey::ColorMode> split_chrome() const {
+    return split_chrome_;
+  }
 
   // A split of 3 or 4 panes, which Chromium's two-pane split cannot
   // show: `panes` in pane order, `active` the index of the page in
@@ -195,18 +244,29 @@ class CluShell : public content::WebContentsDelegate,
   // its minimum room. 0 goes back to kLibraryWidth.
   void SetLibraryWidth(int width);
   void ResetSidebarWidth();
-  // M8: a new window starts with the sidebar width and hidden state the last window left (shell.lastSidebarWidth,
-  // F5 and F13), without a tween.
+  // A new window starts with the sidebar width and hidden state the last window left (shell.lastSidebarWidth),
+  // without a tween.
   void RestoreSidebar(double width, bool hidden);
 
   // Called by the layout before each pass with the browser view's client area size and whether the window is in full
   // screen. A size change ends a running tween at its target.
   void UpdateForLayout(const gfx::Size& content_size, bool fullscreen);
 
-  // In the window's own full screen, the height the bar macOS slides down at the screen's top covers at the
-  // window's top (windows[id].shell.titlebarReveal): the frame moves its top row down by it. 0 otherwise.
-  int titlebar_reveal() const { return titlebar_reveal_; }
-  void SetTitlebarReveal(int covered);
+  // In the window's own full screen, how far the frame moves its top row down while macOS's bar shows at
+  // the screen's top, so the window buttons on the clear bar sit in the row (windows[id].shell.titlebarReveal). 0
+  // otherwise. `bar_bottom` is how far the bar reaches below the window's top; with the sidebar hidden or in focus
+  // mode the page card moves down by exactly that (ChromeState::titlebar_cover).
+  int titlebar_reveal() const { return chrome_.titlebar_reveal; }
+  int titlebar_cover() const { return chrome_.titlebar_cover; }
+  void SetTitlebarReveal(int covered, int bar_bottom);
+  // The hidden sidebar shows as the floating sidebar (CluWindowSidebarPeek), whose row holds the window buttons
+  // on the revealed bar: the card then moves down by the row shift alone (ChromeState::sidebar_peeking).
+  void SetSidebarPeeking(bool peeking);
+  bool sidebar_peeking() const { return chrome_.sidebar_peeking; }
+  // While this window shows in `host`'s full screen (JoinFullScreenOf()), its top row follows the bar macOS
+  // slides down over `host`, as in its own full screen, and a page's full screen fills the window. Null ends it: a
+  // page's or an extension's full screen in the window ends with it, and its FullscreenController completes.
+  void FollowFullScreenOf(views::Widget* host);
 
   // The layout the frame WebUI draws (windows[id].shell.layout).
   const ShellLayout& layout() const { return layout_; }
@@ -220,7 +280,7 @@ class CluShell : public content::WebContentsDelegate,
 
   views::WebView* frame_view() { return frame_view_; }
   CluAnchorView* anchor_view() { return anchor_view_; }
-  // Extension popups hang from the action button the user clicked (M7): `rect` in frame WebUI coordinates, the
+  // Extension popups hang from the action button the user clicked: `rect` in frame WebUI coordinates, the
   // client area's. Until a button is clicked they use anchor_view().
   CluAnchorView* extension_anchor_view() { return extension_anchor_view_; }
   const std::optional<gfx::Rect>& extension_anchor_rect() const {
@@ -231,7 +291,7 @@ class CluShell : public content::WebContentsDelegate,
   void SetExtensionAnchorRect(const std::string& id, const gfx::Rect& rect);
   // The view `id`'s popup hangs from now.
   views::View* ExtensionPopupAnchorFor(const std::string& id);
-  // Chromium's downloads bubble hangs from the sidebar's downloads button while it shows (docs/chromium/fixes.md):
+  // Chromium's downloads bubble hangs from the sidebar's downloads button while it shows:
   // the frame reports the button's rect in frame WebUI coordinates, none while the button is not there.
   CluAnchorView* downloads_anchor_view() { return downloads_anchor_view_; }
   void SetDownloadsButtonRect(const std::optional<gfx::Rect>& rect);
@@ -249,7 +309,7 @@ class CluShell : public content::WebContentsDelegate,
   // surface is open in it. `focus` false shows it without taking focus (the
   // split drop preview during a sidebar drag). `rect`, in window coordinates,
   // shrinks it to that part of the window, so the rest takes clicks (the tweak
-  // editor beside the page, docs/chromium/fixes.md).
+  // editor beside the page).
   void ShowOverlay(bool focus = true,
                    const std::optional<gfx::Rect>& rect = std::nullopt);
   void HideOverlay();
@@ -283,16 +343,87 @@ class CluShell : public content::WebContentsDelegate,
     return slot >= 0 && slot < kPassiveSlots ? passive_[slot].rect
                                              : gfx::Rect();
   }
-  // The hover card's live view of a site's compact page (LivePreviewUrl()), laid over the card at `rect`
-  // (window coordinates) with the card's corners. Its own page in `context`, the hovered tab's profile, so the tab's
-  // sign-in applies and the tab itself never navigates. The same URL and profile only move it; hiding closes it.
-  // `user_agent` (LivePreviewUserAgent()) applies to that page alone, so the site serves its narrow view.
+  // No caller since the Calendar card draws its day itself (its pages never show); the placement path
+  // below stays until a compile removes it with the browser tests' show checks.
+  // The hover card's live view of a site's page (LivePreviewUrl()), laid over the card at `rect` (window coordinates)
+  // with the card's corners. Its own page in `context`, the hovered tab's profile, so the tab's sign-in applies and
+  // the tab itself never navigates. An empty `viewport` sizes the page to the card; else the page lays out at
+  // `viewport` and the card shows its top left (LivePreviewViewport()). One page per Calendar account
+  // (LivePreviewPageKey(), up to kLivePreviewKeptPages), kept after the card closes and rendering while hidden. It
+  // shows only once the day grid script found the companion's day grid on its current document and scrolled it to the
+  // current hour again, and once the card has grown in (OnLivePreviewCardGrow()); until then the card is its bare
+  // frame. Another view or a new day loads in the same page. A page whose checks give up while the card is open tells
+  // the window state (SetOnLivePreviewChange()), which turns the card plain (IsLivePreviewPlain()). `grown` is the
+  // plain card turning into the day view in place: it does not grow, and its page, ready and just answered, lands in
+  // this task.
   void ShowLivePreview(content::BrowserContext* context,
                        const GURL& url,
                        const gfx::Rect& rect,
-                       const std::string& user_agent);
+                       const gfx::Size& viewport,
+                       bool grown);
+  // The open card's grow animation started (tabs.hover `growing` from the overlay): its page lands
+  // kLivePreviewCardGrow later.
+  void OnLivePreviewCardGrow();
+  // A new local day (CluWindowState::OnCalendarDay()): every kept page that drew on an earlier day loads again in
+  // place, hidden until its new document is ready.
+  void RefreshLivePreviews();
+  // The day events script found the kept page of account `key` (LivePreviewPageKey()) showing another
+  // day than the account's today on its document `document` (its navigation id): while it still shows that document,
+  // it loads again in place (LivePreviewStaleReloadDue()).
+  void ReloadStaleLivePreview(std::string_view key, int64_t document);
+  // The kept day page of `live_url`'s account once its day grid drew today (never a page shown only
+  // through the fallback) and it may show, else null. A Calendar row whose tab sleeps reads its next event there
+  // (CalendarLineSourceOf()).
+  content::WebContents* ReadyLivePreviewPage(std::string_view live_url);
+  // The kept day page of `live_url`'s account in `context` once it is ready today on a document that may
+  // show, by its day grid or through the fallback, else null. The Calendar card reads today's events there. `grid` is
+  // set to whether its day grid drew (LivePreviewReadiness::grid()), so a day with no chips is known empty.
+  content::WebContents* DrawnLivePreviewPage(content::BrowserContext* context,
+                                             std::string_view live_url,
+                                             bool* grid);
+  // Whether `live_url`'s account's kept page in `context` is on a page Google sent it to instead
+  // (LivePreviewElsewhere(): signed out, redirected). Its card then forgets the day it knew.
+  bool LivePreviewPageElsewhere(content::BrowserContext* context,
+                                std::string_view live_url);
+  // A pinned Calendar row whose tab sleeps gets its next event without a hover. The window state
+  // asks for its account's kept page here (the same page the card shows, laid out at `viewport`), which builds it
+  // hidden in the background if the account has none and the kept pages leave room (kLivePreviewKeptPages). It
+  // renders while hidden (a hidden capture), as the card's pages do, so Calendar draws its chips. An account's page
+  // that failed or never became ready tries again as a hover would, after LivePreviewRetryDelay().
+  void KeepLivePreviewPage(content::BrowserContext* context,
+                           const GURL& url,
+                           const gfx::Size& viewport);
+  // A Calendar card opened for `live_url`: its account's day page gets ready behind it, hidden (built at
+  // `viewport`, loaded or checked again, or kept while its checks run). The window state's change callback reads the
+  // page's events once it is ready.
+  void PrepareLivePreview(content::BrowserContext* context,
+                          const GURL& url,
+                          const gfx::Size& viewport);
+  // Runs each time a kept page becomes ready (ReadyLivePreviewPage() may answer it now, and a plain card may become
+  // the day view), and each time a kept page's checks give up before it became ready (KeepLivePreviewPage() may retry
+  // it now, and the open card becomes plain).
+  void SetOnLivePreviewChange(base::RepeatingClosure callback) {
+    on_live_preview_change_ = std::move(callback);
+  }
+  // The live view's corner radius: the preview card's 13.5 pt corners, less the card's
+  // 1 pt hairline the page sits inside.
+  static constexpr float kLivePreviewCornerRadius = 12.5f;
+  // Tests: the size the live view's page lays out at.
+  gfx::Size live_preview_viewport_for_testing() const;
   void HideLivePreview();
+  // Tests: the page the card shows (or last showed).
   content::WebContents* live_preview_contents_for_testing();
+  // Tests: whether the live view is on screen (it waits for its page to load and draw).
+  bool live_preview_shown_for_testing() const;
+  // Tests: the pages kept for the card, and those on screen.
+  size_t live_preview_pages_for_testing() const { return live_pages_.size(); }
+  std::vector<content::WebContents*> live_preview_visible_for_testing();
+  // Tests: the kept page of `live_url`'s account, shown or not, or null.
+  content::WebContents* live_preview_page_for_testing(std::string_view live_url);
+  // Tests: whether the kept page of `live_url`'s account gave up on its current document (LivePreviewReadiness).
+  bool live_preview_gave_up_for_testing(std::string_view live_url);
+  // Tests: the kept page drew on `day` (a local midnight), as if the date had changed since.
+  void set_live_preview_day_for_testing(base::Time day);
   // The overlay slot `contents` hosts: -1 for the top overlay, kUnderPeekSlot
   // for the under-peek overlay, 0..3 for a passive one, nullopt for anything
   // else.
@@ -302,6 +433,17 @@ class CluShell : public content::WebContentsDelegate,
   // card alone.
   void SetPageShown(bool shown);
   bool page_shown() const { return page_shown_; }
+  // The pages' opacity, 0 to 1: a space swipe fades the page out with the fingers and back with
+  // a spring back, and holds a page it switched to out of sight until it has painted. Over `fade` when it is not zero.
+  // Never below kHiddenPageOpacity.
+  void SetPageOpacity(float opacity, base::TimeDelta fade = base::TimeDelta());
+  // The pages' opacity out of sight. Never exactly 0: cc stops drawing a layer at 0 (EffectTree::UpdateIsDrawn), and
+  // after 3 undrawn frames viz throttles that page's renderer to about one BeginFrame a second, which slowed the very
+  // paint a held page waits for. 1/1024 moves no 8-bit color by more than a quarter of a step.
+  static constexpr float kHiddenPageOpacity = 1.f / 1024;
+  float page_opacity() const { return page_opacity_; }
+  // Tests: the lowest opacity among the page layers, as drawn now (page_opacity() is the value asked for).
+  float PageLayerOpacityForTesting();
 
   Client* client() { return client_.get(); }
   void SetClient(std::unique_ptr<Client> client);
@@ -325,6 +467,9 @@ class CluShell : public content::WebContentsDelegate,
                            const input::NativeWebKeyboardEvent& event) override;
   bool HandleContextMenu(content::RenderFrameHost& render_frame_host,
                          const content::ContextMenuParams& params) override;
+  // The under-peek overlay's presses go to the Peek first (Client::PreHandlePeekChromeMouseEvent).
+  bool PreHandleMouseEvent(content::WebContents* source,
+                           const blink::WebMouseEvent& event) override;
   // The frame WebUI's app-region: drag areas (it opts in when it is made): the sidebar's empty space, the strip over
   // the page card. Kept in frame WebUI coordinates for IsWindowDragArea().
   void DraggableRegionsChanged(
@@ -337,8 +482,8 @@ class CluShell : public content::WebContentsDelegate,
   // screen.
   bool IsWindowDragArea(const gfx::Point& point);
 
-  // ui::AcceleratorTarget: every chord of the docs/PLAN.md 8 key table (main variant), registered on the window's
-  // focus manager, which the overlay widgets share (docs/chromium/m5.md section 1).
+  // ui::AcceleratorTarget: every chord of the key table (main variant), registered on the window's
+  // focus manager, which the overlay widgets share.
   // - Reserved chords (route router, and Next and Previous Space) are high-priority accelerators. Mac runs them
   //   before a focused page sees the key (ChromeCommandDispatcherDelegate's prePerformKeyEquivalent), and
   //   BrowserView::PreHandleKeyboardEvent() does on every other path. They are always consumed, even when the
@@ -356,10 +501,12 @@ class CluShell : public content::WebContentsDelegate,
     // The chord stands for a Chromium command (Cmd+Shift+T is IDC_RESTORE_TAB): when Clu declines it, the key goes
     // on to Chromium's own command instead of being consumed.
     bool chromium_command = false;
+    // A row's own key: declined where the row is not (another profile's window), it goes on even when reserved.
+    bool declines_on = false;
   };
   // The chords and their command table ids, from the generated table with the
   // user's custom shortcuts (clu_shortcuts.h): the main variant, or with `mini`
-  // the Mini window's (docs/PLAN.md 8 "Mini variant").
+  // the Mini window's (the Mini variant).
   static std::vector<KeyBinding> KeyBindings(bool mini = false);
   // Tests: once RecordKeysForTesting() ran, the command ids the key table ran, in order. With `record_only`, a chord
   // records its id and answers as it would (handled when reserved or runnable) without running, so a test can walk
@@ -397,7 +544,12 @@ class CluShell : public content::WebContentsDelegate,
   // Draws the tween at `now_ms` (fractional milliseconds since the Unix epoch, the frame WebUI's Date.now() clock).
   void StepTween(double now_ms);
   void StopTween();
+  // Lays the card out again for a changed bar or floating sidebar, at once; a running sidebar tween keeps its start
+  // and duration and lands at the new target.
+  void RelayoutForTitlebar();
   void NotifyChanged(bool urgent);
+  // The page views' layers SetPageOpacity() fades.
+  std::vector<ui::Layer*> PageLayers();
   void CreateOverlay();
   void CreatePassiveOverlays();
   void UpdateOverlayBounds();
@@ -412,10 +564,13 @@ class CluShell : public content::WebContentsDelegate,
   const raw_ptr<views::View> browser_view_;
 
   const bool mini_;
+  bool blank_;
   bool mini_confirming_ = false;
   raw_ptr<CluPeekView> peek_view_ = nullptr;
+  UnderPeekKeyHandler under_peek_keys_;
   bool peek_shown_ = false;
   raw_ptr<MultiContentsView> multi_contents_view_ = nullptr;
+  std::optional<ui::ColorProviderKey::ColorMode> split_chrome_;
   // SetExtraPanes: the panes in order and one hosted view per pane (null at the
   // active index). The views are children of the browser view.
   std::vector<raw_ptr<content::WebContents>> extra_panes_;
@@ -430,7 +585,10 @@ class CluShell : public content::WebContentsDelegate,
   ShellLayout layout_;
   // Follows the full-screen titlebar's reveal while the window is in its own full screen.
   std::unique_ptr<TitlebarRevealWatch> titlebar_watch_;
-  int titlebar_reveal_ = 0;
+  // The full-screen window this one joined, whose bar `titlebar_watch_` follows.
+  base::WeakPtr<views::Widget> joined_host_;
+  // Relayouts the joined window when a page's full screen starts or ends in it (no window change runs one).
+  base::CallbackListSubscription joined_fullscreen_subscription_;
   gfx::Rect shown_page_rect_;
   std::optional<SidebarAnim> anim_;
   // Steps the tween on the window compositor's frames (clu_shell.cc).
@@ -466,11 +624,63 @@ class CluShell : public content::WebContentsDelegate,
     gfx::Rect rect;
   };
   std::array<Passive, kPassiveSlots> passive_;
-  std::unique_ptr<views::Widget> live_preview_widget_;
-  raw_ptr<views::WebView> live_preview_view_ = nullptr;
+  // The card's kept pages, one per account, most recently built last.
+  class LivePage;
+  LivePage* FindLivePage(std::string_view key);
+  LivePage* BuildLivePage(content::BrowserContext* context,
+                          const GURL& url,
+                          const gfx::Size& viewport,
+                          const std::string& key);
+  void CaptureLivePage(LivePage* page);
+  // The kept page as NextLivePreviewStep() reads it.
+  KeptLivePreview KeptLivePage(LivePage* page);
+  // A hover's step for `url`'s account page (NextLivePreviewStep()): builds, loads or checks it again, or keeps it, in
+  // `context`; makes it the card's account. Returns the page.
+  LivePage* PrepareLivePage(content::BrowserContext* context,
+                            const GURL& url,
+                            const gfx::Size& viewport);
+  // A background page that failed or never became ready loads or checks again (kLoad, kCheck).
+  void RetryLivePage(LivePage* page);
+  // Loads `url` in `page`, hidden until its new document passes the readiness checks.
+  void LoadLivePage(LivePage* page, const GURL& url);
+  void CloseLivePages(std::string_view key);
+  // Hides `page` and polls its current document until the day grid script finds the companion's day grid on it
+  // (or, past the fallback, the page drawn).
+  void StartLivePageChecks(LivePage* page);
+  void CheckLivePage(LivePage* page);
+  void OnLivePageHeader(LivePage* page, LivePreviewDay day);
+  // The day grid script run again on a ready page before it shows again (it scrolls to the current hour).
+  void RetrimLivePage(LivePage* page);
+  void OnLivePageRetrim(LivePage* page, LivePreviewDay day);
+  // While the card shows a page ready only through the fallback whose checks ended, its day grid
+  // script runs again every kLivePreviewRecheckEvery until the grid draws (LivePreviewReadiness::Rechecks()).
+  void RecheckLivePreview();
+  // `page` became ready by its day grid: today's, and the window state reads a sleeping row's line from it.
+  void OnLivePageGrid(LivePage* page);
+  void OnLivePageNewDocument(LivePage* page);
+  void OnLivePageGone(LivePage* page);
+  void HideLivePage(LivePage* page);
+  // Whether the open card is `page`'s account's.
+  bool OnLiveCard(const LivePage* page) const;
+  // Hides every page but the one the open card shows; posted after that one shows, never in the same task.
+  void HideOtherLivePages();
+  void PlaceLivePreview();
+  // Closes every live page: the window closing.
+  void CloseLivePreview();
+  std::vector<std::unique_ptr<LivePage>> live_pages_;
+  // Account keys, most recently hovered first (UseLivePreviewKey()).
+  std::vector<std::string> live_preview_recent_;
+  // The account the card shows, or last showed.
+  std::string live_preview_key_;
   gfx::Rect live_preview_rect_;
-  GURL live_preview_url_;
+  // When the open card opened, and when the overlay reported its grow started (LivePreviewPlaceDelay()).
+  base::TimeTicks live_preview_opened_at_;
+  base::TimeTicks live_preview_grow_at_;
+  base::OneShotTimer live_preview_place_timer_;
+  base::RepeatingTimer live_preview_recheck_timer_;
+  base::RepeatingClosure on_live_preview_change_;
   bool page_shown_ = true;
+  float page_opacity_ = 1.f;
   raw_ptr<views::FocusManager> focus_manager_ = nullptr;
   // The chords this shell registered (one with a high-priority handler from an extension is left to it).
   std::vector<KeyBinding> bindings_;
@@ -484,6 +694,7 @@ class CluShell : public content::WebContentsDelegate,
   base::ScopedObservation<views::Widget, views::WidgetObserver>
       browser_widget_observation_{this};
   ui::ScopedUnownedUserData<CluShell> scoped_unowned_user_data_;
+  base::WeakPtrFactory<CluShell> live_preview_weak_factory_{this};
 };
 
 }  // namespace clu

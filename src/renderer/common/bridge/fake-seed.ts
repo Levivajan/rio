@@ -27,14 +27,14 @@ const TABS: TabSeed[] = [
   { n: 1, url: 'https://mail.example.com/inbox', title: 'Inbox (3)', space: null, section: 'favorite' },
   { n: 2, url: 'https://calendar.example.com/week', title: 'Calendar, week of Nov 2', space: null, section: 'favorite' },
   { n: 3, url: 'https://notes.example.org/', title: 'Notes', space: null, section: 'favorite' },
-  { n: 4, url: 'https://music.example.net/now', title: 'Now playing', space: null, section: 'favorite', extra: { audible: true, mediaPlaying: true } },
+  { n: 4, url: 'https://music.example.net/now', title: 'Now playing', space: null, section: 'favorite', extra: { audible: true, mediaPlaying: true, mediaActions: ['previous', 'next'], mediaPosition: { positionMs: 61_000, durationMs: 214_000, rate: 0, at: 0 } } },
   { n: 10, url: 'https://tracker.example.com/board', title: 'Roadmap board', space: 'home', section: 'pinned' },
   { n: 11, url: 'https://docs.example.com/spec/clu-sidebar', title: 'Sidebar spec, draft 4', space: 'home', section: 'pinned', extra: { parentId: null } },
   { n: 12, url: 'https://design.example.com/file/frame', title: 'Frame WebUI mocks', space: 'home', section: 'pinned' },
   { n: 13, url: 'https://wiki.example.org/chromium/mojo', title: 'Mojo bindings in WebUI', space: 'home', section: 'pinned' },
   { n: 20, url: 'https://news.example.com/', title: 'Morning headlines', space: 'home', section: 'today' },
   { n: 21, url: 'https://code.example.com/clu/pull/412', title: 'feat(chromium): M2 bridge layer by a long-titled author who writes long titles', space: 'home', section: 'today' },
-  { n: 22, url: 'https://video.example.net/watch?v=42', title: 'Conference talk: browsers in 2026', space: 'home', section: 'today', extra: { audible: true, mediaPlaying: true } },
+  { n: 22, url: 'https://video.example.net/watch?v=42', title: 'Conference talk: browsers in 2026', space: 'home', section: 'today', extra: { audible: true, mediaPlaying: true, mediaActions: ['pip'] } },
   { n: 23, url: 'https://search.example.com/?q=webui+csp', title: 'webui csp - Search', space: 'home', section: 'today', extra: { loading: true, progress: 0.4 } },
   { n: 24, url: 'https://shop.example.com/cart', title: 'Cart', space: 'home', section: 'today', extra: { muted: true, audible: true } },
   { n: 30, url: 'https://crm.example.com/accounts', title: 'Accounts', space: 'work', section: 'pinned' },
@@ -144,7 +144,7 @@ export function fakeArchive(): ArchiveRow[] {
 }
 
 /**
- * Downloads of the seed's profile, newest first, as Chromium's download manager reports them (docs/chromium/m9.md):
+ * Downloads of the seed's profile, newest first, as Chromium's download manager reports them:
  * one running with a known size, one paused, one finished and one finished but removed from disk.
  */
 export function fakeDownloads(): DownloadState[] {

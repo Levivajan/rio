@@ -1,4 +1,4 @@
-// Profile manager (docs/plan/03-spaces.md "Manage profiles"): a New profile field, then every profile
+// Profile manager: a New profile field, then every profile
 // with Rename and Delete. Delete is disabled with its reason for the default profile and for profiles in use, and
 // asks once inline before it clears the profile's site data.
 import { useState } from 'react'

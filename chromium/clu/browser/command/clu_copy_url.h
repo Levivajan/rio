@@ -9,7 +9,7 @@
 
 class GURL;
 
-// Copy URL and Copy URL as Markdown (04-command F9, PLAN decision 58), with the tracking rules of stripTracking()
+// Copy URL and Copy URL as Markdown, with the tracking rules of stripTracking()
 // in src/shared/url.ts.
 namespace clu {
 

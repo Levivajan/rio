@@ -1,4 +1,4 @@
-// Basic auth dialog (06 2.12). What is typed goes straight to main in prompt.respond and into no state.
+// Basic auth dialog. What is typed goes straight to main in prompt.respond and into no state.
 import { useState } from 'react'
 import { Dialog } from '../../common/Dialog'
 import type { SurfaceProps } from '../core/types'

@@ -9,7 +9,7 @@
 #include "clu/browser/model/clu_tab_repair.h"
 #include "testing/gtest/include/gtest/gtest.h"
 
-// The F8 move rules, depth and cycle checks, dense positions, folder delete, sidebar order and the F9 next-active rule
+// The move rules, depth and cycle checks, dense positions, folder delete, sidebar order and the next-active rule
 // (the cases of src/main/tabs/tabStore.test.ts and nextActive tests in service.test.ts).
 namespace clu {
 namespace {
@@ -281,6 +281,12 @@ TEST_F(CluTabTreeTest, SidebarOrderCountsFavoritesPinnedThenToday) {
             (std::vector<std::string>{fav, p1, t1}));
   EXPECT_EQ(tree_.SidebarOrder(space_, inside),
             (std::vector<std::string>{fav, p1, inside, t1}));
+  // Loaded ones stay too, where that is asked for.
+  const std::string loaded = Pinned(folder);
+  EXPECT_EQ(tree_.SidebarOrder(space_, "", {}, {loaded, t1}),
+            (std::vector<std::string>{fav, p1, loaded, t1}));
+  EXPECT_EQ(tree_.SidebarOrder(space_, inside, {}, {loaded}),
+            (std::vector<std::string>{fav, p1, inside, loaded, t1}));
   // A collapsed Pinned section hides every pinned row but the active one.
   tree_.MutableSpaceState(space_).pinned_collapsed = true;
   EXPECT_EQ(tree_.SidebarOrder(space_, p1),
@@ -314,7 +320,7 @@ TEST_F(CluTabTreeTest, ChangesNameExactlyTheRowsTouched) {
   EXPECT_TRUE(tree_.TakeChanges().empty());
 }
 
-// F9 next active -------------------------------------------------------------------------------------------------
+// Next active -------------------------------------------------------------------------------------------------
 
 TEST_F(CluTabTreeTest, ASpaceLeavesWithItsRowsAndComesBackElsewhereAsItWas) {
   const std::string folder = Folder();
@@ -403,6 +409,36 @@ TEST(CluNextActiveTest, TheRowThatTakesThePlaceThenTheOneAboveThenRecentThenNone
   // A row another window shows is skipped.
   auto not_c = [](std::string_view id) { return id != "c"; };
   EXPECT_EQ(NextActive(list, "b", {}, {}, not_c), "a");
+}
+
+// Duplicate folder and Export to a space: a copy in the profile's ordinary cookies would sign the user out, or in as
+// someone else.
+TEST_F(CluTabTreeTest, CopiesKeepTheContainerInAFolderAndInAnotherSpace) {
+  const std::string container = Id();
+  const std::string folder = Folder();
+  const std::string inner = Folder(folder);
+  NewTab tab;
+  tab.url = "https://client.test/";
+  tab.container_id = container;
+  ASSERT_TRUE(
+      tree_.InsertTab(tab, DropTarget::Pinned(space_, inner, 0), kNow)
+          .has_value());
+  const std::string plain = Pinned(folder);
+
+  const std::string copy = Folder();
+  tree_.CopyPinned(tree_.Children(folder), space_, copy, kNow);
+  tree_.CopyPinned({folder}, other_, std::string(), kNow);
+  ASSERT_EQ(tree_.Pinned(other_).size(), 1u);
+  for (const std::string& at : {copy, tree_.Pinned(other_)[0]}) {
+    const std::vector<std::string> rows = tree_.Children(at);
+    ASSERT_EQ(rows.size(), 2u);
+    const std::vector<std::string> nested = tree_.Children(rows[0]);
+    ASSERT_EQ(nested.size(), 1u);
+    EXPECT_EQ(tree_.Get(nested[0])->url, "https://client.test/");
+    EXPECT_EQ(tree_.Get(nested[0])->container_id, container);
+    EXPECT_EQ(tree_.Get(rows[1])->url, tree_.Get(plain)->url);
+    EXPECT_EQ(tree_.Get(rows[1])->container_id, "");
+  }
 }
 
 }  // namespace

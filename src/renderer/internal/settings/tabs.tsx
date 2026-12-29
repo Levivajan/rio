@@ -1,4 +1,4 @@
-// The app settings window's tabs (docs/chromium/parity-settings.md section 2): icon over label, in toolbar order, with
+// The app settings window's tabs: icon over label, in toolbar order, with
 // 24 pt line icons (a gear, a person, windows, a keyboard, sliders). The hash of the page (`#shortcuts`, from settings.open) picks the tab.
 import type { ReactNode } from 'react'
 import { SETTINGS_TABS, type SettingsTab } from '../../../shared/ipc/data'
@@ -12,7 +12,8 @@ const icon = (children: ReactNode) => (
 export const TAB_LABELS: Record<SettingsTab, string> = {
   general: 'General',
   profiles: 'Profiles',
-  ai: 'AI features',
+  ai: 'New features (beta)',
+  agents: 'Agents',
   links: 'Links',
   shortcuts: 'Shortcuts',
   icon: 'Icon',
@@ -37,6 +38,13 @@ export const TAB_ICONS: Record<SettingsTab, ReactNode> = {
     <>
       <path d="M10 3.5c.5 3.6 2 5.6 6 6.5-4 .9-5.5 2.9-6 6.5-.5-3.6-2-5.6-6-6.5 4-.9 5.5-2.9 6-6.5z" />
       <path d="M17.5 14c.25 1.8 1 2.8 3 3.25-2 .45-2.75 1.45-3 3.25-.25-1.8-1-2.8-3-3.25 2-.45 2.75-1.45 3-3.25z" />
+    </>
+  ),
+  // A pointer beside a prompt's caret for Agents.
+  agents: icon(
+    <>
+      <path d="M9.5 9.5l10 3.6-4.4 1.9-1.9 4.4z" />
+      <path d="M4 5l3 2.5L4 10M10 5h4" />
     </>
   ),
   // Two stacked windows for Links.

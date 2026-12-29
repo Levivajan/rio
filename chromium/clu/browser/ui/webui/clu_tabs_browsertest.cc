@@ -1,11 +1,13 @@
 // Copyright 2026 The Rio Authors. All rights reserved.
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <memory>
 #include <optional>
 #include <set>
 #include <string>
+#include <string_view>
 #include <tuple>
 #include <utility>
 #include <vector>
@@ -19,16 +21,22 @@
 #include "base/run_loop.h"
 #include "base/strings/strcat.h"
 #include "base/strings/string_number_conversions.h"
+#include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
+#include "base/task/sequenced_task_runner.h"
+#include "base/test/bind.h"
 #include "base/test/run_until.h"
+#include "base/test/scoped_run_loop_timeout.h"
 #include "base/test/simple_test_clock.h"
 #include "base/test/test_future.h"
 #include "base/time/time.h"
+#include "base/timer/elapsed_timer.h"
 #include "base/uuid.h"
 #include "base/values.h"
 #include "chrome/app/chrome_command_ids.h"
 #include "chrome/browser/bookmarks/bookmark_model_factory.h"
 #include "chrome/browser/browser_process.h"
+#include "chrome/browser/prefs/session_startup_pref.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/profiles/profile_manager.h"
 #include "chrome/browser/resource_coordinator/tab_lifecycle_unit_external.h"
@@ -40,12 +48,15 @@
 #include "chrome/browser/ui/tabs/tab_enums.h"
 #include "chrome/browser/ui/tabs/tab_model.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
+#include "chrome/common/chrome_isolated_world_ids.h"
 #include "chrome/test/base/in_process_browser_test.h"
 #include "chrome/test/base/ui_test_utils.h"
+#include "chrome/common/pref_names.h"
 #include "clu/browser/commands/clu_command_routes.h"
 #include "clu/browser/model/clu_menu_items.h"
 #include "clu/browser/model/clu_model_service.h"
 #include "clu/browser/model/clu_model_service_factory.h"
+#include "clu/browser/ui/views/frame/clu_live_preview.h"
 #include "clu/browser/ui/views/frame/clu_shell.h"
 #include "clu/browser/ui/views/frame/clu_shell_hooks.h"
 #include "clu/browser/ui/webui/clu_tab_id.h"
@@ -55,29 +66,42 @@
 #include "clu/browser/settings/clu_settings_registry.h"
 #include "clu/browser/ui/webui/clu_gmail_feed.h"
 #include "clu/browser/ui/webui/clu_haptic.h"
+#include "clu/browser/ui/webui/clu_icon_backfill.h"
 #include "clu/browser/ui/webui/clu_live_folders.h"
+#include "clu/browser/ui/webui/clu_overlay_rects.h"
 #include "clu/browser/ui/webui/clu_window_handlers.h"
 #include "clu/browser/ui/webui/clu_window_state.h"
 #include "components/bookmarks/browser/bookmark_model.h"
 #include "components/bookmarks/test/bookmark_test_helpers.h"
 #include "components/input/native_web_keyboard_event.h"
 #include "components/tabs/public/tab_interface.h"
+#include "components/prefs/pref_service.h"
+#include "content/public/browser/favicon_status.h"
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/navigation_entry.h"
+#include "content/public/browser/render_process_host.h"
 #include "content/public/browser/render_widget_host.h"
 #include "content/public/browser/render_widget_host_view.h"
 #include "content/public/browser/web_contents.h"
+#include "content/public/common/result_codes.h"
 #include "content/public/test/browser_test.h"
 #include "content/public/test/browser_test_utils.h"
+#include "content/public/test/content_mock_cert_verifier.h"
 #include "content/public/test/test_navigation_observer.h"
 #include "content/public/test/test_utils.h"
+#include "content/public/test/url_loader_interceptor.h"
 #include "net/base/filename_util.h"
+#include "net/base/net_errors.h"
+#include "net/base/network_change_notifier.h"
 #include "net/dns/mock_host_resolver.h"
 #include "net/http/http_status_code.h"
 #include "net/test/embedded_test_server/embedded_test_server.h"
 #include "net/test/embedded_test_server/http_request.h"
 #include "net/test/embedded_test_server/http_response.h"
+#include "services/network/public/cpp/url_loader_completion_status.h"
 #include "third_party/blink/public/common/input/web_input_event.h"
+#include "third_party/skia/include/core/SkBitmap.h"
+#include "third_party/skia/include/core/SkColor.h"
 #include "third_party/blink/public/common/input/web_mouse_event.h"
 #include "ui/base/accelerators/accelerator.h"
 #include "ui/base/clipboard/clipboard.h"
@@ -88,13 +112,15 @@
 #include "ui/events/base_event_utils.h"
 #include "ui/events/event.h"
 #include "ui/events/keycodes/keyboard_codes.h"
+#include "ui/gfx/codec/png_codec.h"
 #include "ui/gfx/geometry/point.h"
+#include "ui/gfx/geometry/rect.h"
+#include "ui/gfx/geometry/size.h"
 #include "ui/gfx/geometry/vector2d.h"
+#include "ui/views/controls/webview/webview.h"
 #include "url/gurl.h"
 
-// The CluTabs* checks of the M3 "Done when" row (docs/chromium/PLAN.md section 6): docs/PLAN.md 12.5 and 12.6 on
-// Chromium, against real pages in real tab strips, the real frame WebUI, and the handlers the bridge calls. The
-// boxes each test covers are in docs/chromium/acceptance-map.md.
+// Tabs on Chromium, against real pages in real tab strips, the real frame WebUI, and the handlers the bridge calls.
 namespace clu {
 namespace {
 
@@ -134,14 +160,15 @@ mojom::DropTargetPtr Favorite(int index) {
 
 mojom::DropTargetPtr TodayOf(const std::string& space, int index) {
   return mojom::DropTarget::NewToday(
-      mojom::DropTargetToday::New("today", space, index));
+      mojom::DropTargetToday::New("today", space, index, std::nullopt));
 }
 
 mojom::DropTargetPtr PinnedOf(const std::string& space,
                               std::optional<std::string> parent,
                               int index) {
   return mojom::DropTarget::NewPinned(
-      mojom::DropTargetPinned::New("pinned", space, std::move(parent), index));
+      mojom::DropTargetPinned::New("pinned", space, std::move(parent), index,
+                                   std::nullopt));
 }
 
 // Records the privacy flags of the last write (TestClipboard drops them).
@@ -167,6 +194,11 @@ class CluTabsBrowserTest : public InProcessBrowserTest {
  protected:
   void SetUpOnMainThread() override {
     InProcessBrowserTest::SetUpOnMainThread();
+    // Every Google host resolves to the test server, so the Gmail and Calendar rows never reach Google. Here, not in a
+    // test: the host resolver takes no rule once SetUpOnMainThread() returns.
+    host_resolver()->AddRule("*.google.com", "127.0.0.1");
+    // Another site's row (CluTabsOtherSiteRowHasNoLivePreview) is github.com, also served by a test server.
+    host_resolver()->AddRule("github.com", "127.0.0.1");
     embedded_test_server()->ServeFilesFromSourceDirectory("clu/test/data");
     ASSERT_TRUE(embedded_test_server()->Start());
     profile_ = browser()->GetProfile();
@@ -197,6 +229,17 @@ class CluTabsBrowserTest : public InProcessBrowserTest {
   const CluTabTree& tree() { return model().tree(); }
   TabStripModel& strip() { return *browser()->GetTabStripModel(); }
   std::string space() { return window().space_id(); }
+
+  // Google's and GitHub's hosts are on Chromium's HSTS preload list, so an http:// page there is upgraded to https://
+  // and never loads from a plain test server. A TYPE_HTTPS server with this certificate (from the test root, for
+  // `hosts` and for 127.0.0.1, where a test points the Gmail feed) serves them.
+  static net::EmbeddedTestServer::ServerCertificateConfig HttpsCertFor(
+      std::vector<std::string> hosts) {
+    net::EmbeddedTestServer::ServerCertificateConfig cert;
+    cert.dns_names = std::move(hosts);
+    cert.ip_addresses = {net::IPAddress::IPv4Localhost()};
+    return cert;
+  }
 
   virtual GURL Url(const std::string& page) {
     return embedded_test_server()->GetURL(base::StrCat({"/tabs/", page}));
@@ -375,7 +418,8 @@ IN_PROC_BROWSER_TEST_F(CluTabsBrowserTest,
   CallFuture bulk;
   tabs.Bulk(mojom::TabsBulkInput::NewMove(mojom::TabsBulkInputMove::New(
                 std::vector<std::string>{ids[0], ids[1]}, "move",
-                TodayOf(space(), 0), std::nullopt, /*ask=*/true, /*drop=*/true)),
+                TodayOf(space(), 0), std::nullopt, /*ask=*/true, /*drop=*/true,
+                /*tidy=*/std::nullopt)),
             bulk.GetCallback());
   ASSERT_TRUE(IsOk(bulk.Get()));
   EXPECT_EQ(ReorderHapticsForTesting(), before + 2);
@@ -492,15 +536,15 @@ IN_PROC_BROWSER_TEST_F(CluTabsBrowserTest,
   EXPECT_EQ(LivePages(), 0);
   EXPECT_TRUE(window().HasPlaceholderForTesting());
   EXPECT_FALSE(shell().page_shown());
-  // With no row showing, Cmd+W closes the window (F9.2).
+  // With no row showing, Cmd+W closes the window.
   ui_test_utils::BrowserDestroyedObserver destroyed(browser());
   ASSERT_TRUE(chrome::ExecuteCommand(browser(), IDC_CLOSE_TAB));
   destroyed.Wait();
 }
 
-// F9 for a close Clu did not start: a window showing one row keeps a background placeholder, so when that page closes
-// itself the strip never empties (Browser::TabStripEmpty() would close the window). The row is archived and the
-// window shows its empty state.
+// The close rule for a close Clu did not start: a window showing one row keeps a background placeholder, so when that
+// page closes itself the strip never empties (Browser::TabStripEmpty() would close the window). The row is archived
+// and the window shows its empty state.
 IN_PROC_BROWSER_TEST_F(CluTabsBrowserTest,
                        CluTabsAPageThatClosesItselfLeavesTheWindowOpen) {
   while (!window().ActiveRowId().empty()) {
@@ -526,7 +570,7 @@ IN_PROC_BROWSER_TEST_F(CluTabsBrowserTest,
 }
 
 // A page moved into a window without Clu's shell (an extension's chrome.windows.create({tabId, type: 'popup'})) has
-// left Clu: its row closes as F9 says, instead of loading a second page for it later.
+// left Clu: its row closes as usual, instead of loading a second page for it later.
 IN_PROC_BROWSER_TEST_F(CluTabsBrowserTest,
                        CluTabsAPageMovedToAPopupClosesItsRow) {
   const std::string a = Open("a.html");
@@ -777,7 +821,7 @@ IN_PROC_BROWSER_TEST_F(CluTabsBrowserTest, CluTabsOpenInSplitViewFromAPinnedRow)
   }));
 }
 
-// docs/chromium/motion.md: pinning slides the row once (110 ms), its favicon does not
+// Pinning slides the row once (110 ms), its favicon does not
 // fade in again in its new list, a later state push that moves nothing starts no motion, and once the slide is done
 // nothing in the sidebar animates at rest.
 IN_PROC_BROWSER_TEST_F(CluTabsBrowserTest, CluTabsPinSlidesOnceAndRestsStill) {
@@ -1082,7 +1126,7 @@ IN_PROC_BROWSER_TEST_F(CluTabsBrowserTest, CluTabsRowKeysWorkFromAFocusedPage) {
   EXPECT_EQ(window().ActiveRowId(), b);
 
   // Cmd+D pins and unpins; Cmd+Shift+D duplicates with history; Cmd+Shift+M mutes. Their main menu items carry
-  // Clu's IDC_CLU_* ids (docs/chromium/m5.md).
+  // Clu's IDC_CLU_* ids.
   const int pin = FindCommand("tabs.togglePin")->idc;
   ASSERT_TRUE(chrome::ExecuteCommand(browser(), pin));
   EXPECT_EQ(tree().Get(b)->section, Section::kPinned);
@@ -1097,6 +1141,15 @@ IN_PROC_BROWSER_TEST_F(CluTabsBrowserTest, CluTabsRowKeysWorkFromAFocusedPage) {
   ASSERT_TRUE(content::WaitForLoadStop(Contents(copy)));
   EXPECT_TRUE(Contents(copy)->GetController().CanGoBack());
   EXPECT_TRUE(Contents(copy)->IsAudioMuted());
+  // A Cmd+click on Reload leaves the page on screen: the copy is a row right below it.
+  const std::optional<std::string> behind =
+      window().DuplicateRow(copy, /*select=*/false);
+  ASSERT_TRUE(behind);
+  EXPECT_EQ(window().ActiveRowId(), copy);
+  EXPECT_EQ(tree().Get(*behind)->position, tree().Get(copy)->position + 1);
+  ASSERT_TRUE(window().ActivateRow(*behind));
+  ASSERT_TRUE(content::WaitForLoadStop(Contents(*behind)));
+  EXPECT_TRUE(Contents(*behind)->GetController().CanGoBack());
 }
 
 // Memory Saver's discard swaps a background page's WebContents (in place only where kWebContentsDiscard is on): the
@@ -1172,8 +1225,8 @@ IN_PROC_BROWSER_TEST_F(CluTabsBrowserTest, CluTabsAPrivateWindowKeepsNoRows) {
   EXPECT_TRUE(Archive().rows.empty());
 }
 
-// F12 in a private window: its rows are its pages, so next and previous row step through them (Cmd+Option+Down,
-// Ctrl+PageDown and the rest reach Clu as IDC_SELECT_NEXT_TAB and friends, which Clu claims).
+// Row stepping in a private window: its rows are its pages, so next and previous row step through them
+// (Cmd+Option+Down, Ctrl+PageDown and the rest reach Clu as IDC_SELECT_NEXT_TAB and friends, which Clu claims).
 IN_PROC_BROWSER_TEST_F(CluTabsBrowserTest, CluTabsAPrivateWindowStepsRows) {
   BrowserWindowInterface* incognito = CreateIncognitoBrowser();
   CluWindowState* state = CluWindowState::GetOrCreate(incognito);
@@ -1220,7 +1273,7 @@ IN_PROC_BROWSER_TEST_F(CluTabsBrowserTest, CluTabsCopyUrlUsesTheRowNameAndKeepsP
               ui::Clipboard::PrivacyTypes::kNoLocalClipboardHistory);
 }
 
-// A private window keeps no rows: Cmd+D bookmarks the page as it did through M4 (the Pin Tab item stays disabled) and
+// A private window keeps no rows: Cmd+D bookmarks the page as usual (the Pin Tab item stays disabled) and
 // Duplicate is Chromium's own.
 IN_PROC_BROWSER_TEST_F(CluTabsBrowserTest,
                        CluTabsAPrivateWindowBookmarksAndDuplicates) {
@@ -1242,6 +1295,14 @@ IN_PROC_BROWSER_TEST_F(CluTabsBrowserTest,
   const int pages = incognito->GetTabStripModel()->count();
   EXPECT_TRUE(state->RunCommand("tabs.duplicate"));
   EXPECT_EQ(incognito->GetTabStripModel()->count(), pages + 1);
+  // A Cmd+click on Reload names the tab on screen.
+  CluTabsHandler handler(state->GetWeakPtr());
+  CallFuture copied;
+  handler.Duplicate(
+      mojom::TabsDuplicateInput::New(state->ActiveRowId(), std::nullopt),
+      copied.GetCallback());
+  EXPECT_TRUE(IsOk(copied.Get()));
+  EXPECT_EQ(incognito->GetTabStripModel()->count(), pages + 2);
 }
 
 // A private window's rows move within its one list, take a name, and
@@ -1357,7 +1418,8 @@ IN_PROC_BROWSER_TEST_F(CluTabsBrowserTest,
 }
 
 // The + and "..." menus and the folder copies: + lists New
-// Space, New Folder, New Split and New Tab; Copy All Links copies the folder's tabs and is off while it has none;
+// Space, New Folder, the dimmed New Canvas and New Site Tweak, New Split and New Tab; Copy All Links copies the folder's
+// tabs and is off while it has none;
 // "..." holds the two controls the narrow top row folds away, and they run.
 IN_PROC_BROWSER_TEST_F(CluTabsBrowserTest, CluTabsPlusFolderAndMoreMenusRun) {
   CluTabMenu& menu = window().tab_menu();
@@ -1372,7 +1434,16 @@ IN_PROC_BROWSER_TEST_F(CluTabsBrowserTest, CluTabsPlusFolderAndMoreMenusRun) {
   plus.menu = "new";
   EXPECT_EQ(labels(menu.Build(plus, false)),
             (std::vector<std::string>{"New Space", "New Folder", "-",
+                                      "New Canvas", "New Site Tweak", "-",
                                       "New Split", "New Tab"}));
+  // The dimmed New Canvas and New Site Tweak never run.
+  auto dimmed = [&] {
+    const std::vector<std::string> leaves =
+        EnabledLeaves(menu.Build(plus, false));
+    return !std::ranges::contains(leaves, std::string(kMenuNewCanvas)) &&
+           !std::ranges::contains(leaves, std::string(kMenuNewSiteTweak));
+  };
+  EXPECT_TRUE(dimmed());
   const std::optional<std::string> folder =
       menu.Run(plus, kMenuNewFolder, std::string());
   ASSERT_TRUE(folder);
@@ -1382,6 +1453,12 @@ IN_PROC_BROWSER_TEST_F(CluTabsBrowserTest, CluTabsPlusFolderAndMoreMenusRun) {
   EXPECT_FALSE(std::ranges::contains(EnabledLeaves(menu.Build(on_folder, false)),
                                      std::string(kMenuFolderCopyLinks)));
   const std::string a = Open("a.html");
+  // A web page on screen, where Site tweaks could open, leaves both dimmed, and a pick of either does nothing.
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return window().CanRunCommand(kMenuNewSiteTweak); }));
+  EXPECT_TRUE(dimmed());
+  EXPECT_FALSE(menu.Run(plus, kMenuNewSiteTweak, std::string()));
+  EXPECT_FALSE(menu.Run(plus, kMenuNewCanvas, std::string()));
   ASSERT_TRUE(window()
                   .MoveRows({a}, DropTarget::Pinned(space(), *folder, 0), false)
                   .has_value());
@@ -1401,6 +1478,33 @@ IN_PROC_BROWSER_TEST_F(CluTabsBrowserTest, CluTabsPlusFolderAndMoreMenusRun) {
   // Nothing outside the menu runs through it.
   menu.Run(more, "tabs.close", std::string());
   EXPECT_TRUE(tree().Get(a));
+}
+
+// The + menu hands the keyboard back to the page as it closes; New Folder's rename field then needs it, or the name
+// typed goes to the page.
+IN_PROC_BROWSER_TEST_F(CluTabsBrowserTest,
+                       CluTabsNewFolderFromThePlusMenuTakesTheKeyboard) {
+  Open("a.html");
+  window().FocusActivePage();
+  std::optional<std::string> rename;
+  window().OpenMenu("new", std::nullopt, {}, gfx::Rect(10, 500, 20, 20),
+                    base::BindLambdaForTesting(
+                        [&](std::optional<std::string> id) { rename = id; }));
+  std::string menu;
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    const base::DictValue state = window().CurrentState();
+    for (const base::Value& s :
+         *state.FindDict("windows")->FindDict(window().window_id())
+              ->FindListByDottedPath("overlay.surfaces")) {
+      if (*s.GetDict().FindString("surface") == "menu-popover") {
+        menu = *s.GetDict().FindString("instanceId");
+      }
+    }
+    return !menu.empty();
+  }));
+  ASSERT_TRUE(window().RespondOverlay(menu, base::Value(kMenuNewFolder)));
+  ASSERT_TRUE(base::test::RunUntil([&] { return rename.has_value(); }));
+  EXPECT_TRUE(shell().frame_view()->HasFocus());
 }
 
 // Cmd+Shift+M with nothing to mute (the empty state) is consumed: let go, Chromium's key lookup opens the avatar menu.
@@ -1459,6 +1563,7 @@ IN_PROC_BROWSER_TEST_F(CluTabsBrowserTest, CluTabsALinkTabGoesToTheTopOfToday) {
   Open("c.html");
   ASSERT_TRUE(window().ActivateRow(a));
   ASSERT_NE(tree().Today(space()).front(), a);
+  const std::vector<std::string> before = tree().Today(space());
   content::WebContents* from = Contents(a);
   ASSERT_TRUE(from);
   for (const char* page : {"a.html?one", "b.html?two"}) {
@@ -1476,7 +1581,10 @@ IN_PROC_BROWSER_TEST_F(CluTabsBrowserTest, CluTabsALinkTabGoesToTheTopOfToday) {
     from = Contents(tree().Today(space()).front());
     ASSERT_TRUE(from);
   }
-  EXPECT_EQ(tree().Today(space()).back(), a);
+  // The rows that were there keep their order under the two new ones (the window's own first tab is the last).
+  const std::vector<std::string>& after = tree().Today(space());
+  ASSERT_EQ(after.size(), before.size() + 2);
+  EXPECT_EQ(std::vector<std::string>(after.begin() + 2, after.end()), before);
 }
 
 // 12.6 box 2 ---------------------------------------------------------------------------------------------------------
@@ -1604,15 +1712,18 @@ IN_PROC_BROWSER_TEST_F(CluTabsBrowserTest,
   const std::string second = Open("b.html");
   const std::string third = Open("c.html");
   Contents(third)->Focus();
+  // As the app's key tap hands it to the window while the switcher runs.
+  const auto release_control = [&] {
+    window().OnSwitcherKeyForTesting(ui::KeyEvent(
+        ui::EventType::kKeyReleased, ui::VKEY_CONTROL, ui::EF_NONE));
+  };
   // A tap: Ctrl+Tab then the Control key up within 180 ms switches to the last tab, with no overlay.
   ASSERT_TRUE(chrome::ExecuteCommand(browser(), IDC_CYCLE_TO_NEXT_TAB));
-  window().OnEvent(ui::KeyEvent(ui::EventType::kKeyReleased, ui::VKEY_CONTROL,
-                                ui::EF_NONE));
+  release_control();
   EXPECT_EQ(window().ActiveRowId(), second);
   EXPECT_FALSE(shell().IsPassiveVisible(1));
   ASSERT_TRUE(chrome::ExecuteCommand(browser(), IDC_CYCLE_TO_NEXT_TAB));
-  window().OnEvent(ui::KeyEvent(ui::EventType::kKeyReleased, ui::VKEY_CONTROL,
-                                ui::EF_NONE));
+  release_control();
   EXPECT_EQ(window().ActiveRowId(), third);
 
   // A hold: the switcher shows after 180 ms; Tab again steps; the release commits the third most recent.
@@ -1620,8 +1731,7 @@ IN_PROC_BROWSER_TEST_F(CluTabsBrowserTest,
   ASSERT_TRUE(
       base::test::RunUntil([&] { return shell().IsPassiveVisible(1); }));
   ASSERT_TRUE(chrome::ExecuteCommand(browser(), IDC_CYCLE_TO_NEXT_TAB));
-  window().OnEvent(ui::KeyEvent(ui::EventType::kKeyReleased, ui::VKEY_CONTROL,
-                                ui::EF_NONE));
+  release_control();
   EXPECT_EQ(window().ActiveRowId(), first);
   EXPECT_FALSE(shell().IsPassiveVisible(1));
   // The switcher never took focus from the page.
@@ -1645,7 +1755,7 @@ IN_PROC_BROWSER_TEST_F(CluTabsBrowserTest,
   EXPECT_FALSE(shell().IsPassiveVisible(1));
 }
 
-// The hover card is a passive surface hung from the pointer, which the anchor carries (tabs-t5).
+// The hover card is a passive surface hung from the pointer, which the anchor carries.
 IN_PROC_BROWSER_TEST_F(CluTabsBrowserTest,
                        CluTabsTheHoverCardHangsFromThePointer) {
   const std::string row = Open("a.html");
@@ -1896,7 +2006,7 @@ IN_PROC_BROWSER_TEST_F(CluTabsBrowserTest, CluTabsAPinnedRioPageKeepsItsAlias) {
   EXPECT_EQ(tree().Get(row)->pinned_url, "chrome://settings/");
 }
 
-// Relaunch (PLAN M3 "Relaunch restores the tree, and only the active tab loads") ---------------------------------------
+// Relaunch restores the tree, and only the active tab loads ---------------------------------------
 
 class CluTabsRelaunchBrowserTest : public CluTabsBrowserTest {
  protected:
@@ -1914,6 +2024,43 @@ class CluTabsRelaunchBrowserTest : public CluTabsBrowserTest {
             .AppendASCII(page));
   }
 };
+
+// General ▸ When Rio opens: both switches, over a relaunch.
+IN_PROC_BROWSER_TEST_F(CluTabsRelaunchBrowserTest,
+                       PRE_CluTabsRelaunchWithoutRestoreStartsOnANewTab) {
+  Open("a.html");
+  CreateBrowser(browser()->GetProfile());
+  EXPECT_FALSE(window().command_session());
+  PrefService* prefs = browser()->GetProfile()->GetPrefs();
+  EXPECT_EQ(prefs->GetInteger(prefs::kRestoreOnStartup),
+            SessionStartupPref::kPrefValueLast);
+  CluAppSettings::Get()->SetGlobal(kRestoreWindowsKey, base::Value(false));
+  EXPECT_EQ(prefs->GetInteger(prefs::kRestoreOnStartup),
+            SessionStartupPref::kPrefValueNewTab);
+  CluAppSettings::Get()->SetGlobal(kStartOnNewTabKey, base::Value(true));
+}
+
+IN_PROC_BROWSER_TEST_F(CluTabsRelaunchBrowserTest,
+                       CluTabsRelaunchWithoutRestoreStartsOnANewTab) {
+  EXPECT_FALSE(browser()->CreatedBySessionRestore());
+  int windows = 0;
+  ForEachCurrentBrowserWindowInterfaceOrderedByActivation(
+      [&](BrowserWindowInterface*) {
+        ++windows;
+        return true;
+      });
+  EXPECT_EQ(windows, 1);
+  EXPECT_TRUE(base::test::RunUntil(
+      [&] { return window().command_session().has_value(); }));
+  // Once per run: a later window opens without the bar.
+  BrowserWindowInterface* second = CreateBrowser(browser()->GetProfile());
+  base::RunLoop().RunUntilIdle();
+  EXPECT_FALSE(CluWindowState::GetOrCreate(second)->command_session());
+  CluAppSettings::Get()->SetGlobal(kRestoreWindowsKey, base::Value(true));
+  EXPECT_EQ(browser()->GetProfile()->GetPrefs()->GetInteger(
+                prefs::kRestoreOnStartup),
+            SessionStartupPref::kPrefValueLast);
+}
 
 IN_PROC_BROWSER_TEST_F(CluTabsRelaunchBrowserTest,
                        PRE_CluTabsRelaunchRestoresTheTreeAndLoadsOnlyTheActiveTab) {
@@ -1956,15 +2103,19 @@ IN_PROC_BROWSER_TEST_F(CluTabsRelaunchBrowserTest,
   ASSERT_TRUE(pinned);
   ASSERT_TRUE(folder);
   EXPECT_TRUE(folder->collapsed);
-  // A pinned row is back at its pinned URL (F2).
+  // A pinned row is back at its pinned URL.
   EXPECT_EQ(GURL(pinned->url), Url("b.html"));
 
-  // Only the restored active row has a page; every other row is unloaded.
+  // Only the restored active row has a page; every other row is unloaded. Rio's default startup pref (Continue where
+  // you left off) restored the session, which made a page for all four rows; the three the window does not show went.
+  EXPECT_TRUE(browser()->CreatedBySessionRestore());
   const std::string active = tree().Today(space()).front();
-  ASSERT_TRUE(base::test::RunUntil(
-      [&] { return window().ActiveRowId() == active; }));
-  EXPECT_EQ(LivePages(), 1);
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return window().ActiveRowId() == active && LivePages() == 1;
+  }));
   EXPECT_FALSE(Contents(pinned->id));
+  EXPECT_FALSE(Contents(tree().Favorites().front()));
+  EXPECT_FALSE(Contents(tree().Today(space()).back()));
   // Its history came back: Back works.
   content::WebContents* page = Contents(active);
   ASSERT_TRUE(content::WaitForLoadStop(page));
@@ -1978,6 +2129,15 @@ IN_PROC_BROWSER_TEST_F(CluTabsRelaunchBrowserTest,
   // The frame lists the unloaded rows too.
   content::WebContents* frame = shell().frame_contents();
   WaitForSelector(frame, RowSelector(pinned->id));
+
+  // A click loads an unloaded row at its pinned URL; it stays the one row.
+  const std::string pinned_id = pinned->id;
+  const size_t rows = tree().size();
+  ASSERT_TRUE(window().ActivateRow(pinned_id));
+  ASSERT_TRUE(Contents(pinned_id));
+  ASSERT_TRUE(content::WaitForLoadStop(Contents(pinned_id)));
+  EXPECT_EQ(Contents(pinned_id)->GetLastCommittedURL(), Url("b.html"));
+  EXPECT_EQ(tree().size(), rows);
 }
 
 IN_PROC_BROWSER_TEST_F(CluTabsRelaunchBrowserTest,
@@ -2111,6 +2271,125 @@ IN_PROC_BROWSER_TEST_F(CluTabsBrowserTest, CluTabsFolderPeekFocusesAndFollowsThe
   EXPECT_FALSE(shell().IsPassiveVisible(2));
 }
 
+// The frame's view losing the pointer while it rests on a collapsed folder (a mouse leave whose point is
+// still on the row, as when a native widget takes the pointer's events) keeps the row hovered and its popover open
+// through a state publish; the pointer moving onto something else lets both go.
+IN_PROC_BROWSER_TEST_F(CluTabsBrowserTest,
+                       CluTabsFolderRowKeepsHoverWhileThePointerStaysOnIt) {
+  CluFoldersHandler folders(window().GetWeakPtr());
+  CallFuture created;
+  folders.Create(mojom::FoldersCreateInput::New(space(), std::nullopt),
+                 created.GetCallback());
+  mojom::CallResultPtr result = created.Take();
+  ASSERT_TRUE(IsOk(result));
+  const std::string folder = *base::JSONReader::ReadDict(
+                                  result->get_value_json(), base::JSON_PARSE_RFC)
+                                  ->FindString("folderId");
+  CallFuture collapsed;
+  folders.SetCollapsed(mojom::FoldersSetCollapsedInput::New(folder, true),
+                       collapsed.GetCallback());
+  ASSERT_TRUE(IsOk(collapsed.Take()));
+  auto surfaces = [&] {
+    return window()
+        .CurrentState()
+        .FindDict("windows")
+        ->FindDict(window().window_id())
+        ->FindListByDottedPath("overlay.surfaces")
+        ->Clone();
+  };
+  content::WebContents* frame = shell().frame_contents();
+  const std::string row = base::StrCat(
+      {"[data-folder-id=\"", folder, "\"][data-collapsed=\"true\"]"});
+  WaitForSelector(frame, row);
+  // `type` at the row's middle, with nothing of the page as the related target.
+  auto at_row = [&](const std::string& type) {
+    return content::ExecJs(
+        frame,
+        content::JsReplace(
+            "const el = document.querySelector($1);"
+            "const r = el.getBoundingClientRect();"
+            "el.dispatchEvent(new PointerEvent($2, {bubbles: true, pointerId: "
+            "1, clientX: r.x + r.width / 2, clientY: r.y + r.height / 2}));",
+            row, type));
+  };
+  ASSERT_TRUE(at_row("pointerover"));
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    const base::ListValue list = surfaces();
+    return list.size() == 1u &&
+           *list[0].GetDict().FindString("surface") == "folder-peek";
+  }));
+  ASSERT_TRUE(at_row("pointerout"));
+  // A publish (a new folder row) and well past the popover's 250 ms close delay.
+  CallFuture another;
+  folders.Create(mojom::FoldersCreateInput::New(space(), std::nullopt),
+                 another.GetCallback());
+  ASSERT_TRUE(IsOk(another.Take()));
+  EXPECT_EQ(true, content::EvalJs(
+                      frame, content::JsReplace(
+                                 "new Promise((done) => setTimeout(() => "
+                                 "done(document.querySelector($1)"
+                                 ".hasAttribute('data-hover-held')), 600))",
+                                 row)));
+  ASSERT_EQ(surfaces().size(), 1u);
+  EXPECT_EQ(*surfaces()[0].GetDict().FindStringByDottedPath("props.folderId"),
+            folder);
+  // The pointer moves onto the page's other parts: the hold ends and the popover closes.
+  ASSERT_TRUE(content::ExecJs(
+      frame,
+      "document.querySelector('.clu-footer').dispatchEvent(new "
+      "PointerEvent('pointermove', {bubbles: true, pointerId: 1}))"));
+  EXPECT_EQ(false, content::EvalJs(
+                       frame, content::JsReplace(
+                                  "document.querySelector($1)"
+                                  ".hasAttribute('data-hover-held')",
+                                  row)));
+  ASSERT_TRUE(base::test::RunUntil([&] { return surfaces().empty(); }));
+}
+
+// The command bar opening over the window takes the pointer from the frame, so a held Today row lets
+// its hold go at once, and the bar closing with the pointer over the page leaves no row painted hovered. A leave at the
+// row's point while the bar shows is a real leave.
+IN_PROC_BROWSER_TEST_F(CluTabsBrowserTest,
+                       CluTabsHeldRowLetsGoWhenTheCommandBarOpens) {
+  const std::string id = Open("a.html");
+  content::WebContents* frame = shell().frame_contents();
+  const std::string row = RowSelector(id);
+  WaitForSelector(frame, row);
+  // `type` at the row's middle, with nothing of the page as the related target.
+  auto at_row = [&](const std::string& type) {
+    return content::ExecJs(
+        frame,
+        content::JsReplace(
+            "const el = document.querySelector($1);"
+            "const r = el.getBoundingClientRect();"
+            "el.dispatchEvent(new PointerEvent($2, {bubbles: true, pointerId: "
+            "1, clientX: r.x + r.width / 2, clientY: r.y + r.height / 2}));",
+            row, type));
+  };
+  auto held = [&] {
+    return content::EvalJs(
+               frame, content::JsReplace("document.querySelector($1)"
+                                         ".hasAttribute('data-hover-held')",
+                                         row))
+        .ExtractBool();
+  };
+  ASSERT_TRUE(at_row("pointerover"));
+  ASSERT_TRUE(at_row("pointerout"));
+  ASSERT_TRUE(held());
+  window().OpenCommandBar(CommandBarMode::kNewTab);
+  ASSERT_TRUE(window().command_session().has_value());
+  EXPECT_TRUE(base::test::RunUntil([&] { return !held(); }));
+  // While the bar shows, the view's leave at the row's point is a real leave.
+  ASSERT_TRUE(at_row("pointerover"));
+  ASSERT_TRUE(at_row("pointerout"));
+  EXPECT_FALSE(held());
+  // Closed with the pointer over the page: no frame event comes, and nothing stays held.
+  window().CloseCommandBar();
+  EXPECT_EQ(0, content::EvalJs(frame, "new Promise((done) => setTimeout(() => "
+                                      "done(document.querySelectorAll("
+                                      "'[data-hover-held]').length), 300))"));
+}
+
 // A favorite selects on the press, before any release, and its tile carries neither a
 // title tooltip nor a speaker badge.
 IN_PROC_BROWSER_TEST_F(CluTabsBrowserTest,
@@ -2203,6 +2482,106 @@ IN_PROC_BROWSER_TEST_F(CluTabsBrowserTest,
       })())",
                              tile, width)));
   }
+}
+
+// IconColor() caches by icon URL, so a page's live icon and its stored copy give one color; an empty bitmap has
+// none. A favorite with no page (asleep, or after a relaunch) rings in the color of the icon its site stored, the same
+// one its live page had, so the ring never starts in the accent and turns on the icon's arrival.
+IN_PROC_BROWSER_TEST_F(CluTabsBrowserTest, CluTabsAsleepFavoriteKeepsItsIconColor) {
+  const GURL gold_icon("https://ring.test/gold.ico");
+  EXPECT_FALSE(CachedIconColor(gold_icon));
+  EXPECT_FALSE(IconColor(gold_icon, SkBitmap()));
+  SkBitmap gold;
+  gold.allocN32Pixels(16, 16);
+  gold.eraseColor(SkColorSetRGB(0xf9, 0xcb, 0x35));
+  EXPECT_EQ(IconColor(gold_icon, gold), "#f9cb35");
+  SkBitmap blue;
+  blue.allocN32Pixels(16, 16);
+  blue.eraseColor(SkColorSetRGB(0x1a, 0x73, 0xe8));
+  // The first color for an icon URL stands for the launch.
+  EXPECT_EQ(IconColor(gold_icon, blue), "#f9cb35");
+  EXPECT_EQ(CachedIconColor(gold_icon), "#f9cb35");
+
+  const std::string live = Open("icon.html");
+  ASSERT_TRUE(window().MoveRows({live}, DropTarget::Favorite(0), false)
+                  .has_value());
+  auto icon_color = [&](const std::string& row) -> std::optional<std::string> {
+    const base::DictValue state = window().CurrentState();
+    const std::string* color =
+        state.FindDict("tabs")->FindDict(row)->FindString("iconColor");
+    return color ? std::optional<std::string>(*color) : std::nullopt;
+  };
+  ASSERT_TRUE(base::test::RunUntil([&] { return icon_color(live).has_value(); }));
+  const std::string color = *icon_color(live);
+  // Another page of the site that never opened: favicon2 shows it the site's icon, and its ring takes that color.
+  NewTab init;
+  init.url = Url("icon.html?asleep").spec();
+  init.title = "Inbox";
+  const std::string asleep =
+      model()
+          .mutable_tree()
+          .InsertTab(init, DropTarget::Favorite(1), model().NowMs())
+          .value();
+  model().Commit();
+  ASSERT_TRUE(base::test::RunUntil([&] { return icon_color(asleep).has_value(); }));
+  EXPECT_EQ(*icon_color(asleep), color);
+  EXPECT_FALSE(model().FindContents(asleep));
+  // After a relaunch (a new backfill, nothing kept), the color comes from the icon Chromium stored for the visit. The
+  // visited page itself: the test server's port keeps Chromium's host fallback from finding its other pages.
+  int arrived = 0;
+  CluIconBackfill fresh(browser()->GetProfile(),
+                        base::BindLambdaForTesting([&] { ++arrived; }));
+  EXPECT_FALSE(fresh.Color(Url("icon.html")));
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return fresh.Color(Url("icon.html")).has_value(); }));
+  EXPECT_EQ(*fresh.Color(Url("icon.html")), color);
+  EXPECT_EQ(arrived, 1);
+  // A junk or non-web URL has no color and looks nothing up.
+  EXPECT_FALSE(fresh.Color(GURL("not a url")));
+  EXPECT_FALSE(fresh.Color(GURL("chrome://settings")));
+}
+
+// The color is kept per page, not per site. A favorite on the site's other page (a Sheet next to a Doc)
+// rings in its own icon's blue while the gold page is live and it sleeps, and again after a relaunch, never in gold.
+IN_PROC_BROWSER_TEST_F(CluTabsBrowserTest, CluTabsAsleepFavoriteKeepsItsOwnPagesIconColor) {
+  auto icon_color = [&](const std::string& row) -> std::optional<std::string> {
+    const base::DictValue state = window().CurrentState();
+    const std::string* color =
+        state.FindDict("tabs")->FindDict(row)->FindString("iconColor");
+    return color ? std::optional<std::string>(*color) : std::nullopt;
+  };
+  const std::string sheet = Open("icon-blue.html");
+  ASSERT_TRUE(window().MoveRows({sheet}, DropTarget::Favorite(0), false)
+                  .has_value());
+  ASSERT_TRUE(base::test::RunUntil([&] { return icon_color(sheet).has_value(); }));
+  const std::string blue = *icon_color(sheet);
+  content::WebContentsDestroyedWatcher destroyed(Contents(sheet));
+  window().CloseRowCommand(sheet);
+  destroyed.Wait();
+  ASSERT_TRUE(tree().Get(sheet));
+  ASSERT_FALSE(Contents(sheet));
+
+  // The gold page on the same site goes live after it.
+  const std::string doc = Open("icon.html");
+  ASSERT_TRUE(
+      window().MoveRows({doc}, DropTarget::Favorite(1), false).has_value());
+  ASSERT_TRUE(base::test::RunUntil([&] { return icon_color(doc).has_value(); }));
+  const std::string gold = *icon_color(doc);
+  ASSERT_NE(gold, blue);
+  window().Flush();
+  EXPECT_EQ(icon_color(sheet), blue);
+  EXPECT_EQ(icon_color(doc), gold);
+
+  // After a relaunch each page reads its own icon from the favicon database.
+  CluIconBackfill fresh(browser()->GetProfile(), base::DoNothing());
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return fresh.Color(Url("icon-blue.html")).has_value(); }));
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return fresh.Color(Url("icon.html")).has_value(); }));
+  EXPECT_EQ(fresh.Color(Url("icon-blue.html")), blue);
+  EXPECT_EQ(fresh.Color(Url("icon.html")), gold);
+  // A fragment is the same page.
+  EXPECT_EQ(fresh.Color(Url("icon-blue.html#row=2")), blue);
 }
 
 // Starting a drag with no favorites and an empty Pinned moves nothing (the drop zones are
@@ -2413,70 +2792,71 @@ IN_PROC_BROWSER_TEST_F(CluTabsBrowserTest, CluTabsUnloadedRowGetsItsDeclaredIcon
   EXPECT_FALSE(Contents(today));
 }
 
-// A restored Gmail favorite and restored Calendar and Meet pinned rows are asleep (no page). Hovering each
-// opens the 239 x 256 live card with the site's compact page loaded in the window's profile, the rows' own, with the
-// phone user agent; never the "No unread emails" text card or the title pill, and the row stays asleep. Every Google
-// host resolves to the test server, so nothing reaches Google and nothing is signed in to.
+// The Calendar fixtures and the Calendar card's helpers, below with the Calendar tests.
+bool ServeCalendarFixture(content::URLLoaderInterceptor::RequestParams* params);
+std::string DayPageUrl(std::string_view account);
+std::optional<base::DictValue> OpenHoverCard(CluWindowState& window);
+bool IsPlainCard(const std::optional<base::DictValue>& card);
+std::optional<base::ListValue> DayCardEvents(
+    const std::optional<base::DictValue>& card);
+base::ListValue ExpectedEvents(content::WebContents* day);
+
+// A restored Calendar pinned row is asleep (no page). Hovering it opens the 240 x 257 day card for the row's own
+// account (Rio's own day view of the events it reads on the account's hidden day page), the page loaded
+// in the window's profile, the row's own, with the default user agent; never the "No unread emails" text
+// card, and the row stays asleep. Until the events are read the card is the plain card. The stand-in day page
+// answers for Google, so nothing reaches Google and nothing is signed in to.
 IN_PROC_BROWSER_TEST_F(CluTabsBrowserTest, CluTabsAsleepPreviewRowsOpenTheLiveCard) {
-  host_resolver()->AddRule("*.google.com", "127.0.0.1");
-  auto insert = [&](const std::string& url, const std::string& title,
-                    const DropTarget& target) {
-    NewTab init;
-    init.url = url;
-    init.title = title;
-    const std::string id =
-        model().mutable_tree().InsertTab(init, target, model().NowMs()).value();
-    model().Commit();
-    return id;
-  };
+  content::URLLoaderInterceptor interceptor(
+      base::BindRepeating(&ServeCalendarFixture));
+  NewTab init;
+  init.url = "https://calendar.google.com/calendar/u/0/r/week";
+  init.title = "Google Calendar";
   const std::string calendar =
-      insert("https://calendar.google.com/calendar/u/0/r/week",
-             "Google Calendar", DropTarget::Pinned(space(), "", 0));
-  const std::string meet = insert("https://meet.google.com/", "Google Meet",
-                                  DropTarget::Pinned(space(), "", 1));
-  struct Case {
-    std::string row;
-    std::string site;
-    GURL live;
-  };
-  for (const Case& c :
-       {Case{calendar, "Google Calendar",
-             GURL("https://calendar.google.com/calendar/u/0/r/day")},
-        Case{meet, "Google Meet",
-             GURL("https://meet.google.com/landing?authuser=0")}}) {
-    SCOPED_TRACE(c.site);
-    ASSERT_FALSE(model().FindContents(c.row));
-    window().Hover(c.row, gfx::Rect(240, 100, 0, 0));
-    ASSERT_TRUE(shell().IsPassiveVisible(2));
-    const base::DictValue state = window().CurrentState();
-    const base::DictValue* card = nullptr;
-    for (const base::Value& s :
-         *state.FindDict("windows")
-              ->FindDict(window().window_id())
-              ->FindListByDottedPath("overlay.surfaces")) {
-      if (*s.GetDict().FindString("surface") == "tab-hover") {
-        card = &s.GetDict();
-      }
-    }
-    ASSERT_TRUE(card);
-    EXPECT_EQ(*card->FindStringByDottedPath("props.kind"), "preview");
-    EXPECT_EQ(*card->FindStringByDottedPath("props.site"), c.site);
-    EXPECT_FALSE(card->FindStringByDottedPath("props.image"));
-    EXPECT_EQ(card->FindDoubleByDottedPath("rect.width").value_or(0), 239 + 16);
-    EXPECT_EQ(card->FindDoubleByDottedPath("rect.height").value_or(0),
-              256 + 16);
-    content::WebContents* live = shell().live_preview_contents_for_testing();
-    ASSERT_TRUE(live);
-    EXPECT_EQ(live->GetBrowserContext(), browser()->GetProfile());
-    EXPECT_EQ(live->GetVisibleURL(), c.live);
-    EXPECT_NE(live->GetUserAgentOverride().ua_string_override.find("iPhone"),
-              std::string::npos);
-    // The card never wakes the row.
-    EXPECT_FALSE(model().FindContents(c.row));
-  }
+      model()
+          .mutable_tree()
+          .InsertTab(init, DropTarget::Pinned(space(), "", 0), model().NowMs())
+          .value();
+  model().Commit();
+  ASSERT_FALSE(model().FindContents(calendar));
+  window().Hover(calendar, gfx::Rect(240, 100, 0, 0));
+  ASSERT_TRUE(shell().IsPassiveVisible(2));
+  // The plain card while the day page gets ready (unless the background page was read first), then the day view.
+  std::optional<base::DictValue> card;
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    card = OpenHoverCard(window());
+    EXPECT_TRUE(IsPlainCard(card) || DayCardEvents(card));
+    return DayCardEvents(card).has_value();
+  }));
+  EXPECT_EQ(*card->FindStringByDottedPath("props.site"), "Google Calendar");
+  EXPECT_FALSE(card->FindStringByDottedPath("props.image"));
+  EXPECT_EQ(card->FindDoubleByDottedPath("rect.width").value_or(0), 240 + 16);
+  EXPECT_EQ(card->FindDoubleByDottedPath("rect.height").value_or(0), 257 + 16);
+  content::WebContents* day =
+      shell().live_preview_page_for_testing(DayPageUrl("0"));
+  ASSERT_TRUE(day);
+  EXPECT_EQ(*DayCardEvents(card), ExpectedEvents(day));
+  EXPECT_EQ(day->GetBrowserContext(), browser()->GetProfile());
+  EXPECT_EQ(day->GetVisibleURL(), GURL(DayPageUrl("0")));
+  EXPECT_TRUE(day->GetUserAgentOverride().ua_string_override.empty());
+  // The day page lays out as a desktop window's, and never shows.
+  EXPECT_EQ(shell().live_preview_viewport_for_testing(), gfx::Size(1024, 768));
+  EXPECT_FALSE(shell().live_preview_shown_for_testing());
+  // Hung near the window's lower right corner, the card stays fully inside the window.
+  const gfx::Size content = shell().layout().content_size;
+  window().Hover(calendar,
+                 gfx::Rect(content.width() - 2, content.height() - 2, 0, 0));
+  const gfx::Rect card_rect = shell().passive_rect_for_testing(2);
+  EXPECT_FALSE(card_rect.IsEmpty());
+  EXPECT_TRUE(gfx::Rect(content).Contains(card_rect)) << card_rect.ToString();
+  // The card never wakes the row.
+  EXPECT_FALSE(model().FindContents(calendar));
   window().Hover(std::nullopt, std::nullopt);
   EXPECT_FALSE(shell().IsPassiveVisible(2));
-  EXPECT_FALSE(shell().live_preview_contents_for_testing());
+  // The day page stays, hidden, for the next hover; the row still has none.
+  EXPECT_EQ(shell().live_preview_page_for_testing(DayPageUrl("0")), day);
+  EXPECT_FALSE(shell().live_preview_shown_for_testing());
+  EXPECT_FALSE(model().FindContents(calendar));
 }
 
 // Hovering a Gmail favorite or pinned Gmail row opens the mail card drawn from that row's own account's
@@ -2484,16 +2864,17 @@ IN_PROC_BROWSER_TEST_F(CluTabsBrowserTest, CluTabsAsleepPreviewRowsOpenTheLiveCa
 // loading any Gmail page and without waking the row. A fake feed server stands in for Gmail (never a real account):
 // account 0 has no unread mail (the 64 tall card), account 1 has 3 (listed newest first), account 2 has 40 (the
 // count and the 5 newest), and account 3's feed fails, so its card falls back to the title's count. Nothing shows
-// before the feed answers, so the card never shows a guess first.
+// before the feed answers, so the card never shows a guess first. Account 3's favorite re-reads its failing feed on
+// its own every few seconds, so its reads are counted apart.
 IN_PROC_BROWSER_TEST_F(CluTabsBrowserTest, CluTabsGmailCardReadsTheAccountsFeed) {
-  host_resolver()->AddRule("*.google.com", "127.0.0.1");
   std::atomic<int> feed_requests = 0;
-  std::atomic<int> feed_with_cookie = 0;
+  std::atomic<int> failing_requests = 0;
+  std::atomic<int> feed_without_cookie = 0;
   std::atomic<int> page_requests = 0;
   net::EmbeddedTestServer gmail;
   gmail.RegisterRequestHandler(base::BindRepeating(
-      [](std::atomic<int>* feeds, std::atomic<int>* with_cookie,
-         std::atomic<int>* pages,
+      [](std::atomic<int>* feeds, std::atomic<int>* failing,
+         std::atomic<int>* without_cookie, std::atomic<int>* pages,
          const net::test_server::HttpRequest& request)
           -> std::unique_ptr<net::test_server::HttpResponse> {
         const std::string& url = request.relative_url;
@@ -2501,14 +2882,15 @@ IN_PROC_BROWSER_TEST_F(CluTabsBrowserTest, CluTabsGmailCardReadsTheAccountsFeed)
           ++*pages;
           return nullptr;
         }
-        ++*feeds;
+        const bool fails = url == "/mail/u/3/feed/atom";
+        ++*(fails ? failing : feeds);
         const auto cookie = request.headers.find("Cookie");
-        if (cookie != request.headers.end() &&
-            cookie->second.find("SID=fake-session") != std::string::npos) {
-          ++*with_cookie;
+        if (cookie == request.headers.end() ||
+            cookie->second.find("SID=fake-session") == std::string::npos) {
+          ++*without_cookie;
         }
         auto response = std::make_unique<net::test_server::BasicHttpResponse>();
-        if (url == "/mail/u/3/feed/atom") {
+        if (fails) {
           response->set_code(net::HTTP_INTERNAL_SERVER_ERROR);
           return response;
         }
@@ -2546,13 +2928,16 @@ IN_PROC_BROWSER_TEST_F(CluTabsBrowserTest, CluTabsGmailCardReadsTheAccountsFeed)
         response->set_content_type("application/atom+xml");
         response->set_content(base::StrCat(
             {"<?xml version=\"1.0\" encoding=\"UTF-8\"?><feed version=\"0.3\" "
-             "xmlns=\"http://purl.org/atom/ns#\"><title>Gmail - Inbox for "
-             "test@mail.test</title><fullcount>",
+             "xmlns=\"http://purl.org/atom/ns#\"><title>Gmail - Inbox for ",
+             url == "/mail/u/work@company.com/feed/atom" ? "work@company.com"
+                                                          : "test@mail.test",
+             "</title><fullcount>",
              base::NumberToString(count), "</fullcount>", entries,
              "</feed>"}));
         return response;
       },
-      base::Unretained(&feed_requests), base::Unretained(&feed_with_cookie),
+      base::Unretained(&feed_requests), base::Unretained(&failing_requests),
+      base::Unretained(&feed_without_cookie),
       base::Unretained(&page_requests)));
   ASSERT_TRUE(gmail.Start());
   CluGmailFeed::SetFeedOriginForTesting(gmail.base_url());
@@ -2612,7 +2997,7 @@ IN_PROC_BROWSER_TEST_F(CluTabsBrowserTest, CluTabsGmailCardReadsTheAccountsFeed)
   EXPECT_EQ(*card->FindStringByDottedPath("props.mailSource"), "feed");
   EXPECT_EQ(card->FindIntByDottedPath("props.unread"), 0);
   EXPECT_TRUE(card->FindListByDottedPath("props.mailItems")->empty());
-  EXPECT_EQ(card->FindDoubleByDottedPath("rect.width").value_or(0), 239 + 16);
+  EXPECT_EQ(card->FindDoubleByDottedPath("rect.width").value_or(0), kMailCardWidth + 16);
   EXPECT_EQ(card->FindDoubleByDottedPath("rect.height").value_or(0), 64 + 16);
   EXPECT_FALSE(shell().live_preview_contents_for_testing());
   close();
@@ -2647,13 +3032,14 @@ IN_PROC_BROWSER_TEST_F(CluTabsBrowserTest, CluTabsGmailCardReadsTheAccountsFeed)
             6 + 30 + 5 * 44 + 6 + 16);
   close();
 
-  // A failing feed: the count-only card from the title, never "No unread emails".
+  // A failing feed on an asleep row: its stored count is as old as its page, so the plain card, never a count and
+  // never "No unread emails".
   card = card_for(failing);
   ASSERT_TRUE(card);
-  EXPECT_EQ(*card->FindStringByDottedPath("props.kind"), "mail");
-  EXPECT_EQ(*card->FindStringByDottedPath("props.mailSource"), "title");
-  EXPECT_EQ(card->FindIntByDottedPath("props.unread"), 7);
-  EXPECT_EQ(card->FindDoubleByDottedPath("rect.height").value_or(0), 64 + 16);
+  EXPECT_EQ(*card->FindStringByDottedPath("props.kind"), "title");
+  EXPECT_FALSE(card->FindStringByDottedPath("props.mailSource"));
+  EXPECT_EQ(card->FindIntByDottedPath("props.unread"), 0);
+  EXPECT_EQ(card->FindDoubleByDottedPath("rect.height").value_or(0), 28 + 16);
   close();
 
   // A second hover inside a minute reuses the answer: the same card at once, no new read.
@@ -2665,8 +3051,9 @@ IN_PROC_BROWSER_TEST_F(CluTabsBrowserTest, CluTabsGmailCardReadsTheAccountsFeed)
   close();
 
   // Every read carried the profile's cookie, no Gmail page was loaded, and no row woke.
-  EXPECT_EQ(feed_requests.load(), 4);
-  EXPECT_EQ(feed_with_cookie.load(), 4);
+  EXPECT_EQ(feed_requests.load(), 3);
+  EXPECT_GE(failing_requests.load(), 1);
+  EXPECT_EQ(feed_without_cookie.load(), 0);
   EXPECT_EQ(page_requests.load(), 0);
   for (const std::string& row : {none, three, forty, failing}) {
     EXPECT_FALSE(model().FindContents(row));
@@ -2733,12 +3120,2545 @@ IN_PROC_BROWSER_TEST_F(CluTabsBrowserTest, CluTabsGmailCardReadsTheAccountsFeed)
   CluGmailFeed::SetFeedOriginForTesting(GURL());
 }
 
+// The card never shows a count or messages that are not the row's own account's. A stale
+// answer is no answer (the card waits for the new read), an answer for another address than the row's is dropped, a
+// redirect to another account's path is no answer, a message link's account_id= reads that account's feed, and a
+// Workspace /a/<domain>/ row reads none. A fake feed server stands in for Gmail (never a real account).
+IN_PROC_BROWSER_TEST_F(CluTabsBrowserTest, CluTabsGmailCardShowsOnlyTheRowsOwnAccount) {
+  std::atomic<int> inbox_count = 0;
+  std::atomic<int> feed_requests = 0;
+  std::atomic<int> bob_requests = 0;
+  net::EmbeddedTestServer gmail;
+  gmail.RegisterRequestHandler(base::BindRepeating(
+      [](std::atomic<int>* inbox, std::atomic<int>* feeds,
+         std::atomic<int>* bob, const net::test_server::HttpRequest& request)
+          -> std::unique_ptr<net::test_server::HttpResponse> {
+        const std::string& url = request.relative_url;
+        if (!url.ends_with("/feed/atom")) {
+          return nullptr;
+        }
+        ++*feeds;
+        auto response = std::make_unique<net::test_server::BasicHttpResponse>();
+        // Account 1 is signed out: Google sends its feed to account 0's.
+        if (url == "/mail/u/1/feed/atom") {
+          response->set_code(net::HTTP_FOUND);
+          response->AddCustomHeader("Location", "/mail/u/0/feed/atom");
+          return response;
+        }
+        std::string account = "alice@x.com";
+        int count = *inbox;
+        if (url == "/mail/u/2/feed/atom") {
+          account = "carol@x.com";
+          count = 4;
+        } else if (url == "/mail/u/bob@x.com/feed/atom") {
+          ++*bob;
+          account = "bob@x.com";
+          count = 1;
+        } else if (url != "/mail/u/0/feed/atom") {
+          return nullptr;
+        }
+        std::string entries;
+        for (int i = 0; i < count; ++i) {
+          entries += base::StrCat(
+              {"<entry><title>Subject ", base::NumberToString(i),
+               "</title><issued>2026-11-10T12:0", base::NumberToString(i),
+               ":00Z</issued><author><name>Sender</name></author></entry>"});
+        }
+        response->set_content_type("application/atom+xml");
+        response->set_content(base::StrCat(
+            {"<?xml version=\"1.0\" encoding=\"UTF-8\"?><feed version=\"0.3\" "
+             "xmlns=\"http://purl.org/atom/ns#\"><title>Gmail - Inbox for ",
+             account, "</title><fullcount>", base::NumberToString(count),
+             "</fullcount>", entries, "</feed>"}));
+        return response;
+      },
+      base::Unretained(&inbox_count), base::Unretained(&feed_requests),
+      base::Unretained(&bob_requests)));
+  ASSERT_TRUE(gmail.Start());
+  CluGmailFeed::SetFeedOriginForTesting(gmail.base_url());
+
+  int favorite = 0;
+  auto insert = [&](const std::string& url, const std::string& title) {
+    NewTab init;
+    init.url = url;
+    init.title = title;
+    const std::string id =
+        model()
+            .mutable_tree()
+            .InsertTab(init, DropTarget::Favorite(favorite++), model().NowMs())
+            .value();
+    model().Commit();
+    return id;
+  };
+  auto card_for = [&](const std::string& row) -> std::optional<base::DictValue> {
+    window().Hover(row, gfx::Rect(60, 130, 0, 0));
+    if (!base::test::RunUntil([&] { return shell().IsPassiveVisible(2); })) {
+      return std::nullopt;
+    }
+    const base::DictValue state = window().CurrentState();
+    for (const base::Value& s :
+         *state.FindDict("windows")
+              ->FindDict(window().window_id())
+              ->FindListByDottedPath("overlay.surfaces")) {
+      if (*s.GetDict().FindString("surface") == "tab-hover" &&
+          *s.GetDict().FindStringByDottedPath("props.tabId") == row) {
+        return s.GetDict().Clone();
+      }
+    }
+    return std::nullopt;
+  };
+  auto close = [&] {
+    window().Hover(std::nullopt, std::nullopt);
+    ASSERT_TRUE(
+        base::test::RunUntil([&] { return !shell().IsPassiveVisible(2); }));
+  };
+
+  // The feed says 0, then 5 messages arrive. Once the answer is stale the hover shows nothing until the new read
+  // lands, then the 5, never the old "No unread emails".
+  const std::string alice = insert("https://mail.google.com/mail/u/0/#inbox",
+                                   "Inbox - alice@x.com - Gmail");
+  std::optional<base::DictValue> card = card_for(alice);
+  ASSERT_TRUE(card);
+  EXPECT_EQ(*card->FindStringByDottedPath("props.mailSource"), "feed");
+  EXPECT_EQ(card->FindIntByDottedPath("props.unread"), 0);
+  close();
+  inbox_count = 5;
+  window().ExpireGmailFeedForTesting();
+  window().Hover(alice, gfx::Rect(60, 130, 0, 0));
+  EXPECT_FALSE(shell().IsPassiveVisible(2));
+  card = card_for(alice);
+  ASSERT_TRUE(card);
+  EXPECT_EQ(*card->FindStringByDottedPath("props.mailSource"), "feed");
+  EXPECT_EQ(card->FindIntByDottedPath("props.unread"), 5);
+  EXPECT_EQ(card->FindListByDottedPath("props.mailItems")->size(), 5u);
+  close();
+
+  // Account 2's feed now answers for carol, but the row is dave's: the answer is dropped, the plain card.
+  const std::string dave = insert("https://mail.google.com/mail/u/2/#inbox",
+                                  "Inbox - dave@x.com - Gmail");
+  card = card_for(dave);
+  ASSERT_TRUE(card);
+  EXPECT_EQ(*card->FindStringByDottedPath("props.kind"), "title");
+  EXPECT_FALSE(card->FindStringByDottedPath("props.mailSource"));
+  EXPECT_EQ(card->FindIntByDottedPath("props.unread"), 0);
+  close();
+
+  // Account 1's feed redirects to account 0's: no answer, so never alice's 5 on this row.
+  const std::string signed_out =
+      insert("https://mail.google.com/mail/u/1/#inbox", "Inbox (2) - Mail");
+  card = card_for(signed_out);
+  ASSERT_TRUE(card);
+  EXPECT_EQ(*card->FindStringByDottedPath("props.kind"), "title");
+  EXPECT_FALSE(card->FindStringByDottedPath("props.mailSource"));
+  EXPECT_EQ(card->FindIntByDottedPath("props.unread"), 0);
+  close();
+  // Its badge off, it stops re-reading its failing feed every few seconds, so the reads counted below are
+  // the next rows' only.
+  ASSERT_TRUE(model().SetUnreadBadgeShown(signed_out, false));
+
+  // A row left on a message link (OpenMail's URL, kept when its load failed) reads its account_id='s feed.
+  const std::string bob = insert(
+      "https://mail.google.com/mail?account_id=bob@x.com&message_id=7&view=conv",
+      "Gmail");
+  card = card_for(bob);
+  ASSERT_TRUE(card);
+  EXPECT_EQ(*card->FindStringByDottedPath("props.mailSource"), "feed");
+  EXPECT_EQ(card->FindIntByDottedPath("props.unread"), 1);
+  EXPECT_EQ(bob_requests.load(), 1);
+  close();
+
+  // A Workspace /a/<domain>/ row reads no feed: the plain card.
+  const int before = feed_requests.load();
+  const std::string workspace = insert(
+      "https://mail.google.com/a/company.com/#inbox", "Inbox (3) - Mail");
+  card = card_for(workspace);
+  ASSERT_TRUE(card);
+  EXPECT_EQ(*card->FindStringByDottedPath("props.kind"), "title");
+  EXPECT_FALSE(card->FindStringByDottedPath("props.mailSource"));
+  close();
+  EXPECT_EQ(feed_requests.load(), before);
+  CluGmailFeed::SetFeedOriginForTesting(GURL());
+}
+
+// An asleep Gmail favorite's unread dot follows the same feed answer as its card. After
+// a relaunch (an asleep favorite with a stored title and no answer yet) the favorite reads its feed once without a
+// hover and without waking, the window publishes the count as the row's mailUnread (the tile's dot), and the card
+// shows that count; once the mail is read elsewhere the next answer clears both. A favorite with its unread badge off
+// reads nothing until it is hovered. A fake feed server stands in for Gmail (never a real account).
+IN_PROC_BROWSER_TEST_F(CluTabsBrowserTest, CluTabsGmailDotFollowsTheFeedWhileAsleep) {
+  std::atomic<int> inbox_count = 5;
+  std::atomic<int> quiet_requests = 0;
+  net::EmbeddedTestServer gmail;
+  gmail.RegisterRequestHandler(base::BindRepeating(
+      [](std::atomic<int>* inbox, std::atomic<int>* quiet,
+         const net::test_server::HttpRequest& request)
+          -> std::unique_ptr<net::test_server::HttpResponse> {
+        const std::string& url = request.relative_url;
+        std::string account = "me@x.com";
+        int count = *inbox;
+        if (url == "/mail/u/4/feed/atom") {
+          ++*quiet;
+          account = "quiet@x.com";
+          count = 2;
+        } else if (url != "/mail/u/0/feed/atom") {
+          return nullptr;
+        }
+        std::string entries;
+        for (int i = 0; i < count; ++i) {
+          entries += base::StrCat(
+              {"<entry><title>Subject ", base::NumberToString(i),
+               "</title><issued>2026-11-10T12:0", base::NumberToString(i),
+               ":00Z</issued><author><name>Sender</name></author></entry>"});
+        }
+        auto response = std::make_unique<net::test_server::BasicHttpResponse>();
+        response->set_content_type("application/atom+xml");
+        response->set_content(base::StrCat(
+            {"<?xml version=\"1.0\" encoding=\"UTF-8\"?><feed version=\"0.3\" "
+             "xmlns=\"http://purl.org/atom/ns#\"><title>Gmail - Inbox for ",
+             account, "</title><fullcount>", base::NumberToString(count),
+             "</fullcount>", entries, "</feed>"}));
+        return response;
+      },
+      base::Unretained(&inbox_count), base::Unretained(&quiet_requests)));
+  ASSERT_TRUE(gmail.Start());
+  CluGmailFeed::SetFeedOriginForTesting(gmail.base_url());
+
+  int favorite = 0;
+  auto insert = [&](int account, const std::string& title) {
+    NewTab init;
+    init.url = base::StrCat({"https://mail.google.com/mail/u/",
+                             base::NumberToString(account), "/#inbox"});
+    init.title = title;
+    const std::string id =
+        model()
+            .mutable_tree()
+            .InsertTab(init, DropTarget::Favorite(favorite++), model().NowMs())
+            .value();
+    model().Commit();
+    return id;
+  };
+  auto card_for = [&](const std::string& row) -> std::optional<base::DictValue> {
+    window().Hover(row, gfx::Rect(60, 130, 0, 0));
+    if (!base::test::RunUntil([&] { return shell().IsPassiveVisible(2); })) {
+      return std::nullopt;
+    }
+    const base::DictValue state = window().CurrentState();
+    for (const base::Value& s :
+         *state.FindDict("windows")
+              ->FindDict(window().window_id())
+              ->FindListByDottedPath("overlay.surfaces")) {
+      if (*s.GetDict().FindString("surface") == "tab-hover" &&
+          *s.GetDict().FindStringByDottedPath("props.tabId") == row) {
+        return s.GetDict().Clone();
+      }
+    }
+    return std::nullopt;
+  };
+  auto close = [&] {
+    window().Hover(std::nullopt, std::nullopt);
+    ASSERT_TRUE(
+        base::test::RunUntil([&] { return !shell().IsPassiveVisible(2); }));
+  };
+  // The row's mailUnread in the published state: the feed's count, or none.
+  auto mail_unread = [&](const std::string& row) {
+    return window()
+        .CurrentState()
+        .FindDict("tabs")
+        ->FindDict(row)
+        ->Find("mailUnread")
+        ->Clone();
+  };
+
+  // The restored favorite: asleep, its stored title says 5, and the account has 5 unread.
+  const std::string quiet = insert(4, "Inbox (2) - quiet@x.com - Gmail");
+  ASSERT_TRUE(model().SetUnreadBadgeShown(quiet, false));
+  const std::string asleep = insert(0, "Inbox (5) - me@x.com - Gmail");
+  ASSERT_TRUE(
+      base::test::RunUntil([&] { return mail_unread(asleep).is_int(); }));
+  EXPECT_EQ(mail_unread(asleep).GetInt(), 5);
+  EXPECT_FALSE(model().FindContents(asleep));
+  EXPECT_FALSE(shell().IsPassiveVisible(2));
+
+  // Its card draws the same answer: the feed's 5.
+  std::optional<base::DictValue> card = card_for(asleep);
+  ASSERT_TRUE(card);
+  EXPECT_EQ(*card->FindStringByDottedPath("props.mailSource"), "feed");
+  EXPECT_EQ(card->FindIntByDottedPath("props.unread"), 5);
+  close();
+  EXPECT_FALSE(model().FindContents(asleep));
+
+  // The badge-off favorite read nothing and carries no count.
+  EXPECT_TRUE(mail_unread(quiet).is_none());
+  EXPECT_EQ(quiet_requests.load(), 0);
+
+  // The mail is read elsewhere: the next answer gives the card "No unread emails" and the dot goes with it.
+  inbox_count = 0;
+  window().ExpireGmailFeedForTesting();
+  card = card_for(asleep);
+  ASSERT_TRUE(card);
+  EXPECT_EQ(*card->FindStringByDottedPath("props.mailSource"), "feed");
+  EXPECT_EQ(card->FindIntByDottedPath("props.unread"), 0);
+  EXPECT_EQ(mail_unread(asleep).GetInt(), 0);
+  close();
+  CluGmailFeed::SetFeedOriginForTesting(GURL());
+}
+
+// A Gmail fixture that behaves like real Gmail, served over HTTPS as mail.google.com (the mock verifier
+// takes the test server's certificate), never a real account. Two accounts, alice at /mail/u/0/ and ada at
+// /mail/u/1/; a feed read without the mail.google.com session cookie is sent through the sign-in redirects
+// (ServiceLogin, then SetOSID, which sets the cookie and returns to the feed), as Google does on the first read; the
+// user's Gmail page shows its loading screen (title "Gmail", no count) until the inbox draws.
+class CluTabsGmailLikeBrowserTest : public CluTabsBrowserTest {
+ protected:
+  void SetUpCommandLine(base::CommandLine* command_line) override {
+    CluTabsBrowserTest::SetUpCommandLine(command_line);
+    cert_verifier_.SetUpCommandLine(command_line);
+  }
+  void SetUpInProcessBrowserTestFixture() override {
+    CluTabsBrowserTest::SetUpInProcessBrowserTestFixture();
+    cert_verifier_.SetUpInProcessBrowserTestFixture();
+  }
+  void TearDownInProcessBrowserTestFixture() override {
+    cert_verifier_.TearDownInProcessBrowserTestFixture();
+    CluTabsBrowserTest::TearDownInProcessBrowserTestFixture();
+  }
+  void SetUpOnMainThread() override {
+    CluTabsBrowserTest::SetUpOnMainThread();
+    cert_verifier_.mock_cert_verifier()->set_default_result(net::OK);
+  }
+
+  content::ContentMockCertVerifier cert_verifier_;
+};
+
+// The favorite on the live page opens its card loaded at once, with that account's count and its 5 newest unread
+// (never the other account's), though the page is still on its loading screen and the first read went through the
+// sign-in redirects. A pinned Gmail row keeps its own account's answer fresh without a hover, so its card opens on
+// the hover itself. New mail redraws the open card: the count the badge shows and the new message on top.
+IN_PROC_BROWSER_TEST_F(CluTabsGmailLikeBrowserTest,
+                       CluTabsGmailCardOpensLoadedOnRealGmail) {
+  std::atomic<int> ada_inbox = 7;
+  std::atomic<int> alice_reads = 0;
+  std::atomic<int> ada_reads = 0;
+  std::atomic<int> signins = 0;
+  net::EmbeddedTestServer gmail(net::EmbeddedTestServer::TYPE_HTTPS);
+  gmail.RegisterRequestHandler(base::BindRepeating(
+      [](std::atomic<int>* inbox, std::atomic<int>* alice,
+         std::atomic<int>* ada, std::atomic<int>* signin,
+         const net::test_server::HttpRequest& request)
+          -> std::unique_ptr<net::test_server::HttpResponse> {
+        const std::string& url = request.relative_url;
+        auto response = std::make_unique<net::test_server::BasicHttpResponse>();
+        if (url == "/mail/u/1/") {
+          response->set_content_type("text/html");
+          response->set_content(
+              "<!doctype html><title>Gmail</title><div id=loading>Loading "
+              "Gmail</div><script>function showInbox(n) {"
+              "document.getElementById('loading').textContent = 'Inbox';"
+              "document.title = 'Inbox (' + n + ') - ada@x.com - Gmail'; }"
+              "</script>");
+          return response;
+        }
+        const auto cookie = request.headers.find("Cookie");
+        const bool session =
+            cookie != request.headers.end() &&
+            cookie->second.find("OSID=fresh") != std::string::npos;
+        constexpr std::string_view kContinue = "?continue=";
+        if (url.starts_with("/accounts/ServiceLogin")) {
+          ++*signin;
+          response->set_code(net::HTTP_FOUND);
+          response->AddCustomHeader(
+              "Location",
+              base::StrCat({"/accounts/SetOSID",
+                            url.substr(url.find(kContinue))}));
+          return response;
+        }
+        if (url.starts_with("/accounts/SetOSID")) {
+          response->set_code(net::HTTP_FOUND);
+          response->AddCustomHeader("Set-Cookie",
+                                    "OSID=fresh; Path=/; Secure; HttpOnly");
+          response->AddCustomHeader(
+              "Location", url.substr(url.find(kContinue) + kContinue.size()));
+          return response;
+        }
+        if (url != "/mail/u/0/feed/atom" && url != "/mail/u/1/feed/atom") {
+          return nullptr;
+        }
+        if (!session) {
+          response->set_code(net::HTTP_FOUND);
+          response->AddCustomHeader(
+              "Location", base::StrCat({"/accounts/ServiceLogin", kContinue,
+                                        url}));
+          return response;
+        }
+        const bool is_ada = url == "/mail/u/1/feed/atom";
+        ++*(is_ada ? ada : alice);
+        const int count = is_ada ? inbox->load() : 2;
+        std::string entries;
+        for (int n = 1; n <= count; ++n) {
+          entries += base::StrCat(
+              {"<entry><title>Subject ", base::NumberToString(n),
+               "</title><summary>s</summary><link rel=\"alternate\" "
+               "href=\"https://mail.google.com/mail?account_id=",
+               is_ada ? "ada@x.com" : "alice@x.com", "&amp;message_id=",
+               base::NumberToString(n),
+               "&amp;view=conv&amp;extsrc=atom\" type=\"text/html\"/>"
+               "<modified>2026-11-12T10:",
+               n < 10 ? "0" : "", base::NumberToString(n),
+               ":00Z</modified><issued>2026-11-12T10:", n < 10 ? "0" : "",
+               base::NumberToString(n), ":00Z</issued><id>tag:mail,2004:",
+               base::NumberToString(n), "</id><author><name>",
+               is_ada ? "Sender " : "Alice friend ", base::NumberToString(n),
+               "</name><email>s@mail.test</email></author></entry>"});
+        }
+        response->set_content_type("application/atom+xml; charset=UTF-8");
+        response->set_content(base::StrCat(
+            {"<?xml version=\"1.0\" encoding=\"UTF-8\"?><feed version=\"0.3\" "
+             "xmlns=\"http://purl.org/atom/ns#\"><title>Gmail - Inbox for ",
+             is_ada ? "ada@x.com" : "alice@x.com",
+             "</title><tagline>New messages in your Gmail Inbox</tagline>"
+             "<fullcount>",
+             base::NumberToString(count),
+             "</fullcount><link rel=\"alternate\" "
+             "href=\"https://mail.google.com/mail\" type=\"text/html\"/>",
+             entries, "</feed>"}));
+        return response;
+      },
+      base::Unretained(&ada_inbox), base::Unretained(&alice_reads),
+      base::Unretained(&ada_reads), base::Unretained(&signins)));
+  ASSERT_TRUE(gmail.Start());
+  CluGmailFeed::SetFeedOriginForTesting(gmail.base_url());
+
+  auto card_now = [&](const std::string& row) -> std::optional<base::DictValue> {
+    const base::DictValue state = window().CurrentState();
+    for (const base::Value& s :
+         *state.FindDict("windows")
+              ->FindDict(window().window_id())
+              ->FindListByDottedPath("overlay.surfaces")) {
+      if (*s.GetDict().FindString("surface") == "tab-hover" &&
+          *s.GetDict().FindStringByDottedPath("props.tabId") == row) {
+        return s.GetDict().Clone();
+      }
+    }
+    return std::nullopt;
+  };
+  auto close = [&] {
+    window().Hover(std::nullopt, std::nullopt);
+    ASSERT_TRUE(
+        base::test::RunUntil([&] { return !shell().IsPassiveVisible(2); }));
+  };
+
+  // A pinned row on alice's account reads her feed on its own, through the sign-in redirects, before any hover.
+  NewTab pinned_init;
+  pinned_init.url = "https://mail.google.com/mail/u/0/#inbox";
+  pinned_init.title = "Inbox - alice@x.com - Gmail";
+  const std::string pinned =
+      model()
+          .mutable_tree()
+          .InsertTab(pinned_init, DropTarget::Pinned(space(), "", 0),
+                     model().NowMs())
+          .value();
+  model().Commit();
+  ASSERT_TRUE(base::test::RunUntil([&] { return alice_reads.load() >= 1; }));
+  EXPECT_GE(signins.load(), 1);
+  // Its card opens from that answer, alice's 2, with no read of its own on the hover.
+  const int alice_before_hover = alice_reads.load();
+  window().Hover(pinned, gfx::Rect(60, 200, 0, 0));
+  ASSERT_TRUE(base::test::RunUntil([&] { return shell().IsPassiveVisible(2); }));
+  EXPECT_EQ(alice_reads.load(), alice_before_hover);
+  std::optional<base::DictValue> card = card_now(pinned);
+  ASSERT_TRUE(card);
+  EXPECT_EQ(*card->FindStringByDottedPath("props.mailSource"), "feed");
+  EXPECT_EQ(card->FindIntByDottedPath("props.unread"), 2);
+  ASSERT_EQ(card->FindListByDottedPath("props.mailItems")->size(), 2u);
+  EXPECT_EQ(*(*card->FindListByDottedPath("props.mailItems"))[0]
+                 .GetDict()
+                 .FindString("author"),
+            "Alice friend 2");
+  close();
+
+  // A favorite, live on his Gmail page, still on its loading screen.
+  NewTab ada_init;
+  ada_init.url = gmail.GetURL("mail.google.com", "/mail/u/1/").spec();
+  ada_init.title = "Gmail";
+  const std::string ada =
+      model()
+          .mutable_tree()
+          .InsertTab(ada_init, DropTarget::Favorite(0), model().NowMs())
+          .value();
+  model().Commit();
+  ASSERT_TRUE(window().ActivateRow(ada));
+  ASSERT_TRUE(content::WaitForLoadStop(Contents(ada)));
+  EXPECT_EQ(Contents(ada)->GetTitle(), u"Gmail");
+  ASSERT_TRUE(base::test::RunUntil([&] { return ada_reads.load() >= 1; }));
+  window().Hover(ada, gfx::Rect(60, 130, 0, 0));
+  ASSERT_TRUE(base::test::RunUntil([&] { return shell().IsPassiveVisible(2); }));
+  card = card_now(ada);
+  ASSERT_TRUE(card);
+  EXPECT_EQ(*card->FindStringByDottedPath("props.kind"), "mail");
+  EXPECT_EQ(*card->FindStringByDottedPath("props.mailSource"), "feed");
+  EXPECT_EQ(card->FindIntByDottedPath("props.unread"), 7);
+  const base::ListValue* items = card->FindListByDottedPath("props.mailItems");
+  ASSERT_EQ(items->size(), 5u);
+  EXPECT_EQ(*(*items)[0].GetDict().FindString("author"), "Sender 7");
+  EXPECT_EQ(*(*items)[0].GetDict().FindString("title"), "Subject 7");
+  EXPECT_EQ(*(*items)[4].GetDict().FindString("title"), "Subject 3");
+  EXPECT_EQ(card->FindDoubleByDottedPath("rect.width").value_or(0), kMailCardWidth + 16);
+  EXPECT_EQ(card->FindDoubleByDottedPath("rect.height").value_or(0),
+            6 + 30 + 5 * 44 + 6 + 16);
+
+  // The inbox draws: the badge's count, 7, is the card's.
+  ASSERT_TRUE(content::ExecJs(Contents(ada), "showInbox(7)"));
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return Contents(ada)->GetTitle() == u"Inbox (7) - ada@x.com - Gmail";
+  }));
+  card = card_now(ada);
+  ASSERT_TRUE(card);
+  EXPECT_EQ(card->FindIntByDottedPath("props.unread"), 7);
+
+  // New mail while the card is open: the page's count goes to 8, the feed is read again, and the open card redraws
+  // with 8 and the new message on top, without another hover.
+  ada_inbox = 8;
+  ASSERT_TRUE(content::ExecJs(Contents(ada), "showInbox(8)"));
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    const std::optional<base::DictValue> now = card_now(ada);
+    if (!now || now->FindIntByDottedPath("props.unread") != 8 ||
+        !now->FindStringByDottedPath("props.mailSource") ||
+        *now->FindStringByDottedPath("props.mailSource") != "feed") {
+      return false;
+    }
+    const base::ListValue* rows = now->FindListByDottedPath("props.mailItems");
+    return rows && rows->size() == 5u &&
+           *(*rows)[0].GetDict().FindString("title") == "Subject 8";
+  }));
+  EXPECT_TRUE(shell().IsPassiveVisible(2));
+  close();
+  CluGmailFeed::SetFeedOriginForTesting(GURL());
+}
+
+// Gmail freshness review: a Gmail favorite's dot draws its feed count only while that answer is fresh. A failed
+// read (the network not up yet at relaunch) is re-read once it goes stale, and a stale ok answer is re-read, both
+// through the recheck timer and without a hover or a wake, so the dot shows new mail and drops read mail on its own.
+// A badge-off favorite never reads by itself: its hovered answer is drawn while fresh and dropped once stale. A fake
+// feed server stands in for Gmail (never a real account).
+IN_PROC_BROWSER_TEST_F(CluTabsBrowserTest, CluTabsGmailDotRereadsStaleAndFailedAnswers) {
+  std::atomic<bool> offline = true;
+  std::atomic<int> inbox_count = 3;
+  std::atomic<int> requests = 0;
+  std::atomic<int> quiet_requests = 0;
+  net::EmbeddedTestServer gmail;
+  gmail.RegisterRequestHandler(base::BindRepeating(
+      [](std::atomic<bool>* offline, std::atomic<int>* inbox,
+         std::atomic<int>* requests, std::atomic<int>* quiet,
+         const net::test_server::HttpRequest& request)
+          -> std::unique_ptr<net::test_server::HttpResponse> {
+        const std::string& url = request.relative_url;
+        std::string account = "me@x.com";
+        int count = *inbox;
+        if (url == "/mail/u/4/feed/atom") {
+          ++*quiet;
+          account = "quiet@x.com";
+          count = 2;
+        } else if (url == "/mail/u/0/feed/atom") {
+          ++*requests;
+          if (*offline) {
+            auto failed =
+                std::make_unique<net::test_server::BasicHttpResponse>();
+            failed->set_code(net::HTTP_SERVICE_UNAVAILABLE);
+            return failed;
+          }
+        } else {
+          return nullptr;
+        }
+        auto response = std::make_unique<net::test_server::BasicHttpResponse>();
+        response->set_content_type("application/atom+xml");
+        response->set_content(base::StrCat(
+            {"<?xml version=\"1.0\" encoding=\"UTF-8\"?><feed version=\"0.3\" "
+             "xmlns=\"http://purl.org/atom/ns#\"><title>Gmail - Inbox for ",
+             account, "</title><fullcount>", base::NumberToString(count),
+             "</fullcount></feed>"}));
+        return response;
+      },
+      base::Unretained(&offline), base::Unretained(&inbox_count),
+      base::Unretained(&requests), base::Unretained(&quiet_requests)));
+  ASSERT_TRUE(gmail.Start());
+  CluGmailFeed::SetFeedOriginForTesting(gmail.base_url());
+
+  int favorite = 0;
+  auto insert = [&](int account, const std::string& title) {
+    NewTab init;
+    init.url = base::StrCat({"https://mail.google.com/mail/u/",
+                             base::NumberToString(account), "/#inbox"});
+    init.title = title;
+    const std::string id =
+        model()
+            .mutable_tree()
+            .InsertTab(init, DropTarget::Favorite(favorite++), model().NowMs())
+            .value();
+    model().Commit();
+    return id;
+  };
+  auto mail_unread = [&](const std::string& row) {
+    return window()
+        .CurrentState()
+        .FindDict("tabs")
+        ->FindDict(row)
+        ->Find("mailUnread")
+        ->Clone();
+  };
+  // The minute passes: every answer is stale and the recheck armed for the soonest one runs.
+  auto minute_later = [&] {
+    ASSERT_TRUE(base::test::RunUntil([&] {
+      std::ignore = window().CurrentState();
+      return window().GmailRecheckArmedForTesting();
+    }));
+    window().ExpireGmailFeedForTesting();
+    window().FireGmailRecheckForTesting();
+  };
+
+  // Relaunch before the network is up: the favorite's read fails, so no count, and a recheck is armed for it 5 seconds
+  // on, not a minute: no read has answered yet.
+  const std::string asleep = insert(0, "Inbox (3) - me@x.com - Gmail");
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    std::ignore = window().CurrentState();
+    return requests.load() == 1 && window().GmailRecheckArmedForTesting();
+  }));
+  EXPECT_TRUE(mail_unread(asleep).is_none());
+  EXPECT_LE(window().GmailRecheckDelayForTesting(), kGmailFeedQuickRetry);
+
+  // The network comes up; the favorite reads again by itself on that recheck, with no minute's wait.
+  offline = false;
+  ASSERT_TRUE(
+      base::test::RunUntil([&] { return mail_unread(asleep).is_int(); }));
+  EXPECT_EQ(mail_unread(asleep).GetInt(), 3);
+  EXPECT_EQ(requests.load(), 2);
+
+  // The mail is read on the phone: the stale answer is re-read and the dot drops, with no hover and no wake.
+  inbox_count = 0;
+  minute_later();
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    const base::Value unread = mail_unread(asleep);
+    return unread.is_int() && unread.GetInt() == 0;
+  }));
+  EXPECT_EQ(requests.load(), 3);
+  EXPECT_FALSE(model().FindContents(asleep));
+  EXPECT_FALSE(shell().IsPassiveVisible(2));
+
+  // A badge-off favorite reads only when hovered; its answer is drawn while fresh and dropped once stale.
+  const std::string quiet = insert(4, "Inbox (2) - quiet@x.com - Gmail");
+  ASSERT_TRUE(model().SetUnreadBadgeShown(quiet, false));
+  window().Hover(quiet, gfx::Rect(60, 130, 0, 0));
+  ASSERT_TRUE(
+      base::test::RunUntil([&] { return shell().IsPassiveVisible(2); }));
+  EXPECT_EQ(mail_unread(quiet).GetInt(), 2);
+  window().Hover(std::nullopt, std::nullopt);
+  ASSERT_TRUE(
+      base::test::RunUntil([&] { return !shell().IsPassiveVisible(2); }));
+  minute_later();
+  ASSERT_TRUE(
+      base::test::RunUntil([&] { return mail_unread(quiet).is_none(); }));
+  EXPECT_EQ(quiet_requests.load(), 1);
+  CluGmailFeed::SetFeedOriginForTesting(GURL());
+}
+
+// A background read that fails (no connection, a sign-in redirect) leaves the open Gmail card
+// with its messages; it never turns into the title-count card under the pointer. A fake feed server stands in for
+// Gmail (never a real account).
+IN_PROC_BROWSER_TEST_F(CluTabsBrowserTest, CluTabsOpenGmailCardKeepsItsMailWhenAReadFails) {
+  std::atomic<bool> offline = false;
+  std::atomic<int> requests = 0;
+  net::EmbeddedTestServer gmail;
+  gmail.RegisterRequestHandler(base::BindRepeating(
+      [](std::atomic<bool>* offline, std::atomic<int>* requests,
+         const net::test_server::HttpRequest& request)
+          -> std::unique_ptr<net::test_server::HttpResponse> {
+        if (request.relative_url != "/mail/u/0/feed/atom") {
+          return nullptr;
+        }
+        ++*requests;
+        auto response = std::make_unique<net::test_server::BasicHttpResponse>();
+        if (*offline) {
+          response->set_code(net::HTTP_SERVICE_UNAVAILABLE);
+          return response;
+        }
+        response->set_content_type("application/atom+xml");
+        response->set_content(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?><feed version=\"0.3\" "
+            "xmlns=\"http://purl.org/atom/ns#\"><title>Gmail - Inbox for "
+            "me@x.com</title><fullcount>1</fullcount><entry><title>Subject "
+            "1</title><summary>s</summary><link rel=\"alternate\" "
+            "href=\"https://mail.google.com/mail?message_id=1&amp;view=conv\" "
+            "type=\"text/html\"/><modified>2026-11-10T08:00:00Z</modified>"
+            "<issued>2026-11-10T08:00:00Z</issued><id>tag:mail,2004:1</id>"
+            "<author><name>Sender 1</name><email>s@mail.test</email></author>"
+            "</entry></feed>");
+        return response;
+      },
+      base::Unretained(&offline), base::Unretained(&requests)));
+  ASSERT_TRUE(gmail.Start());
+  CluGmailFeed::SetFeedOriginForTesting(gmail.base_url());
+
+  NewTab init;
+  init.url = "https://mail.google.com/mail/u/0/#inbox";
+  init.title = "Inbox (1) - me@x.com - Gmail";
+  const std::string row =
+      model()
+          .mutable_tree()
+          .InsertTab(init, DropTarget::Favorite(0), model().NowMs())
+          .value();
+  model().Commit();
+  auto mail_items = [&]() -> size_t {
+    const base::DictValue state = window().CurrentState();
+    for (const base::Value& s :
+         *state.FindDict("windows")
+              ->FindDict(window().window_id())
+              ->FindListByDottedPath("overlay.surfaces")) {
+      if (*s.GetDict().FindString("surface") == "tab-hover") {
+        const base::ListValue* items =
+            s.GetDict().FindListByDottedPath("props.mailItems");
+        return items ? items->size() : 0;
+      }
+    }
+    return 0;
+  };
+  window().Hover(row, gfx::Rect(60, 130, 0, 0));
+  ASSERT_TRUE(base::test::RunUntil([&] { return mail_items() == 1u; }));
+
+  // The minute passes with the card open, and the read that follows fails.
+  offline = true;
+  const int before = requests.load();
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    std::ignore = window().CurrentState();
+    return window().GmailRecheckArmedForTesting();
+  }));
+  window().ExpireGmailFeedForTesting();
+  window().FireGmailRecheckForTesting();
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    std::ignore = window().CurrentState();
+    return requests.load() > before;
+  }));
+  content::RunAllTasksUntilIdle();
+  EXPECT_TRUE(shell().IsPassiveVisible(2));
+  EXPECT_EQ(mail_items(), 1u);
+  window().Hover(std::nullopt, std::nullopt);
+  CluGmailFeed::SetFeedOriginForTesting(GURL());
+}
+
+// A failed read keeps the open card's mail only while the live title agrees with it. New
+// mail moves the Gmail page's title count after the last good answer; the read that follows fails, so the card shows
+// the title's count, as the row's tile dot does (GmailUnreadShown), instead of the older count and list.
+IN_PROC_BROWSER_TEST_F(CluTabsGmailLikeBrowserTest,
+                       CluTabsOpenGmailCardTakesANewerTitleCountWhenAReadFails) {
+  std::atomic<bool> failing = false;
+  std::atomic<int> reads = 0;
+  net::EmbeddedTestServer gmail(net::EmbeddedTestServer::TYPE_HTTPS);
+  gmail.RegisterRequestHandler(base::BindRepeating(
+      [](std::atomic<bool>* failing, std::atomic<int>* reads,
+         const net::test_server::HttpRequest& request)
+          -> std::unique_ptr<net::test_server::HttpResponse> {
+        auto response = std::make_unique<net::test_server::BasicHttpResponse>();
+        if (request.relative_url == "/mail/u/0/") {
+          response->set_content_type("text/html");
+          response->set_content(
+              "<!doctype html><title>Inbox (1) - me@x.com - Gmail</title>"
+              "<script>function showInbox(n) {"
+              "document.title = 'Inbox (' + n + ') - me@x.com - Gmail'; }"
+              "</script>");
+          return response;
+        }
+        if (request.relative_url != "/mail/u/0/feed/atom") {
+          return nullptr;
+        }
+        ++*reads;
+        if (*failing) {
+          response->set_code(net::HTTP_SERVICE_UNAVAILABLE);
+          return response;
+        }
+        response->set_content_type("application/atom+xml; charset=UTF-8");
+        response->set_content(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?><feed version=\"0.3\" "
+            "xmlns=\"http://purl.org/atom/ns#\"><title>Gmail - Inbox for "
+            "me@x.com</title><fullcount>1</fullcount><entry><title>Subject "
+            "1</title><summary>s</summary><link rel=\"alternate\" "
+            "href=\"https://mail.google.com/mail?message_id=1&amp;view=conv\" "
+            "type=\"text/html\"/><modified>2026-11-12T08:00:00Z</modified>"
+            "<issued>2026-11-12T08:00:00Z</issued><id>tag:mail,2004:1</id>"
+            "<author><name>Sender 1</name><email>s@mail.test</email></author>"
+            "</entry></feed>");
+        return response;
+      },
+      base::Unretained(&failing), base::Unretained(&reads)));
+  ASSERT_TRUE(gmail.Start());
+  CluGmailFeed::SetFeedOriginForTesting(gmail.base_url());
+
+  auto card_now = [&](const std::string& row) -> std::optional<base::DictValue> {
+    const base::DictValue state = window().CurrentState();
+    for (const base::Value& s :
+         *state.FindDict("windows")
+              ->FindDict(window().window_id())
+              ->FindListByDottedPath("overlay.surfaces")) {
+      if (*s.GetDict().FindString("surface") == "tab-hover" &&
+          *s.GetDict().FindStringByDottedPath("props.tabId") == row) {
+        return s.GetDict().Clone();
+      }
+    }
+    return std::nullopt;
+  };
+
+  NewTab init;
+  init.url = gmail.GetURL("mail.google.com", "/mail/u/0/").spec();
+  init.title = "Inbox (1) - me@x.com - Gmail";
+  const std::string row =
+      model()
+          .mutable_tree()
+          .InsertTab(init, DropTarget::Favorite(0), model().NowMs())
+          .value();
+  model().Commit();
+  ASSERT_TRUE(window().ActivateRow(row));
+  ASSERT_TRUE(content::WaitForLoadStop(Contents(row)));
+  ASSERT_TRUE(base::test::RunUntil([&] { return reads.load() >= 1; }));
+  window().Hover(row, gfx::Rect(60, 130, 0, 0));
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    const std::optional<base::DictValue> card = card_now(row);
+    return card && card->FindIntByDottedPath("props.unread") == 1 &&
+           card->FindListByDottedPath("props.mailItems") &&
+           card->FindListByDottedPath("props.mailItems")->size() == 1u;
+  }));
+
+  // New mail: the title says 2, the read it starts fails, and the open card follows the title.
+  failing = true;
+  const int before = reads.load();
+  ASSERT_TRUE(content::ExecJs(Contents(row), "showInbox(2)"));
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    std::ignore = window().CurrentState();
+    return reads.load() > before;
+  }));
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    const std::optional<base::DictValue> card = card_now(row);
+    return card && card->FindIntByDottedPath("props.unread") == 2;
+  }));
+  const std::optional<base::DictValue> card = card_now(row);
+  ASSERT_TRUE(card);
+  EXPECT_EQ(*card->FindStringByDottedPath("props.mailSource"), "title");
+  EXPECT_TRUE(shell().IsPassiveVisible(2));
+
+  window().Hover(std::nullopt, std::nullopt);
+  CluGmailFeed::SetFeedOriginForTesting(GURL());
+}
+
+// A Gmail card that opens on a failed feed answer
+// reads the feed again at once instead of waiting out the tile's retry. It shows the live title's count meanwhile and
+// fills in with the messages when that read answers: the same card, never closed and opened again. The card drawing
+// the failed answer to the read it asked for reads nothing more, and each new hover reads once. A fake Gmail page and
+// feed stand in for Gmail (never a real account).
+IN_PROC_BROWSER_TEST_F(CluTabsGmailLikeBrowserTest,
+                       CluTabsGmailCardOpeningOnAFailedReadFillsIn) {
+  std::atomic<bool> failing = true;
+  std::atomic<int> reads = 0;
+  net::EmbeddedTestServer gmail(net::EmbeddedTestServer::TYPE_HTTPS);
+  gmail.RegisterRequestHandler(base::BindRepeating(
+      [](std::atomic<bool>* failing, std::atomic<int>* reads,
+         const net::test_server::HttpRequest& request)
+          -> std::unique_ptr<net::test_server::HttpResponse> {
+        auto response = std::make_unique<net::test_server::BasicHttpResponse>();
+        if (request.relative_url == "/mail/u/0/") {
+          response->set_content_type("text/html");
+          response->set_content(
+              "<!doctype html><title>Inbox (2) - me@x.com - Gmail</title>");
+          return response;
+        }
+        if (request.relative_url != "/mail/u/0/feed/atom") {
+          return nullptr;
+        }
+        ++*reads;
+        if (*failing) {
+          response->set_code(net::HTTP_SERVICE_UNAVAILABLE);
+          return response;
+        }
+        response->set_content_type("application/atom+xml; charset=UTF-8");
+        response->set_content(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?><feed version=\"0.3\" "
+            "xmlns=\"http://purl.org/atom/ns#\"><title>Gmail - Inbox for "
+            "me@x.com</title><fullcount>2</fullcount><entry><title>Subject "
+            "1</title><summary>s</summary><link rel=\"alternate\" "
+            "href=\"https://mail.google.com/mail?message_id=1&amp;view=conv\" "
+            "type=\"text/html\"/><modified>2026-11-17T08:00:00Z</modified>"
+            "<issued>2026-11-17T08:00:00Z</issued><id>tag:mail,2004:1</id>"
+            "<author><name>Sender 1</name><email>s@mail.test</email></author>"
+            "</entry></feed>");
+        return response;
+      },
+      base::Unretained(&failing), base::Unretained(&reads)));
+  ASSERT_TRUE(gmail.Start());
+  CluGmailFeed::SetFeedOriginForTesting(gmail.base_url());
+
+  auto card_now = [&](const std::string& row) -> std::optional<base::DictValue> {
+    const base::DictValue state = window().CurrentState();
+    for (const base::Value& s :
+         *state.FindDict("windows")
+              ->FindDict(window().window_id())
+              ->FindListByDottedPath("overlay.surfaces")) {
+      if (*s.GetDict().FindString("surface") == "tab-hover" &&
+          *s.GetDict().FindStringByDottedPath("props.tabId") == row) {
+        return s.GetDict().Clone();
+      }
+    }
+    return std::nullopt;
+  };
+  auto close = [&] {
+    window().Hover(std::nullopt, std::nullopt);
+    ASSERT_TRUE(
+        base::test::RunUntil([&] { return !shell().IsPassiveVisible(2); }));
+  };
+
+  NewTab init;
+  init.url = gmail.GetURL("mail.google.com", "/mail/u/0/").spec();
+  init.title = "Inbox (2) - me@x.com - Gmail";
+  const std::string row =
+      model()
+          .mutable_tree()
+          .InsertTab(init, DropTarget::Favorite(0), model().NowMs())
+          .value();
+  model().Commit();
+  // Its badge off, the favorite reads its feed only for its card.
+  ASSERT_TRUE(model().SetUnreadBadgeShown(row, false));
+  ASSERT_TRUE(window().ActivateRow(row));
+  ASSERT_TRUE(content::WaitForLoadStop(Contents(row)));
+
+  // The feed fails: the card shows the live title's count.
+  window().Hover(row, gfx::Rect(60, 130, 0, 0));
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    const std::optional<base::DictValue> card = card_now(row);
+    return card && card->FindIntByDottedPath("props.unread") == 2;
+  }));
+  std::optional<base::DictValue> card = card_now(row);
+  ASSERT_TRUE(card);
+  EXPECT_EQ(*card->FindStringByDottedPath("props.mailSource"), "title");
+  close();
+  ASSERT_GE(reads.load(), 1);
+
+  // Hovered again at once, the card draws the title's count and reads once more; that failed answer asks for no other.
+  int before = reads.load();
+  window().Hover(row, gfx::Rect(60, 130, 0, 0));
+  card = card_now(row);
+  ASSERT_TRUE(card);
+  EXPECT_EQ(*card->FindStringByDottedPath("props.mailSource"), "title");
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return reads.load() == before + 1 &&
+           !window().GmailFeedReadingForTesting();
+  }));
+  content::RunAllTasksUntilIdle();
+  EXPECT_EQ(reads.load(), before + 1);
+  close();
+
+  // The feed answers again: the card opens at once on the title's count with a read under way, then the same card fills
+  // in with the message.
+  failing = false;
+  before = reads.load();
+  window().Hover(row, gfx::Rect(60, 130, 0, 0));
+  card = card_now(row);
+  ASSERT_TRUE(card);
+  EXPECT_EQ(*card->FindStringByDottedPath("props.mailSource"), "title");
+  EXPECT_EQ(card->FindIntByDottedPath("props.unread"), 2);
+  const std::string instance = *card->FindString("instanceId");
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    const std::optional<base::DictValue> now = card_now(row);
+    const base::ListValue* items =
+        now ? now->FindListByDottedPath("props.mailItems") : nullptr;
+    return items && items->size() == 1u;
+  }));
+  card = card_now(row);
+  ASSERT_TRUE(card);
+  EXPECT_EQ(*card->FindStringByDottedPath("props.mailSource"), "feed");
+  EXPECT_EQ(card->FindIntByDottedPath("props.unread"), 2);
+  EXPECT_EQ(*card->FindString("instanceId"), instance);
+  EXPECT_TRUE(shell().IsPassiveVisible(2));
+  EXPECT_EQ(reads.load(), before + 1);
+
+  window().Hover(std::nullopt, std::nullopt);
+  CluGmailFeed::SetFeedOriginForTesting(GURL());
+}
+
+// A sleeping favorite hovered right after a failed read reads the feed again for its
+// card, and when that read fails too the title pill stays open and fills in with the mail on the next ok answer,
+// whichever read gave it: here the tile's own retry, not the hover's. The same card, never closed and opened again. A
+// fake feed stands in for Gmail (never a real account).
+IN_PROC_BROWSER_TEST_F(CluTabsGmailLikeBrowserTest,
+                       CluTabsGmailSleepingCardFillsInFromTheTilesOwnRead) {
+  std::atomic<bool> failing = true;
+  std::atomic<int> reads = 0;
+  net::EmbeddedTestServer gmail(net::EmbeddedTestServer::TYPE_HTTPS);
+  gmail.RegisterRequestHandler(base::BindRepeating(
+      [](std::atomic<bool>* failing, std::atomic<int>* reads,
+         const net::test_server::HttpRequest& request)
+          -> std::unique_ptr<net::test_server::HttpResponse> {
+        if (request.relative_url != "/mail/u/0/feed/atom") {
+          return nullptr;
+        }
+        ++*reads;
+        auto response = std::make_unique<net::test_server::BasicHttpResponse>();
+        if (*failing) {
+          response->set_code(net::HTTP_SERVICE_UNAVAILABLE);
+          return response;
+        }
+        std::string entries;
+        for (int i = 1; i <= 2; ++i) {
+          const std::string n = base::NumberToString(i);
+          entries += base::StrCat(
+              {"<entry><title>Subject ", n,
+               "</title><summary>s</summary><link rel=\"alternate\" "
+               "href=\"https://mail.google.com/mail?message_id=",
+               n,
+               "&amp;view=conv\" type=\"text/html\"/>"
+               "<modified>2026-11-17T08:00:0",
+               n, "Z</modified><issued>2026-11-17T08:00:0", n,
+               "Z</issued><id>tag:mail,2004:", n,
+               "</id><author><name>Sender ", n,
+               "</name><email>s@mail.test</email></author></entry>"});
+        }
+        response->set_content_type("application/atom+xml; charset=UTF-8");
+        response->set_content(base::StrCat(
+            {"<?xml version=\"1.0\" encoding=\"UTF-8\"?><feed version=\"0.3\" "
+             "xmlns=\"http://purl.org/atom/ns#\"><title>Gmail - Inbox for "
+             "me@x.com</title><fullcount>2</fullcount>",
+             entries, "</feed>"}));
+        return response;
+      },
+      base::Unretained(&failing), base::Unretained(&reads)));
+  ASSERT_TRUE(gmail.Start());
+  CluGmailFeed::SetFeedOriginForTesting(gmail.base_url());
+
+  auto card_now = [&](const std::string& row) -> std::optional<base::DictValue> {
+    const base::DictValue state = window().CurrentState();
+    for (const base::Value& s :
+         *state.FindDict("windows")
+              ->FindDict(window().window_id())
+              ->FindListByDottedPath("overlay.surfaces")) {
+      if (*s.GetDict().FindString("surface") == "tab-hover" &&
+          *s.GetDict().FindStringByDottedPath("props.tabId") == row) {
+        return s.GetDict().Clone();
+      }
+    }
+    return std::nullopt;
+  };
+
+  // Asleep: the row is never activated, so it has no page and no title count. Its launch read fails.
+  NewTab init;
+  init.url = gmail.GetURL("mail.google.com", "/mail/u/0/").spec();
+  init.title = "Inbox (2) - me@x.com - Gmail";
+  const std::string row =
+      model()
+          .mutable_tree()
+          .InsertTab(init, DropTarget::Favorite(0), model().NowMs())
+          .value();
+  model().Commit();
+  ASSERT_FALSE(Contents(row));
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    std::ignore = window().CurrentState();
+    return reads.load() >= 1 && !window().GmailFeedReadingForTesting();
+  }));
+
+  // Hovered right after it failed: the hover reads again, that read fails too, and the card is the title pill.
+  const int failed = reads.load();
+  window().Hover(row, gfx::Rect(60, 130, 0, 0));
+  ASSERT_TRUE(base::test::RunUntil([&] { return card_now(row).has_value(); }));
+  EXPECT_GT(reads.load(), failed);
+  std::optional<base::DictValue> card = card_now(row);
+  ASSERT_TRUE(card);
+  EXPECT_EQ(*card->FindStringByDottedPath("props.kind"), "title");
+  const std::string instance = *card->FindString("instanceId");
+
+  // Gmail answers the tile's next read, which the hover never asked for: the open pill lists the mail.
+  failing = false;
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    std::ignore = window().CurrentState();
+    return window().GmailRecheckArmedForTesting();
+  }));
+  window().ExpireGmailFeedForTesting();
+  window().FireGmailRecheckForTesting();
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    const std::optional<base::DictValue> now = card_now(row);
+    const base::ListValue* items =
+        now ? now->FindListByDottedPath("props.mailItems") : nullptr;
+    return items && items->size() == 2u;
+  }));
+  card = card_now(row);
+  ASSERT_TRUE(card);
+  EXPECT_EQ(*card->FindStringByDottedPath("props.kind"), "mail");
+  EXPECT_EQ(*card->FindStringByDottedPath("props.mailSource"), "feed");
+  EXPECT_EQ(card->FindIntByDottedPath("props.unread"), 2);
+  EXPECT_EQ(*card->FindString("instanceId"), instance);
+  EXPECT_TRUE(shell().IsPassiveVisible(2));
+  EXPECT_FALSE(model().FindContents(row));
+
+  window().Hover(std::nullopt, std::nullopt);
+  CluGmailFeed::SetFeedOriginForTesting(GURL());
+}
+
+// Hovers during an outage each read the feed, and those failures stay out of the tile's backoff. Three
+// failed hovers used to push the tile's next retry from 5 s to 40 s, and the open pill waited that long after Gmail came
+// back. With real clocks the tile's quick retry still fills it in. A fake feed stands in for Gmail (never a real account).
+IN_PROC_BROWSER_TEST_F(CluTabsGmailLikeBrowserTest,
+                       CluTabsGmailFailedHoversLeaveTheTilesRetryOnSchedule) {
+  base::test::ScopedRunLoopTimeout wait(FROM_HERE, base::Seconds(40));
+  std::atomic<bool> failing = true;
+  std::atomic<int> reads = 0;
+  net::EmbeddedTestServer gmail(net::EmbeddedTestServer::TYPE_HTTPS);
+  gmail.RegisterRequestHandler(base::BindRepeating(
+      [](std::atomic<bool>* failing, std::atomic<int>* reads,
+         const net::test_server::HttpRequest& request)
+          -> std::unique_ptr<net::test_server::HttpResponse> {
+        if (request.relative_url != "/mail/u/0/feed/atom") {
+          return nullptr;
+        }
+        ++*reads;
+        auto response = std::make_unique<net::test_server::BasicHttpResponse>();
+        if (*failing) {
+          response->set_code(net::HTTP_SERVICE_UNAVAILABLE);
+          return response;
+        }
+        response->set_content_type("application/atom+xml; charset=UTF-8");
+        response->set_content(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?><feed version=\"0.3\" "
+            "xmlns=\"http://purl.org/atom/ns#\"><title>Gmail - Inbox for "
+            "me@x.com</title><fullcount>1</fullcount><entry><title>Subject 1"
+            "</title><summary>s</summary><link rel=\"alternate\" "
+            "href=\"https://mail.google.com/mail?message_id=1&amp;view=conv\" "
+            "type=\"text/html\"/><modified>2026-11-17T08:00:01Z</modified>"
+            "<issued>2026-11-17T08:00:01Z</issued><id>tag:mail,2004:1</id>"
+            "<author><name>Sender 1</name><email>s@mail.test</email></author>"
+            "</entry></feed>");
+        return response;
+      },
+      base::Unretained(&failing), base::Unretained(&reads)));
+  ASSERT_TRUE(gmail.Start());
+  CluGmailFeed::SetFeedOriginForTesting(gmail.base_url());
+
+  auto card_now = [&](const std::string& row) -> std::optional<base::DictValue> {
+    const base::DictValue state = window().CurrentState();
+    for (const base::Value& s :
+         *state.FindDict("windows")
+              ->FindDict(window().window_id())
+              ->FindListByDottedPath("overlay.surfaces")) {
+      if (*s.GetDict().FindString("surface") == "tab-hover" &&
+          *s.GetDict().FindStringByDottedPath("props.tabId") == row) {
+        return s.GetDict().Clone();
+      }
+    }
+    return std::nullopt;
+  };
+
+  // The relaunch: the favorite comes back asleep and its first read fails.
+  NewTab init;
+  init.url = gmail.GetURL("mail.google.com", "/mail/u/0/").spec();
+  init.title = "Inbox (1) - me@x.com - Gmail";
+  const std::string row =
+      model()
+          .mutable_tree()
+          .InsertTab(init, DropTarget::Favorite(0), model().NowMs())
+          .value();
+  model().Commit();
+  ASSERT_FALSE(Contents(row));
+  const std::optional<GURL> feed = GmailFeedUrl(init.url);
+  ASSERT_TRUE(feed);
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    std::ignore = window().CurrentState();
+    return reads.load() >= 1 && !window().GmailFeedReadingForTesting();
+  }));
+  ASSERT_EQ(window().GmailFeedMissesForTesting(*feed), 1);
+
+  // Three hovers, each reading the feed and failing. Only the tile's own retry may count, if a slow run reaches it.
+  for (int hover = 0; hover < 3; ++hover) {
+    const int before = reads.load();
+    window().Hover(row, gfx::Rect(60, 130, 0, 0));
+    ASSERT_TRUE(base::test::RunUntil([&] { return card_now(row).has_value(); }));
+    EXPECT_GT(reads.load(), before);
+    if (hover < 2) {
+      window().Hover(std::nullopt, std::nullopt);
+      ASSERT_TRUE(
+          base::test::RunUntil([&] { return !shell().IsPassiveVisible(2); }));
+    }
+  }
+  EXPECT_GE(reads.load(), 4);
+  EXPECT_LE(window().GmailFeedMissesForTesting(*feed), 2);
+
+  // Gmail is back and the pointer stays on the pill: the tile's own retry, 5 s after the launch read, lists the mail.
+  failing = false;
+  const base::ElapsedTimer since_recovery;
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    const std::optional<base::DictValue> now = card_now(row);
+    const base::ListValue* items =
+        now ? now->FindListByDottedPath("props.mailItems") : nullptr;
+    return items && items->size() == 1u;
+  }));
+  EXPECT_LT(since_recovery.Elapsed(), base::Seconds(25));
+  EXPECT_EQ(window().GmailFeedMissesForTesting(*feed), 0);
+
+  window().Hover(std::nullopt, std::nullopt);
+  CluGmailFeed::SetFeedOriginForTesting(GURL());
+}
+
+// Rio relaunches, the feed fails once, and a sleeping favorite is hovered
+// within 0.6 s of that failure. With real clocks and one hover, the hover reads the feed again and the card lists the
+// mail, without waking the row. A fake feed stands in for Gmail (never a real account).
+IN_PROC_BROWSER_TEST_F(CluTabsGmailLikeBrowserTest,
+                       CluTabsGmailSleepingCardHoveredRightAfterAFailedLaunchReadListsTheMail) {
+  std::atomic<int> reads = 0;
+  net::EmbeddedTestServer gmail(net::EmbeddedTestServer::TYPE_HTTPS);
+  gmail.RegisterRequestHandler(base::BindRepeating(
+      [](std::atomic<int>* reads, const net::test_server::HttpRequest& request)
+          -> std::unique_ptr<net::test_server::HttpResponse> {
+        if (request.relative_url != "/mail/u/0/feed/atom") {
+          return nullptr;
+        }
+        auto response = std::make_unique<net::test_server::BasicHttpResponse>();
+        // Only the first read fails.
+        if (++*reads == 1) {
+          response->set_code(net::HTTP_SERVICE_UNAVAILABLE);
+          return response;
+        }
+        std::string entries;
+        for (int i = 1; i <= 2; ++i) {
+          const std::string n = base::NumberToString(i);
+          entries += base::StrCat(
+              {"<entry><title>Subject ", n,
+               "</title><summary>s</summary><link rel=\"alternate\" "
+               "href=\"https://mail.google.com/mail?message_id=",
+               n,
+               "&amp;view=conv\" type=\"text/html\"/>"
+               "<modified>2026-11-17T08:00:0",
+               n, "Z</modified><issued>2026-11-17T08:00:0", n,
+               "Z</issued><id>tag:mail,2004:", n,
+               "</id><author><name>Sender ", n,
+               "</name><email>s@mail.test</email></author></entry>"});
+        }
+        response->set_content_type("application/atom+xml; charset=UTF-8");
+        response->set_content(base::StrCat(
+            {"<?xml version=\"1.0\" encoding=\"UTF-8\"?><feed version=\"0.3\" "
+             "xmlns=\"http://purl.org/atom/ns#\"><title>Gmail - Inbox for "
+             "me@x.com</title><fullcount>2</fullcount>",
+             entries, "</feed>"}));
+        return response;
+      },
+      base::Unretained(&reads)));
+  ASSERT_TRUE(gmail.Start());
+  CluGmailFeed::SetFeedOriginForTesting(gmail.base_url());
+
+  auto card_now = [&](const std::string& row) -> std::optional<base::DictValue> {
+    const base::DictValue state = window().CurrentState();
+    for (const base::Value& s :
+         *state.FindDict("windows")
+              ->FindDict(window().window_id())
+              ->FindListByDottedPath("overlay.surfaces")) {
+      if (*s.GetDict().FindString("surface") == "tab-hover" &&
+          *s.GetDict().FindStringByDottedPath("props.tabId") == row) {
+        return s.GetDict().Clone();
+      }
+    }
+    return std::nullopt;
+  };
+
+  // The relaunch: the favorite comes back asleep, with no page and no title count, and its first read fails.
+  NewTab init;
+  init.url = gmail.GetURL("mail.google.com", "/mail/u/0/").spec();
+  init.title = "Inbox (2) - me@x.com - Gmail";
+  const std::string row =
+      model()
+          .mutable_tree()
+          .InsertTab(init, DropTarget::Favorite(0), model().NowMs())
+          .value();
+  model().Commit();
+  ASSERT_FALSE(Contents(row));
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    std::ignore = window().CurrentState();
+    return reads.load() == 1 && !window().GmailFeedReadingForTesting();
+  }));
+
+  // Hovered once, right after the failure: that hover itself asks for the read, it does not wait for the tile's retry.
+  const base::ElapsedTimer since_failure;
+  window().Hover(row, gfx::Rect(60, 130, 0, 0));
+  EXPECT_LT(since_failure.Elapsed(), base::Milliseconds(600));
+  EXPECT_TRUE(window().GmailFeedReadingForTesting());
+
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    const std::optional<base::DictValue> now = card_now(row);
+    const base::ListValue* items =
+        now ? now->FindListByDottedPath("props.mailItems") : nullptr;
+    return items && items->size() == 2u;
+  }));
+  const std::optional<base::DictValue> card = card_now(row);
+  ASSERT_TRUE(card);
+  EXPECT_EQ(*card->FindStringByDottedPath("props.kind"), "mail");
+  EXPECT_EQ(*card->FindStringByDottedPath("props.mailSource"), "feed");
+  EXPECT_EQ(card->FindIntByDottedPath("props.unread"), 2);
+  EXPECT_EQ(reads.load(), 2);
+  EXPECT_TRUE(shell().IsPassiveVisible(2));
+  EXPECT_FALSE(model().FindContents(row));
+
+  window().Hover(std::nullopt, std::nullopt);
+  CluGmailFeed::SetFeedOriginForTesting(GURL());
+}
+
+// The favorite's first feed read fails as Rio relaunches, then Gmail answers. With real
+// clocks and no test clock push, a card opened on that failed read fills in with the list by itself within seconds
+// (the quick retry), on the same card, and the next hover lists the mail at once. A fake Gmail page and feed stand in
+// for Gmail (never a real account).
+IN_PROC_BROWSER_TEST_F(CluTabsGmailLikeBrowserTest,
+                       CluTabsGmailCardAfterAFailedLaunchReadListsTheMailInSeconds) {
+  std::atomic<int> reads = 0;
+  net::EmbeddedTestServer gmail(net::EmbeddedTestServer::TYPE_HTTPS);
+  gmail.RegisterRequestHandler(base::BindRepeating(
+      [](std::atomic<int>* reads, const net::test_server::HttpRequest& request)
+          -> std::unique_ptr<net::test_server::HttpResponse> {
+        auto response = std::make_unique<net::test_server::BasicHttpResponse>();
+        if (request.relative_url == "/mail/u/0/") {
+          response->set_content_type("text/html");
+          response->set_content(
+              "<!doctype html><title>Inbox (2) - me@x.com - Gmail</title>");
+          return response;
+        }
+        if (request.relative_url != "/mail/u/0/feed/atom") {
+          return nullptr;
+        }
+        // Only the first read fails.
+        if (++*reads == 1) {
+          response->set_code(net::HTTP_SERVICE_UNAVAILABLE);
+          return response;
+        }
+        std::string entries;
+        for (int i = 1; i <= 2; ++i) {
+          const std::string n = base::NumberToString(i);
+          entries += base::StrCat(
+              {"<entry><title>Subject ", n,
+               "</title><summary>s</summary><link rel=\"alternate\" "
+               "href=\"https://mail.google.com/mail?message_id=",
+               n,
+               "&amp;view=conv\" type=\"text/html\"/>"
+               "<modified>2026-11-17T08:00:0",
+               n, "Z</modified><issued>2026-11-17T08:00:0", n,
+               "Z</issued><id>tag:mail,2004:", n,
+               "</id><author><name>Sender ", n,
+               "</name><email>s@mail.test</email></author></entry>"});
+        }
+        response->set_content_type("application/atom+xml; charset=UTF-8");
+        response->set_content(base::StrCat(
+            {"<?xml version=\"1.0\" encoding=\"UTF-8\"?><feed version=\"0.3\" "
+             "xmlns=\"http://purl.org/atom/ns#\"><title>Gmail - Inbox for "
+             "me@x.com</title><fullcount>2</fullcount>",
+             entries, "</feed>"}));
+        return response;
+      },
+      base::Unretained(&reads)));
+  ASSERT_TRUE(gmail.Start());
+  CluGmailFeed::SetFeedOriginForTesting(gmail.base_url());
+  base::test::ScopedRunLoopTimeout wait(FROM_HERE, base::Seconds(40));
+
+  auto card_now = [&](const std::string& row) -> std::optional<base::DictValue> {
+    const base::DictValue state = window().CurrentState();
+    for (const base::Value& s :
+         *state.FindDict("windows")
+              ->FindDict(window().window_id())
+              ->FindListByDottedPath("overlay.surfaces")) {
+      if (*s.GetDict().FindString("surface") == "tab-hover" &&
+          *s.GetDict().FindStringByDottedPath("props.tabId") == row) {
+        return s.GetDict().Clone();
+      }
+    }
+    return std::nullopt;
+  };
+  auto listed = [&](const std::string& row) {
+    const std::optional<base::DictValue> card = card_now(row);
+    const base::ListValue* items =
+        card ? card->FindListByDottedPath("props.mailItems") : nullptr;
+    return items ? items->size() : size_t{0};
+  };
+
+  // The relaunch: the favorite, badge on, reads its feed as it comes back, and that read fails.
+  NewTab init;
+  init.url = gmail.GetURL("mail.google.com", "/mail/u/0/").spec();
+  init.title = "Inbox (2) - me@x.com - Gmail";
+  const std::string row =
+      model()
+          .mutable_tree()
+          .InsertTab(init, DropTarget::Favorite(0), model().NowMs())
+          .value();
+  model().Commit();
+  ASSERT_TRUE(window().ActivateRow(row));
+  ASSERT_TRUE(content::WaitForLoadStop(Contents(row)));
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    std::ignore = window().CurrentState();
+    return reads.load() >= 1;
+  }));
+
+  // Hovered right after it failed: the card shows the live title's count, then lists the mail by itself.
+  const base::ElapsedTimer opened;
+  window().Hover(row, gfx::Rect(60, 130, 0, 0));
+  ASSERT_TRUE(base::test::RunUntil([&] { return card_now(row).has_value(); }));
+  std::optional<base::DictValue> card = card_now(row);
+  const std::string instance = *card->FindString("instanceId");
+  if (reads.load() == 1) {
+    EXPECT_EQ(*card->FindStringByDottedPath("props.mailSource"), "title");
+    EXPECT_EQ(card->FindIntByDottedPath("props.unread"), 2);
+  }
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    std::ignore = window().CurrentState();
+    return listed(row) == 2u;
+  }));
+  EXPECT_LT(opened.Elapsed(), base::Seconds(15));
+  card = card_now(row);
+  ASSERT_TRUE(card);
+  EXPECT_EQ(*card->FindStringByDottedPath("props.mailSource"), "feed");
+  EXPECT_EQ(*card->FindString("instanceId"), instance);
+  EXPECT_TRUE(shell().IsPassiveVisible(2));
+  EXPECT_GE(reads.load(), 2);
+
+  // The next hover lists the mail at once.
+  window().Hover(std::nullopt, std::nullopt);
+  ASSERT_TRUE(
+      base::test::RunUntil([&] { return !shell().IsPassiveVisible(2); }));
+  window().Hover(row, gfx::Rect(60, 130, 0, 0));
+  EXPECT_EQ(listed(row), 2u);
+
+  window().Hover(std::nullopt, std::nullopt);
+  CluGmailFeed::SetFeedOriginForTesting(GURL());
+}
+
+// After a failed read, the open card's other redraws keep its last good mail too. The Gmail
+// page's title changes without changing the inbox count (a chat notification), the tab change redraws the card
+// (OnTabChangedAt()), and the card still lists the mail rather than collapse to the title's count under the pointer.
+IN_PROC_BROWSER_TEST_F(CluTabsGmailLikeBrowserTest,
+                       CluTabsOpenGmailCardKeepsItsMailThroughATitleChangeAfterAFailedRead) {
+  std::atomic<bool> failing = false;
+  std::atomic<int> reads = 0;
+  net::EmbeddedTestServer gmail(net::EmbeddedTestServer::TYPE_HTTPS);
+  gmail.RegisterRequestHandler(base::BindRepeating(
+      [](std::atomic<bool>* failing, std::atomic<int>* reads,
+         const net::test_server::HttpRequest& request)
+          -> std::unique_ptr<net::test_server::HttpResponse> {
+        auto response = std::make_unique<net::test_server::BasicHttpResponse>();
+        if (request.relative_url == "/mail/u/0/") {
+          response->set_content_type("text/html");
+          response->set_content(
+              "<!doctype html><title>Inbox (1) - me@x.com - Gmail</title>"
+              "<script>function showInbox(n) {"
+              "document.title = 'Inbox (' + n + ') - me@x.com - Gmail'; }"
+              "function notify() { document.title = 'Sender 1 says hi'; }"
+              "</script>");
+          return response;
+        }
+        if (request.relative_url != "/mail/u/0/feed/atom") {
+          return nullptr;
+        }
+        ++*reads;
+        if (*failing) {
+          response->set_code(net::HTTP_SERVICE_UNAVAILABLE);
+          return response;
+        }
+        response->set_content_type("application/atom+xml; charset=UTF-8");
+        response->set_content(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?><feed version=\"0.3\" "
+            "xmlns=\"http://purl.org/atom/ns#\"><title>Gmail - Inbox for "
+            "me@x.com</title><fullcount>1</fullcount><entry><title>Subject "
+            "1</title><summary>s</summary><link rel=\"alternate\" "
+            "href=\"https://mail.google.com/mail?message_id=1&amp;view=conv\" "
+            "type=\"text/html\"/><modified>2026-11-12T08:00:00Z</modified>"
+            "<issued>2026-11-12T08:00:00Z</issued><id>tag:mail,2004:1</id>"
+            "<author><name>Sender 1</name><email>s@mail.test</email></author>"
+            "</entry></feed>");
+        return response;
+      },
+      base::Unretained(&failing), base::Unretained(&reads)));
+  ASSERT_TRUE(gmail.Start());
+  CluGmailFeed::SetFeedOriginForTesting(gmail.base_url());
+
+  auto card_now = [&](const std::string& row) -> std::optional<base::DictValue> {
+    const base::DictValue state = window().CurrentState();
+    for (const base::Value& s :
+         *state.FindDict("windows")
+              ->FindDict(window().window_id())
+              ->FindListByDottedPath("overlay.surfaces")) {
+      if (*s.GetDict().FindString("surface") == "tab-hover" &&
+          *s.GetDict().FindStringByDottedPath("props.tabId") == row) {
+        return s.GetDict().Clone();
+      }
+    }
+    return std::nullopt;
+  };
+
+  NewTab init;
+  init.url = gmail.GetURL("mail.google.com", "/mail/u/0/").spec();
+  init.title = "Inbox (1) - me@x.com - Gmail";
+  const std::string row =
+      model()
+          .mutable_tree()
+          .InsertTab(init, DropTarget::Favorite(0), model().NowMs())
+          .value();
+  model().Commit();
+  ASSERT_TRUE(window().ActivateRow(row));
+  ASSERT_TRUE(content::WaitForLoadStop(Contents(row)));
+  ASSERT_TRUE(base::test::RunUntil([&] { return reads.load() >= 1; }));
+  window().Hover(row, gfx::Rect(60, 130, 0, 0));
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    const std::optional<base::DictValue> card = card_now(row);
+    return card && card->FindIntByDottedPath("props.unread") == 1 &&
+           card->FindListByDottedPath("props.mailItems") &&
+           card->FindListByDottedPath("props.mailItems")->size() == 1u;
+  }));
+
+  // The minute passes with the card open, and the read that follows fails: the card keeps its mail.
+  failing = true;
+  const int before = reads.load();
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    std::ignore = window().CurrentState();
+    return window().GmailRecheckArmedForTesting();
+  }));
+  window().ExpireGmailFeedForTesting();
+  window().FireGmailRecheckForTesting();
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    std::ignore = window().CurrentState();
+    return reads.load() > before;
+  }));
+  content::RunAllTasksUntilIdle();
+
+  // A chat notification retitles the page with no inbox count; the last count (1) stands and the card keeps its list.
+  ASSERT_TRUE(content::ExecJs(Contents(row), "notify()"));
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return Contents(row)->GetTitle() == u"Sender 1 says hi"; }));
+  content::RunAllTasksUntilIdle();
+  const std::optional<base::DictValue> card = card_now(row);
+  ASSERT_TRUE(card);
+  EXPECT_EQ(card->FindIntByDottedPath("props.unread"), 1);
+  ASSERT_TRUE(card->FindListByDottedPath("props.mailItems"));
+  EXPECT_EQ(card->FindListByDottedPath("props.mailItems")->size(), 1u);
+  EXPECT_NE(*card->FindStringByDottedPath("props.mailSource"), "title");
+  EXPECT_TRUE(shell().IsPassiveVisible(2));
+
+  window().Hover(std::nullopt, std::nullopt);
+  CluGmailFeed::SetFeedOriginForTesting(GURL());
+}
+
+// A feed that never answered gives the open card nothing to keep. An asleep Gmail favorite
+// (no title count) whose every read fails shows the plain card; hovering it again while that card is open never turns
+// it into a "0 unread" mail card drawn from the feed.
+IN_PROC_BROWSER_TEST_F(CluTabsGmailLikeBrowserTest,
+                       CluTabsOpenGmailCardShowsNoFeedMailWhenNoReadEverAnswered) {
+  std::atomic<int> reads = 0;
+  net::EmbeddedTestServer gmail(net::EmbeddedTestServer::TYPE_HTTPS);
+  gmail.RegisterRequestHandler(base::BindRepeating(
+      [](std::atomic<int>* reads, const net::test_server::HttpRequest& request)
+          -> std::unique_ptr<net::test_server::HttpResponse> {
+        if (request.relative_url != "/mail/u/0/feed/atom") {
+          return nullptr;
+        }
+        ++*reads;
+        auto response = std::make_unique<net::test_server::BasicHttpResponse>();
+        response->set_code(net::HTTP_SERVICE_UNAVAILABLE);
+        return response;
+      },
+      base::Unretained(&reads)));
+  ASSERT_TRUE(gmail.Start());
+  CluGmailFeed::SetFeedOriginForTesting(gmail.base_url());
+
+  auto card_now = [&](const std::string& row) -> std::optional<base::DictValue> {
+    const base::DictValue state = window().CurrentState();
+    for (const base::Value& s :
+         *state.FindDict("windows")
+              ->FindDict(window().window_id())
+              ->FindListByDottedPath("overlay.surfaces")) {
+      if (*s.GetDict().FindString("surface") == "tab-hover" &&
+          *s.GetDict().FindStringByDottedPath("props.tabId") == row) {
+        return s.GetDict().Clone();
+      }
+    }
+    return std::nullopt;
+  };
+
+  // Asleep: the row is never activated, so it has no page and no title count.
+  NewTab init;
+  init.url = gmail.GetURL("mail.google.com", "/mail/u/0/").spec();
+  init.title = "Gmail";
+  const std::string row =
+      model()
+          .mutable_tree()
+          .InsertTab(init, DropTarget::Favorite(0), model().NowMs())
+          .value();
+  model().Commit();
+  ASSERT_FALSE(Contents(row));
+  window().Hover(row, gfx::Rect(60, 130, 0, 0));
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return reads.load() >= 1 && card_now(row).has_value();
+  }));
+  content::RunAllTasksUntilIdle();
+  std::optional<base::DictValue> card = card_now(row);
+  ASSERT_TRUE(card);
+  EXPECT_NE(*card->FindStringByDottedPath("props.kind"), "mail");
+
+  // The pointer comes back while the card is open (hoverEnter holds it and sends tabs.hover again).
+  window().Hover(row, gfx::Rect(60, 130, 0, 0));
+  content::RunAllTasksUntilIdle();
+  card = card_now(row);
+  ASSERT_TRUE(card);
+  EXPECT_NE(*card->FindStringByDottedPath("props.kind"), "mail");
+  EXPECT_FALSE(card->FindStringByDottedPath("props.mailSource"));
+
+  window().Hover(std::nullopt, std::nullopt);
+  CluGmailFeed::SetFeedOriginForTesting(GURL());
+}
+
+// A window a cross-profile switch hid opens no card, even when a row's hover timer runs out
+// after the switch (tabs.hover arrives late).
+IN_PROC_BROWSER_TEST_F(CluTabsBrowserTest, CluTabsHiddenWindowOpensNoHoverCard) {
+  NewTab init;
+  init.url = "https://example.test/a";
+  init.title = "A";
+  const std::string row =
+      model()
+          .mutable_tree()
+          .InsertTab(init, DropTarget::Pinned(space(), "", 0), model().NowMs())
+          .value();
+  model().Commit();
+  window().SetHiddenBySwitch(true);
+  window().Hover(row, gfx::Rect(60, 130, 0, 0));
+  content::RunAllTasksUntilIdle();
+  EXPECT_FALSE(shell().IsPassiveVisible(2));
+  window().SetHiddenBySwitch(false);
+  window().Hover(row, gfx::Rect(60, 130, 0, 0));
+  EXPECT_TRUE(
+      base::test::RunUntil([&] { return shell().IsPassiveVisible(2); }));
+  window().Hover(std::nullopt, std::nullopt);
+}
+
+// Gmail dot review: a favorite whose feed starts failing after it answered (an account signed out) re-reads it a
+// minute after the first failure, then two minutes, doubling up to 30, and an ok answer starts the wait over at a
+// minute. Before any ok answer the first failures re-read within seconds instead
+// (CluTabsGmailDotRereadsStaleAndFailedAnswers). A fake feed server stands in for Gmail (never a real account).
+IN_PROC_BROWSER_TEST_F(CluTabsBrowserTest, CluTabsGmailDotBacksOffAFailingFeed) {
+  std::atomic<bool> offline = false;
+  std::atomic<int> requests = 0;
+  net::EmbeddedTestServer gmail;
+  gmail.RegisterRequestHandler(base::BindRepeating(
+      [](std::atomic<bool>* offline, std::atomic<int>* requests,
+         const net::test_server::HttpRequest& request)
+          -> std::unique_ptr<net::test_server::HttpResponse> {
+        if (request.relative_url != "/mail/u/0/feed/atom") {
+          return nullptr;
+        }
+        ++*requests;
+        auto response = std::make_unique<net::test_server::BasicHttpResponse>();
+        if (*offline) {
+          response->set_code(net::HTTP_SERVICE_UNAVAILABLE);
+          return response;
+        }
+        response->set_content_type("application/atom+xml");
+        response->set_content(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?><feed version=\"0.3\" "
+            "xmlns=\"http://purl.org/atom/ns#\"><title>Gmail - Inbox for "
+            "me@x.com</title><fullcount>3</fullcount></feed>");
+        return response;
+      },
+      base::Unretained(&offline), base::Unretained(&requests)));
+  ASSERT_TRUE(gmail.Start());
+  CluGmailFeed::SetFeedOriginForTesting(gmail.base_url());
+
+  NewTab init;
+  init.url = "https://mail.google.com/mail/u/0/#inbox";
+  init.title = "Inbox (3) - me@x.com - Gmail";
+  const std::string row =
+      model()
+          .mutable_tree()
+          .InsertTab(init, DropTarget::Favorite(0), model().NowMs())
+          .value();
+  model().Commit();
+  auto mail_unread = [&] {
+    return window()
+        .CurrentState()
+        .FindDict("tabs")
+        ->FindDict(row)
+        ->Find("mailUnread")
+        ->Clone();
+  };
+  // The answer to read `count` has come back: a recheck is armed only once no read runs.
+  auto answered = [&](int count) {
+    ASSERT_TRUE(base::test::RunUntil([&] {
+      std::ignore = window().CurrentState();
+      return requests.load() == count && window().GmailRecheckArmedForTesting();
+    }));
+  };
+  // A minute passes and the recheck runs. A read it starts leaves no recheck armed while it runs.
+  auto minute_later = [&] {
+    window().ExpireGmailFeedForTesting();
+    window().FireGmailRecheckForTesting();
+    std::ignore = window().CurrentState();
+  };
+
+  answered(1);
+  ASSERT_TRUE(base::test::RunUntil([&] { return mail_unread().is_int(); }));
+  offline = true;
+  minute_later();
+  answered(2);
+  EXPECT_TRUE(mail_unread().is_none());
+  // One failure: re-read a minute later.
+  minute_later();
+  answered(3);
+  // Two failures in a row: a minute is not enough, the read waits for the second.
+  minute_later();
+  EXPECT_TRUE(window().GmailRecheckArmedForTesting());
+  EXPECT_EQ(requests.load(), 3);
+  offline = false;
+  minute_later();
+  ASSERT_TRUE(base::test::RunUntil([&] { return mail_unread().is_int(); }));
+  EXPECT_EQ(mail_unread().GetInt(), 3);
+  answered(4);
+
+  // The ok answer starts the wait over: the next failure is re-read a minute later.
+  offline = true;
+  minute_later();
+  answered(5);
+  EXPECT_TRUE(mail_unread().is_none());
+  minute_later();
+  answered(6);
+  CluGmailFeed::SetFeedOriginForTesting(GURL());
+}
+
+// Gmail newest-wins review: a read that fails on the connection (here it times out, the server never answering) is
+// retried on the minute however many fail in a row, never on the HTTP backoff, and once the network is back the
+// favorite reads at once, without waiting out its minute. A fake feed server stands in for Gmail (never a real account).
+IN_PROC_BROWSER_TEST_F(CluTabsBrowserTest,
+                       CluTabsGmailDotRetriesConnectionErrorsWhenOnline) {
+  std::atomic<bool> offline = true;
+  std::atomic<int> requests = 0;
+  net::EmbeddedTestServer gmail;
+  gmail.RegisterRequestHandler(base::BindRepeating(
+      [](std::atomic<bool>* offline, std::atomic<int>* requests,
+         const net::test_server::HttpRequest& request)
+          -> std::unique_ptr<net::test_server::HttpResponse> {
+        if (request.relative_url != "/mail/u/0/feed/atom") {
+          return nullptr;
+        }
+        ++*requests;
+        if (*offline) {
+          // No answer at all: the read times out, as with the connection down.
+          return std::make_unique<net::test_server::HungResponse>();
+        }
+        auto response = std::make_unique<net::test_server::BasicHttpResponse>();
+        response->set_content_type("application/atom+xml");
+        response->set_content(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?><feed version=\"0.3\" "
+            "xmlns=\"http://purl.org/atom/ns#\"><title>Gmail - Inbox for "
+            "me@x.com</title><fullcount>3</fullcount></feed>");
+        return response;
+      },
+      base::Unretained(&offline), base::Unretained(&requests)));
+  ASSERT_TRUE(gmail.Start());
+  CluGmailFeed::SetFeedOriginForTesting(gmail.base_url());
+
+  NewTab init;
+  init.url = "https://mail.google.com/mail/u/0/#inbox";
+  init.title = "Inbox (3) - me@x.com - Gmail";
+  const std::string row =
+      model()
+          .mutable_tree()
+          .InsertTab(init, DropTarget::Favorite(0), model().NowMs())
+          .value();
+  model().Commit();
+  auto mail_unread = [&] {
+    return window()
+        .CurrentState()
+        .FindDict("tabs")
+        ->FindDict(row)
+        ->Find("mailUnread")
+        ->Clone();
+  };
+  auto answered = [&](int count) {
+    ASSERT_TRUE(base::test::RunUntil([&] {
+      std::ignore = window().CurrentState();
+      return requests.load() == count && window().GmailRecheckArmedForTesting();
+    }));
+  };
+
+  // Five connection failures in a row: each is re-read within a minute, where Gmail's own failures would wait 16.
+  for (int read = 1; read <= 5; ++read) {
+    answered(read);
+    EXPECT_TRUE(mail_unread().is_none());
+    EXPECT_LE(window().GmailRecheckDelayForTesting(), base::Seconds(60))
+        << read;
+    if (read < 5) {
+      window().ExpireGmailFeedForTesting();
+      window().FireGmailRecheckForTesting();
+    }
+  }
+
+  // The network comes back: the favorite reads now, with its minute still to run.
+  offline = false;
+  net::NetworkChangeNotifier::NotifyObserversOfNetworkChangeForTests(
+      net::NetworkChangeNotifier::CONNECTION_WIFI);
+  ASSERT_TRUE(base::test::RunUntil([&] { return mail_unread().is_int(); }));
+  EXPECT_EQ(mail_unread().GetInt(), 3);
+  EXPECT_EQ(requests.load(), 6);
+  CluGmailFeed::SetFeedOriginForTesting(GURL());
+}
+
+// Gmail newest-wins review: a live Gmail row's tile dot and card share one rule, the newer of the feed's answer and
+// the live page's own title count, in any language. A title that changes after the feed answered and disagrees asks
+// the feed again at once, without a hover or a stale answer, and the new answer decides both; one disagreement asks
+// once, never on every snapshot. A fake Gmail page and feed stand in for Gmail (never a real account).
+IN_PROC_BROWSER_TEST_F(CluTabsBrowserTest,
+                       CluTabsGmailNewerTitleAsksTheFeedAgain) {
+  std::atomic<int> inbox_count = 1;
+  std::atomic<int> requests = 0;
+  net::EmbeddedTestServer gmail(net::EmbeddedTestServer::TYPE_HTTPS);
+  gmail.SetSSLConfig(HttpsCertFor({"mail.google.com"}));
+  gmail.RegisterRequestHandler(base::BindRepeating(
+      [](std::atomic<int>* inbox, std::atomic<int>* requests,
+         const net::test_server::HttpRequest& request)
+          -> std::unique_ptr<net::test_server::HttpResponse> {
+        auto response = std::make_unique<net::test_server::BasicHttpResponse>();
+        if (request.relative_url != "/mail/u/0/feed/atom") {
+          response->set_content_type("text/html");
+          response->set_content("<title>Gmail</title>");
+          return response;
+        }
+        ++*requests;
+        const int count = *inbox;
+        std::string entries;
+        for (int i = 0; i < count; ++i) {
+          entries += base::StrCat(
+              {"<entry><title>Subject ", base::NumberToString(i),
+               "</title><issued>2026-11-10T12:0", base::NumberToString(i),
+               ":00Z</issued><author><name>Sender</name></author></entry>"});
+        }
+        response->set_content_type("application/atom+xml");
+        response->set_content(base::StrCat(
+            {"<?xml version=\"1.0\" encoding=\"UTF-8\"?><feed version=\"0.3\" "
+             "xmlns=\"http://purl.org/atom/ns#\"><title>Gmail - Inbox for "
+             "me@x.com</title><fullcount>",
+             base::NumberToString(count), "</fullcount>", entries, "</feed>"}));
+        return response;
+      },
+      base::Unretained(&inbox_count), base::Unretained(&requests)));
+  ASSERT_TRUE(gmail.Start());
+  CluGmailFeed::SetFeedOriginForTesting(gmail.base_url());
+
+  base::expected<std::string, std::string> created = window().CreateRow(
+      gmail.GetURL("mail.google.com", "/mail/u/0/"), std::nullopt,
+      /*activate=*/true);
+  ASSERT_TRUE(created.has_value());
+  const std::string row = created.value();
+  ASSERT_TRUE(content::WaitForLoadStop(Contents(row)));
+  auto tab = [&] {
+    return window().CurrentState().FindDict("tabs")->FindDict(row)->Clone();
+  };
+  auto set_title = [&](const std::string& title) {
+    ASSERT_TRUE(content::ExecJs(Contents(row),
+                                "document.title = '" + title + "'"));
+    ASSERT_TRUE(base::test::RunUntil([&] {
+      return Contents(row)->GetTitle() == base::UTF8ToUTF16(title);
+    }));
+  };
+  auto card = [&]() -> std::optional<base::DictValue> {
+    window().Hover(row, gfx::Rect(240, 100, 0, 0));
+    if (!base::test::RunUntil([&] { return shell().IsPassiveVisible(2); })) {
+      return std::nullopt;
+    }
+    std::optional<base::DictValue> found;
+    const base::DictValue state = window().CurrentState();
+    for (const base::Value& s :
+         *state.FindDict("windows")
+              ->FindDict(window().window_id())
+              ->FindListByDottedPath("overlay.surfaces")) {
+      if (*s.GetDict().FindString("surface") == "tab-hover") {
+        found = s.GetDict().Clone();
+      }
+    }
+    window().Hover(std::nullopt, std::nullopt);
+    EXPECT_TRUE(
+        base::test::RunUntil([&] { return !shell().IsPassiveVisible(2); }));
+    return found;
+  };
+
+  // The inbox title and the feed agree on 1: the feed decides, its message listed.
+  set_title("Inbox (1) - me@x.com - Gmail");
+  std::optional<base::DictValue> shown = card();
+  ASSERT_TRUE(shown);
+  EXPECT_EQ(*shown->FindStringByDottedPath("props.mailSource"), "feed");
+  EXPECT_EQ(shown->FindIntByDottedPath("props.unread"), 1);
+  EXPECT_EQ(shown->FindListByDottedPath("props.mailItems")->size(), 1u);
+  EXPECT_EQ(tab().FindInt("mailUnread"), 1);
+  EXPECT_EQ(tab().FindInt("titleUnread"), 1);
+  const int after_first = requests.load();
+
+  // The message is read in the page: the newer title says 0, the feed is asked again at once and agrees.
+  inbox_count = 0;
+  set_title("Inbox - me@x.com - Gmail");
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return requests.load() == after_first + 1 &&
+           tab().FindInt("mailUnread") == 0;
+  }));
+  EXPECT_EQ(tab().FindInt("titleUnread"), 0);
+  shown = card();
+  ASSERT_TRUE(shown);
+  EXPECT_EQ(*shown->FindStringByDottedPath("props.mailSource"), "feed");
+  EXPECT_EQ(shown->FindIntByDottedPath("props.unread"), 0);
+
+  // New mail arrives in another language's inbox title: the feed is asked again and both show 2.
+  inbox_count = 2;
+  set_title("Posteingang (2) - me@x.com - Gmail");
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return requests.load() == after_first + 2 &&
+           tab().FindInt("mailUnread") == 2;
+  }));
+  EXPECT_EQ(tab().FindInt("titleUnread"), 2);
+
+  // A title that keeps disagreeing asks once: the feed's newer 2 decides the card, and no snapshot reads again.
+  set_title("Recibidos (5) - me@x.com - Gmail");
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return requests.load() == after_first + 3 && tab().FindInt("titleUnread") == 5;
+  }));
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    const base::DictValue t = tab();
+    return t.FindDouble("mailAt") && t.FindDouble("titleAt") &&
+           *t.FindDouble("mailAt") > *t.FindDouble("titleAt");
+  }));
+  shown = card();
+  ASSERT_TRUE(shown);
+  EXPECT_EQ(*shown->FindStringByDottedPath("props.mailSource"), "feed");
+  EXPECT_EQ(shown->FindIntByDottedPath("props.unread"), 2);
+  for (int i = 0; i < 5; ++i) {
+    std::ignore = window().CurrentState();
+  }
+  EXPECT_EQ(requests.load(), after_first + 3);
+  CluGmailFeed::SetFeedOriginForTesting(GURL());
+}
+
+// Gmail newest-wins review: a Gmail favorite off its pinned URL shows its stored title, but its dot and its card both
+// read the live page's own title count. With no feed answer (the feed fails), a live title that says nothing unread
+// leaves the dot dark and the card plain however many the stored title says, and a live count shows on both. A fake
+// Gmail page stands in for Gmail (never a real account).
+IN_PROC_BROWSER_TEST_F(CluTabsBrowserTest,
+                       CluTabsGmailOffPinnedRowReadsTheLiveTitle) {
+  net::EmbeddedTestServer gmail(net::EmbeddedTestServer::TYPE_HTTPS);
+  gmail.SetSSLConfig(HttpsCertFor({"mail.google.com"}));
+  gmail.RegisterRequestHandler(base::BindRepeating(
+      [](const net::test_server::HttpRequest& request)
+          -> std::unique_ptr<net::test_server::HttpResponse> {
+        auto response = std::make_unique<net::test_server::BasicHttpResponse>();
+        if (request.relative_url == "/mail/u/0/feed/atom") {
+          response->set_code(net::HTTP_UNAUTHORIZED);
+          return response;
+        }
+        // The pinned inbox says 4 unread, so the row keeps that title once it leaves.
+        response->set_content_type("text/html");
+        response->set_content(request.relative_url == "/mail/u/0/"
+                                  ? "<title>Inbox (4) - me@x.com - Gmail</title>"
+                                  : "<title>Gmail</title>");
+        return response;
+      }));
+  ASSERT_TRUE(gmail.Start());
+  CluGmailFeed::SetFeedOriginForTesting(gmail.base_url());
+
+  NewTab init;
+  init.url = gmail.GetURL("mail.google.com", "/mail/u/0/").spec();
+  init.title = "Inbox (4) - me@x.com - Gmail";
+  const std::string row =
+      model()
+          .mutable_tree()
+          .InsertTab(init, DropTarget::Favorite(0), model().NowMs())
+          .value();
+  model().Commit();
+  ASSERT_TRUE(window().ActivateRow(row));
+  ASSERT_TRUE(base::test::RunUntil([&] { return Contents(row) != nullptr; }));
+  ASSERT_TRUE(content::WaitForLoadStop(Contents(row)));
+  ASSERT_TRUE(content::NavigateToURL(
+      Contents(row), gmail.GetURL("mail.google.com", "/mail/u/0/?ogbl")));
+  auto tab = [&] {
+    return window().CurrentState().FindDict("tabs")->FindDict(row)->Clone();
+  };
+  auto set_title = [&](const std::string& title) {
+    ASSERT_TRUE(content::ExecJs(Contents(row),
+                                "document.title = '" + title + "'"));
+    ASSERT_TRUE(base::test::RunUntil([&] {
+      return Contents(row)->GetTitle() == base::UTF8ToUTF16(title);
+    }));
+  };
+  auto card = [&]() -> std::optional<base::DictValue> {
+    window().Hover(row, gfx::Rect(60, 130, 0, 0));
+    if (!base::test::RunUntil([&] { return shell().IsPassiveVisible(2); })) {
+      return std::nullopt;
+    }
+    std::optional<base::DictValue> found;
+    const base::DictValue state = window().CurrentState();
+    for (const base::Value& s :
+         *state.FindDict("windows")
+              ->FindDict(window().window_id())
+              ->FindListByDottedPath("overlay.surfaces")) {
+      if (*s.GetDict().FindString("surface") == "tab-hover") {
+        found = s.GetDict().Clone();
+      }
+    }
+    window().Hover(std::nullopt, std::nullopt);
+    EXPECT_TRUE(
+        base::test::RunUntil([&] { return !shell().IsPassiveVisible(2); }));
+    return found;
+  };
+
+  set_title("Inbox - me@x.com - Gmail");
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    const base::DictValue t = tab();
+    return t.FindBool("offPinned") == true && t.FindInt("titleUnread") == 0;
+  }));
+  // The row shows the stored title; the dot's count is the live one, and the feed has no answer.
+  EXPECT_EQ(*tab().FindString("title"), "Inbox (4) - me@x.com - Gmail");
+  EXPECT_TRUE(tab().Find("mailUnread")->is_none());
+  std::optional<base::DictValue> shown = card();
+  ASSERT_TRUE(shown);
+  EXPECT_EQ(*shown->FindStringByDottedPath("props.kind"), "title");
+
+  set_title("Inbox (6) - me@x.com - Gmail");
+  ASSERT_TRUE(
+      base::test::RunUntil([&] { return tab().FindInt("titleUnread") == 6; }));
+  shown = card();
+  ASSERT_TRUE(shown);
+  EXPECT_EQ(*shown->FindStringByDottedPath("props.kind"), "mail");
+  EXPECT_EQ(*shown->FindStringByDottedPath("props.mailSource"), "title");
+  EXPECT_EQ(shown->FindIntByDottedPath("props.unread"), 6);
+  CluGmailFeed::SetFeedOriginForTesting(GURL());
+}
+
+// Gmail previews pass 5: a Gmail page's title is counted only on its account's inbox view, in any language and under
+// any product name after the address (a Workspace brand), with any digit grouping. A message, search, label or
+// settings view (whose title carries its own text and its own "(N)") says nothing, so the inbox count stands, and the
+// count's time moves only when the count changes, never when an interim title comes and goes. A fake Gmail page
+// stands in for Gmail (never a real account).
+IN_PROC_BROWSER_TEST_F(CluTabsBrowserTest,
+                       CluTabsGmailTitleCountsOnlyTheInbox) {
+  net::EmbeddedTestServer gmail(net::EmbeddedTestServer::TYPE_HTTPS);
+  gmail.SetSSLConfig(HttpsCertFor({"mail.google.com"}));
+  gmail.RegisterRequestHandler(base::BindRepeating(
+      [](const net::test_server::HttpRequest& request)
+          -> std::unique_ptr<net::test_server::HttpResponse> {
+        auto response = std::make_unique<net::test_server::BasicHttpResponse>();
+        if (request.relative_url == "/mail/u/0/feed/atom") {
+          response->set_code(net::HTTP_UNAUTHORIZED);
+          return response;
+        }
+        response->set_content_type("text/html");
+        response->set_content("<title>Gmail</title>");
+        return response;
+      }));
+  ASSERT_TRUE(gmail.Start());
+  CluGmailFeed::SetFeedOriginForTesting(gmail.base_url());
+
+  base::expected<std::string, std::string> created = window().CreateRow(
+      gmail.GetURL("mail.google.com", "/mail/u/0/"), std::nullopt,
+      /*activate=*/true);
+  ASSERT_TRUE(created.has_value());
+  const std::string row = created.value();
+  ASSERT_TRUE(content::WaitForLoadStop(Contents(row)));
+  auto tab = [&] {
+    return window().CurrentState().FindDict("tabs")->FindDict(row)->Clone();
+  };
+  // Moves the page to `hash` and titles it `title`, as Gmail does between its views.
+  auto show = [&](const std::string& hash, const std::string& title) {
+    ASSERT_TRUE(content::ExecJs(
+        Contents(row), content::JsReplace("location.hash = $1; "
+                                          "document.title = $2",
+                                          hash, title)));
+    ASSERT_TRUE(base::test::RunUntil([&] {
+      return Contents(row)->GetTitle() == base::UTF8ToUTF16(title) &&
+             Contents(row)->GetLastCommittedURL().ref() == hash;
+    }));
+  };
+  auto settled = [&](std::optional<int> count) {
+    ASSERT_TRUE(base::test::RunUntil([&] {
+      const base::DictValue t = tab();
+      return count ? t.FindInt("titleUnread") == count
+                   : t.Find("titleUnread")->is_none();
+    }));
+  };
+  auto title_at = [&] { return tab().FindDouble("titleAt").value_or(-1); };
+
+  // The inbox in French, grouped with a narrow no-break space, under a Workspace brand.
+  show("inbox",
+       "Bo\xC3\xAEte de r\xC3\xA9" "ception (1\xE2\x80\xAF" "234) - "
+       "moi@acme.com - Acme Mail");
+  settled(1234);
+  const double first_at = title_at();
+  EXPECT_GT(first_at, 0);
+
+  // A message, a search, a label and settings carry their own titles and say nothing: the inbox count stands, and so
+  // does its time.
+  show("inbox/FMfcgzQXJGmv", "Lunch - moi@acme.com - Acme Mail");
+  show("inbox/FMfcgzQXJGmw", "Invoice (2) - moi@acme.com - Acme Mail");
+  show("search/invoice", "Search results - moi@acme.com - Acme Mail");
+  show("label/Work", "Work (7) - moi@acme.com - Acme Mail");
+  show("settings/general", "Settings - moi@acme.com - Acme Mail");
+  for (int i = 0; i < 3; ++i) {
+    EXPECT_EQ(tab().FindInt("titleUnread"), 1234);
+  }
+  EXPECT_EQ(title_at(), first_at);
+
+  // Back on the inbox with the same count, after an interim title: the count's time does not move.
+  show("inbox", "Gmail");
+  show("inbox",
+       "Bo\xC3\xAEte de r\xC3\xA9" "ception (1\xE2\x80\xAF" "234) - "
+       "moi@acme.com - Acme Mail");
+  for (int i = 0; i < 3; ++i) {
+    EXPECT_EQ(tab().FindInt("titleUnread"), 1234);
+  }
+  EXPECT_EQ(title_at(), first_at);
+
+  // A new count on the inbox moves it, with an apostrophe or a space between the digit groups.
+  show("", "Posteingang (1'235) - moi@acme.com - Acme Mail");
+  settled(1235);
+  EXPECT_GT(title_at(), first_at);
+  show("inbox", "Inbox (1 236) - moi@acme.com - Gmail");
+  settled(1236);
+  show("inbox", "Inbox - moi@acme.com - Gmail");
+  settled(0);
+  CluGmailFeed::SetFeedOriginForTesting(GURL());
+}
+
+// Gmail previews pass 6: a view addressed by the query on the account's root (the full-window compose, a message link,
+// a search) is not the inbox, so its title says nothing and the inbox count stands; harmless parameters ("?ogbl",
+// "?tab=rm") still read as the inbox. A fake Gmail page stands in for Gmail (never a real account).
+IN_PROC_BROWSER_TEST_F(CluTabsBrowserTest,
+                       CluTabsGmailQueryViewsAreNotTheInbox) {
+  net::EmbeddedTestServer gmail(net::EmbeddedTestServer::TYPE_HTTPS);
+  gmail.SetSSLConfig(HttpsCertFor({"mail.google.com"}));
+  gmail.RegisterRequestHandler(base::BindRepeating(
+      [](const net::test_server::HttpRequest& request)
+          -> std::unique_ptr<net::test_server::HttpResponse> {
+        auto response = std::make_unique<net::test_server::BasicHttpResponse>();
+        if (base::EndsWith(request.GetURL().path(), "/feed/atom")) {
+          response->set_code(net::HTTP_UNAUTHORIZED);
+          return response;
+        }
+        response->set_content_type("text/html");
+        response->set_content("<title>Gmail</title>");
+        return response;
+      }));
+  ASSERT_TRUE(gmail.Start());
+  CluGmailFeed::SetFeedOriginForTesting(gmail.base_url());
+
+  base::expected<std::string, std::string> created = window().CreateRow(
+      gmail.GetURL("mail.google.com", "/mail/u/0/"), std::nullopt,
+      /*activate=*/true);
+  ASSERT_TRUE(created.has_value());
+  const std::string row = created.value();
+  ASSERT_TRUE(content::WaitForLoadStop(Contents(row)));
+  auto tab = [&] {
+    return window().CurrentState().FindDict("tabs")->FindDict(row)->Clone();
+  };
+  // Moves the page to `path` in place and titles it `title`.
+  auto show = [&](const std::string& path, const std::string& title) {
+    ASSERT_TRUE(content::ExecJs(
+        Contents(row),
+        content::JsReplace("history.pushState(null, '', $1); "
+                           "document.title = $2",
+                           path, title)));
+    const GURL url = gmail.GetURL("mail.google.com", path);
+    ASSERT_TRUE(base::test::RunUntil([&] {
+      return Contents(row)->GetTitle() == base::UTF8ToUTF16(title) &&
+             Contents(row)->GetLastCommittedURL() == url;
+    }));
+  };
+  auto settled = [&](int count) {
+    ASSERT_TRUE(base::test::RunUntil(
+        [&] { return tab().FindInt("titleUnread") == count; }));
+  };
+
+  show("/mail/u/0/#inbox", "Inbox (5) - me@x.com - Gmail");
+  settled(5);
+  const double first_at = tab().FindDouble("titleAt").value_or(-1);
+  EXPECT_GT(first_at, 0);
+
+  // The compose window without a "(", a message link and a search with their own "(N)": the 5 stands, and its time.
+  show("/mail/u/0/?view=cm&fs=1&to=x@y.com", "Compose Mail - me@x.com - Gmail");
+  show("/mail?account_id=me@x.com&message_id=abc&view=conv",
+       "Invoice (2) - me@x.com - Gmail");
+  show("/mail/u/0/?search=inbox", "Results (3) - me@x.com - Gmail");
+  for (int i = 0; i < 3; ++i) {
+    EXPECT_EQ(tab().FindInt("titleUnread"), 5);
+  }
+  EXPECT_EQ(tab().FindDouble("titleAt").value_or(-1), first_at);
+
+  // The inbox with harmless parameters counts.
+  show("/mail/u/0/?tab=rm&ogbl#inbox", "Inbox (6) - me@x.com - Gmail");
+  settled(6);
+  CluGmailFeed::SetFeedOriginForTesting(GURL());
+}
+
+// Gmail previews pass 6: the inbox count stands only on the account it was read on. A row that moves in place to
+// another account (another address in its title or another /u/<selector>) drops it until that account's own inbox
+// title counts; a view on the same account keeps it. A fake Gmail page stands in for Gmail (never a real account).
+IN_PROC_BROWSER_TEST_F(CluTabsBrowserTest,
+                       CluTabsGmailTitleCountDropsOnAnotherAccount) {
+  net::EmbeddedTestServer gmail(net::EmbeddedTestServer::TYPE_HTTPS);
+  gmail.SetSSLConfig(HttpsCertFor({"mail.google.com"}));
+  gmail.RegisterRequestHandler(base::BindRepeating(
+      [](const net::test_server::HttpRequest& request)
+          -> std::unique_ptr<net::test_server::HttpResponse> {
+        auto response = std::make_unique<net::test_server::BasicHttpResponse>();
+        if (base::EndsWith(request.GetURL().path(), "/feed/atom")) {
+          response->set_code(net::HTTP_UNAUTHORIZED);
+          return response;
+        }
+        response->set_content_type("text/html");
+        response->set_content("<title>Gmail</title>");
+        return response;
+      }));
+  ASSERT_TRUE(gmail.Start());
+  CluGmailFeed::SetFeedOriginForTesting(gmail.base_url());
+
+  base::expected<std::string, std::string> created = window().CreateRow(
+      gmail.GetURL("mail.google.com", "/mail/u/0/"), std::nullopt,
+      /*activate=*/true);
+  ASSERT_TRUE(created.has_value());
+  const std::string row = created.value();
+  ASSERT_TRUE(content::WaitForLoadStop(Contents(row)));
+  auto tab = [&] {
+    return window().CurrentState().FindDict("tabs")->FindDict(row)->Clone();
+  };
+  auto show = [&](const std::string& path, const std::string& title) {
+    ASSERT_TRUE(content::ExecJs(
+        Contents(row),
+        content::JsReplace("history.pushState(null, '', $1); "
+                           "document.title = $2",
+                           path, title)));
+    const GURL url = gmail.GetURL("mail.google.com", path);
+    ASSERT_TRUE(base::test::RunUntil([&] {
+      return Contents(row)->GetTitle() == base::UTF8ToUTF16(title) &&
+             Contents(row)->GetLastCommittedURL() == url;
+    }));
+  };
+  auto settled = [&](std::optional<int> count) {
+    ASSERT_TRUE(base::test::RunUntil([&] {
+      const base::DictValue t = tab();
+      return count ? t.FindInt("titleUnread") == count
+                   : t.Find("titleUnread")->is_none();
+    }));
+  };
+
+  show("/mail/u/0/#inbox", "Inbox (12) - alice@x.com - Gmail");
+  settled(12);
+  // Bob's message on account 1 says nothing of his inbox, and alice's 12 is not his.
+  show("/mail/u/1/#inbox/FMfcgzQXJGmv", "Lunch - bob@x.com - Gmail");
+  settled(std::nullopt);
+  show("/mail/u/1/#inbox", "Inbox (3) - bob@x.com - Gmail");
+  settled(3);
+  // A message on the same account keeps the count.
+  show("/mail/u/1/#inbox/FMfcgzQXJGmw", "Invoice (2) - bob@x.com - Gmail");
+  for (int i = 0; i < 3; ++i) {
+    EXPECT_EQ(tab().FindInt("titleUnread"), 3);
+  }
+  // Another selector drops it even before the title names an address.
+  show("/mail/u/2/#inbox/FMfcgzQXJGmx", "Gmail");
+  settled(std::nullopt);
+  CluGmailFeed::SetFeedOriginForTesting(GURL());
+}
+
+// Gmail previews pass 5: a feed answer counts from when its read was sent. A title that changes while the read runs
+// is newer than the answer, so it shows and asks the feed again, and the new answer decides. A fake Gmail page and a
+// slow feed stand in for Gmail (never a real account).
+IN_PROC_BROWSER_TEST_F(CluTabsBrowserTest,
+                       CluTabsGmailTitleDuringAReadIsNewerThanItsAnswer) {
+  std::atomic<int> inbox_count = 5;
+  std::atomic<int> requests = 0;
+  net::EmbeddedTestServer gmail(net::EmbeddedTestServer::TYPE_HTTPS);
+  gmail.SetSSLConfig(HttpsCertFor({"mail.google.com"}));
+  gmail.RegisterRequestHandler(base::BindRepeating(
+      [](std::atomic<int>* inbox, std::atomic<int>* requests,
+         const net::test_server::HttpRequest& request)
+          -> std::unique_ptr<net::test_server::HttpResponse> {
+        if (request.relative_url != "/mail/u/0/feed/atom") {
+          auto page = std::make_unique<net::test_server::BasicHttpResponse>();
+          page->set_content_type("text/html");
+          page->set_content("<title>Gmail</title>");
+          return page;
+        }
+        // The count is read when the request arrives; the answer lands a second later.
+        const int count = *inbox;
+        ++*requests;
+        auto response =
+            std::make_unique<net::test_server::DelayedHttpResponse>(
+                base::Seconds(1));
+        response->set_content_type("application/atom+xml");
+        response->set_content(base::StrCat(
+            {"<?xml version=\"1.0\" encoding=\"UTF-8\"?><feed version=\"0.3\" "
+             "xmlns=\"http://purl.org/atom/ns#\"><title>Gmail - Inbox for "
+             "me@x.com</title><fullcount>",
+             base::NumberToString(count), "</fullcount></feed>"}));
+        return response;
+      },
+      base::Unretained(&inbox_count), base::Unretained(&requests)));
+  ASSERT_TRUE(gmail.Start());
+  CluGmailFeed::SetFeedOriginForTesting(gmail.base_url());
+
+  base::expected<std::string, std::string> created = window().CreateRow(
+      gmail.GetURL("mail.google.com", "/mail/u/0/"), std::nullopt,
+      /*activate=*/true);
+  ASSERT_TRUE(created.has_value());
+  const std::string row = created.value();
+  ASSERT_TRUE(content::WaitForLoadStop(Contents(row)));
+  auto tab = [&] {
+    return window().CurrentState().FindDict("tabs")->FindDict(row)->Clone();
+  };
+  auto set_title = [&](const std::string& title) {
+    ASSERT_TRUE(content::ExecJs(Contents(row),
+                                "document.title = '" + title + "'"));
+    ASSERT_TRUE(base::test::RunUntil([&] {
+      return Contents(row)->GetTitle() == base::UTF8ToUTF16(title);
+    }));
+  };
+
+  set_title("Inbox (5) - me@x.com - Gmail");
+  window().Hover(row, gfx::Rect(240, 100, 0, 0));
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return requests.load() == 1 && tab().FindInt("mailUnread") == 5;
+  }));
+  window().Hover(std::nullopt, std::nullopt);
+
+  // The answer goes stale and a hover reads again; new mail lands in the page while that read runs.
+  window().ExpireGmailFeedForTesting();
+  window().Hover(row, gfx::Rect(240, 100, 0, 0));
+  ASSERT_TRUE(base::test::RunUntil([&] { return requests.load() == 2; }));
+  inbox_count = 6;
+  set_title("Inbox (6) - me@x.com - Gmail");
+  window().Hover(std::nullopt, std::nullopt);
+
+  // The answer (5) was asked for before the title said 6: the title is newer, so the feed is asked again and its 6
+  // decides.
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    std::ignore = window().CurrentState();
+    return requests.load() == 3 && tab().FindInt("mailUnread") == 6;
+  }));
+  EXPECT_EQ(tab().FindInt("titleUnread"), 6);
+  CluGmailFeed::SetFeedOriginForTesting(GURL());
+}
+
+// Gmail previews pass 5: only a lost connection is retried on the minute. A read that fails any other way (a redirect
+// loop, an empty answer, and likewise an oversized, invalid or blocked one) is Gmail's failure and backs off like an
+// HTTP error. It starts from an ok answer, since before one every failure is retried quickly. A fake feed
+// server stands in for Gmail (never a real account).
+IN_PROC_BROWSER_TEST_F(CluTabsBrowserTest,
+                       CluTabsGmailDotBacksOffRedirectLoopsAndJunk) {
+  for (const int lost :
+       {net::ERR_INTERNET_DISCONNECTED, net::ERR_NETWORK_CHANGED,
+        net::ERR_NAME_NOT_RESOLVED, net::ERR_CONNECTION_RESET,
+        net::ERR_TIMED_OUT, net::ERR_NETWORK_IO_SUSPENDED,
+        net::ERR_HTTP2_PING_FAILED, net::ERR_QUIC_PROTOCOL_ERROR,
+        net::ERR_SOCKET_NOT_CONNECTED, net::ERR_NETWORK_ACCESS_DENIED,
+        net::ERR_CERT_COMMON_NAME_INVALID, net::ERR_CERT_AUTHORITY_INVALID,
+        net::ERR_CERT_DATE_INVALID}) {
+    EXPECT_TRUE(CluGmailFeed::ConnectionLost(lost)) << lost;
+  }
+  for (const int gmails :
+       {net::ERR_TOO_MANY_REDIRECTS, net::ERR_INSUFFICIENT_RESOURCES,
+        net::ERR_INVALID_RESPONSE, net::ERR_BLOCKED_BY_CLIENT,
+        net::ERR_EMPTY_RESPONSE, net::ERR_HTTP_RESPONSE_CODE_FAILURE}) {
+    EXPECT_FALSE(CluGmailFeed::ConnectionLost(gmails)) << gmails;
+  }
+
+  std::atomic<int> requests = 0;
+  net::EmbeddedTestServer gmail;
+  gmail.RegisterRequestHandler(base::BindRepeating(
+      [](std::atomic<int>* requests,
+         const net::test_server::HttpRequest& request)
+          -> std::unique_ptr<net::test_server::HttpResponse> {
+        if (request.relative_url == "/mail/u/0/feed/atom") {
+          // The first read answers, the second is sent round a redirect loop, the third gets no answer at all.
+          const int n = ++*requests;
+          if (n == 1) {
+            auto ok = std::make_unique<net::test_server::BasicHttpResponse>();
+            ok->set_content_type("application/atom+xml");
+            ok->set_content(
+                "<?xml version=\"1.0\" encoding=\"UTF-8\"?><feed version=\"0.3\" "
+                "xmlns=\"http://purl.org/atom/ns#\"><title>Gmail - Inbox for "
+                "me@x.com</title><fullcount>3</fullcount></feed>");
+            return ok;
+          }
+          if (n == 2) {
+            auto loop = std::make_unique<net::test_server::BasicHttpResponse>();
+            loop->set_code(net::HTTP_FOUND);
+            loop->AddCustomHeader("Location", "/mail/u/0/loop");
+            return loop;
+          }
+          return std::make_unique<net::test_server::RawHttpResponse>("", "");
+        }
+        if (request.relative_url == "/mail/u/0/loop") {
+          auto loop = std::make_unique<net::test_server::BasicHttpResponse>();
+          loop->set_code(net::HTTP_FOUND);
+          loop->AddCustomHeader("Location", "/mail/u/0/loop");
+          return loop;
+        }
+        return nullptr;
+      },
+      base::Unretained(&requests)));
+  ASSERT_TRUE(gmail.Start());
+  CluGmailFeed::SetFeedOriginForTesting(gmail.base_url());
+
+  NewTab init;
+  init.url = "https://mail.google.com/mail/u/0/#inbox";
+  init.title = "Inbox (3) - me@x.com - Gmail";
+  const std::string row =
+      model()
+          .mutable_tree()
+          .InsertTab(init, DropTarget::Favorite(0), model().NowMs())
+          .value();
+  model().Commit();
+  auto answered = [&](int count) {
+    ASSERT_TRUE(base::test::RunUntil([&] {
+      std::ignore = window().CurrentState();
+      return requests.load() == count && window().GmailRecheckArmedForTesting();
+    }));
+  };
+  auto minute_later = [&] {
+    window().ExpireGmailFeedForTesting();
+    window().FireGmailRecheckForTesting();
+    std::ignore = window().CurrentState();
+  };
+
+  answered(1);
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return window().CurrentState().FindDict("tabs")->FindDict(row)->FindInt(
+               "mailUnread") == 3;
+  }));
+  minute_later();
+  answered(2);
+  minute_later();
+  answered(3);
+  // Two of Gmail's failures in a row: a minute is not enough, the read waits for the second.
+  EXPECT_GT(window().GmailRecheckDelayForTesting(), base::Seconds(60));
+  minute_later();
+  EXPECT_TRUE(window().GmailRecheckArmedForTesting());
+  EXPECT_EQ(requests.load(), 3);
+  CluGmailFeed::SetFeedOriginForTesting(GURL());
+}
+
+// A feed asked for by address (/mail/u/bob@x.com/feed/atom, as a /u/<address>/ row or an
+// account_id= message link reads) that Google sends on to the account's index path counts when that feed's title
+// names the same address, so the card and the dot show bob's mail; one sent to another address's feed is no answer.
+// A fake feed server stands in for Gmail (never a real account).
+IN_PROC_BROWSER_TEST_F(CluTabsBrowserTest, CluTabsGmailAddressFeedFollowsItsIndexRedirect) {
+  net::EmbeddedTestServer gmail;
+  gmail.RegisterRequestHandler(base::BindRepeating(
+      [](const net::test_server::HttpRequest& request)
+          -> std::unique_ptr<net::test_server::HttpResponse> {
+        const std::string& url = request.relative_url;
+        // bob is account 1 and eve is signed out; Google sends each address's feed to an index path.
+        const std::string to = url == "/mail/u/bob@x.com/feed/atom"   ? "/mail/u/1/feed/atom"
+                               : url == "/mail/u/eve@x.com/feed/atom" ? "/mail/u/0/feed/atom"
+                                                                      : std::string();
+        if (!to.empty()) {
+          auto redirect =
+              std::make_unique<net::test_server::BasicHttpResponse>();
+          redirect->set_code(net::HTTP_FOUND);
+          redirect->AddCustomHeader("Location", to);
+          return redirect;
+        }
+        std::string account;
+        int count = 0;
+        if (url == "/mail/u/1/feed/atom") {
+          account = "bob@x.com";
+          count = 2;
+        } else if (url == "/mail/u/0/feed/atom") {
+          account = "alice@x.com";
+          count = 7;
+        } else {
+          return nullptr;
+        }
+        std::string entries;
+        for (int i = 0; i < count; ++i) {
+          entries += base::StrCat(
+              {"<entry><title>Subject ", base::NumberToString(i),
+               "</title><issued>2026-11-10T12:0", base::NumberToString(i),
+               ":00Z</issued><author><name>Sender</name></author></entry>"});
+        }
+        auto response = std::make_unique<net::test_server::BasicHttpResponse>();
+        response->set_content_type("application/atom+xml");
+        response->set_content(base::StrCat(
+            {"<?xml version=\"1.0\" encoding=\"UTF-8\"?><feed version=\"0.3\" "
+             "xmlns=\"http://purl.org/atom/ns#\"><title>Gmail - Inbox for ",
+             account, "</title><fullcount>", base::NumberToString(count),
+             "</fullcount>", entries, "</feed>"}));
+        return response;
+      }));
+  ASSERT_TRUE(gmail.Start());
+  CluGmailFeed::SetFeedOriginForTesting(gmail.base_url());
+
+  int favorite = 0;
+  auto insert = [&](const std::string& url, const std::string& title) {
+    NewTab init;
+    init.url = url;
+    init.title = title;
+    const std::string id =
+        model()
+            .mutable_tree()
+            .InsertTab(init, DropTarget::Favorite(favorite++), model().NowMs())
+            .value();
+    model().Commit();
+    return id;
+  };
+  auto card_for = [&](const std::string& row) -> std::optional<base::DictValue> {
+    window().Hover(row, gfx::Rect(60, 130, 0, 0));
+    if (!base::test::RunUntil([&] { return shell().IsPassiveVisible(2); })) {
+      return std::nullopt;
+    }
+    const base::DictValue state = window().CurrentState();
+    for (const base::Value& s :
+         *state.FindDict("windows")
+              ->FindDict(window().window_id())
+              ->FindListByDottedPath("overlay.surfaces")) {
+      if (*s.GetDict().FindString("surface") == "tab-hover" &&
+          *s.GetDict().FindStringByDottedPath("props.tabId") == row) {
+        return s.GetDict().Clone();
+      }
+    }
+    return std::nullopt;
+  };
+  auto close = [&] {
+    window().Hover(std::nullopt, std::nullopt);
+    ASSERT_TRUE(
+        base::test::RunUntil([&] { return !shell().IsPassiveVisible(2); }));
+  };
+  // The row's mailUnread in the published state: the feed's count, or none.
+  auto mail_unread = [&](const std::string& row) {
+    return window()
+        .CurrentState()
+        .FindDict("tabs")
+        ->FindDict(row)
+        ->Find("mailUnread")
+        ->Clone();
+  };
+
+  // A row left on a message link of bob's: its feed is sent to /u/1/, bob's own, so bob's 2.
+  const std::string bob = insert(
+      "https://mail.google.com/mail?account_id=bob@x.com&message_id=7&view=conv",
+      "Gmail");
+  std::optional<base::DictValue> card = card_for(bob);
+  ASSERT_TRUE(card);
+  EXPECT_EQ(*card->FindStringByDottedPath("props.mailSource"), "feed");
+  EXPECT_EQ(card->FindIntByDottedPath("props.unread"), 2);
+  EXPECT_EQ(card->FindListByDottedPath("props.mailItems")->size(), 2u);
+  EXPECT_EQ(mail_unread(bob).GetInt(), 2);
+  close();
+
+  // eve's feed is sent to alice's: no answer, so the plain card and no count, never alice's 7.
+  const std::string eve = insert("https://mail.google.com/mail/u/eve@x.com/#inbox",
+                                 "Inbox - eve@x.com - Gmail");
+  card = card_for(eve);
+  ASSERT_TRUE(card);
+  EXPECT_EQ(*card->FindStringByDottedPath("props.kind"), "title");
+  EXPECT_FALSE(card->FindStringByDottedPath("props.mailSource"));
+  EXPECT_TRUE(mail_unread(eve).is_none());
+  close();
+  CluGmailFeed::SetFeedOriginForTesting(GURL());
+}
+
 // Gmail's card is usable. The overlay holds it open while the pointer is on it (tabs.hover held),
 // so the tile's leave keeps it; leaving the card closes it with the 75 ms fade. A click on a message opens that
 // message (its feed link) in the row's own tab, waking the asleep row, and closes the card; a live row loads it in
 // place. Only a Gmail link into a Gmail row opens. A fake feed server stands in for Gmail (never a real account).
 IN_PROC_BROWSER_TEST_F(CluTabsBrowserTest, CluTabsGmailCardHoldsAndOpensTheMessage) {
-  host_resolver()->AddRule("*.google.com", "127.0.0.1");
   net::EmbeddedTestServer gmail;
   gmail.RegisterRequestHandler(base::BindRepeating(
       [](const net::test_server::HttpRequest& request)
@@ -2790,7 +5710,7 @@ IN_PROC_BROWSER_TEST_F(CluTabsBrowserTest, CluTabsGmailCardHoldsAndOpensTheMessa
                    std::optional<bool> held) {
     CallFuture done;
     tabs.Hover(mojom::TabsHoverInput::New(std::move(id), std::move(anchor),
-                                          held),
+                                          held, std::nullopt),
                done.GetCallback());
     return done.Take();
   };
@@ -2956,11 +5876,13 @@ IN_PROC_BROWSER_TEST_F(CluTabsBrowserTest, CluTabsGmailCardHoldsAndOpensTheMessa
 }
 
 // The frame hangs an asleep pinned Calendar row's card centered on the row, as it does a loaded one's,
-// because the card the browser draws for it is the 256 tall live view, not the 28 tall title pill (hoverCardModel()
-// in src/shared/tabs.ts mirrors BuildHoverCard()). Hovers the real row in the frame; the row stays asleep.
+// because the card the browser draws for it is the 257 tall day view, not the 28 tall title pill (hoverCardModel()
+// in src/shared/tabs.ts mirrors BuildHoverCard()). Hovers the real row in the frame; the row stays asleep. The
+// plain card shown while its events are read sits at the day view's top left, so the day view replaces it in place.
 IN_PROC_BROWSER_TEST_F(CluTabsBrowserTest,
                        CluTabsAsleepPinnedPreviewCardIsCenteredOnItsRow) {
-  host_resolver()->AddRule("*.google.com", "127.0.0.1");
+  content::URLLoaderInterceptor interceptor(
+      base::BindRepeating(&ServeCalendarFixture));
   NewTab init;
   init.url = "https://calendar.google.com/calendar/u/0/r/week";
   init.title = "Google Calendar";
@@ -2974,12 +5896,12 @@ IN_PROC_BROWSER_TEST_F(CluTabsBrowserTest,
   content::WebContents* frame = shell().frame_contents();
   const std::string row = RowSelector(calendar);
   WaitForSelector(frame, row);
-  // Where the card's 272 tall view (the card plus its 8 pt margin) sits when centered on the row, kept in the window.
+  // Where the card's 273 tall view (the card plus its 8 pt margin) sits when centered on the row, kept in the window.
   const int expected_y =
       content::EvalJs(frame, content::JsReplace(R"((() => {
         const r = document.querySelector($1).getBoundingClientRect();
-        const y = Math.round(r.top + r.height / 2 - 128 - 8);
-        return Math.max(0, Math.min(y, window.innerHeight - 272));
+        const y = Math.round(r.top + r.height / 2 - 128.5 - 8);
+        return Math.max(0, Math.min(y, window.innerHeight - 273));
       })())",
                                                 row))
           .ExtractInt();
@@ -2993,32 +5915,44 @@ IN_PROC_BROWSER_TEST_F(CluTabsBrowserTest,
                                 row)));
   ASSERT_TRUE(
       base::test::RunUntil([&] { return shell().IsPassiveVisible(2); }));
-  const base::DictValue state = window().CurrentState();
-  const base::DictValue* card = nullptr;
-  for (const base::Value& s : *state.FindDict("windows")
-                                   ->FindDict(window().window_id())
-                                   ->FindListByDottedPath("overlay.surfaces")) {
-    if (*s.GetDict().FindString("surface") == "tab-hover") {
-      card = &s.GetDict();
+  auto open_card = [&]() -> std::optional<base::DictValue> {
+    const base::DictValue state = window().CurrentState();
+    for (const base::Value& s :
+         *state.FindDict("windows")
+              ->FindDict(window().window_id())
+              ->FindListByDottedPath("overlay.surfaces")) {
+      if (*s.GetDict().FindString("surface") == "tab-hover") {
+        return s.GetDict().Clone();
+      }
     }
-  }
+    return std::nullopt;
+  };
+  std::optional<base::DictValue> card = open_card();
   ASSERT_TRUE(card);
-  EXPECT_EQ(*card->FindStringByDottedPath("props.kind"), "preview");
-  EXPECT_EQ(card->FindDoubleByDottedPath("rect.height").value_or(0), 256 + 16);
+  EXPECT_NEAR(card->FindDoubleByDottedPath("rect.y").value_or(-1000),
+              expected_y, 1);
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    card = open_card();
+    return card && *card->FindStringByDottedPath("props.kind") == "preview";
+  }));
+  EXPECT_EQ(card->FindDoubleByDottedPath("rect.height").value_or(0), 257 + 16);
   EXPECT_NEAR(card->FindDoubleByDottedPath("rect.y").value_or(-1000),
               expected_y, 1);
   EXPECT_FALSE(model().FindContents(calendar));
   window().Hover(std::nullopt, std::nullopt);
 }
 
-// Hovering a live Calendar row opens the 239 x 256 preview card and lays a live view of Calendar's compact
-// day view over it, its own page in the tab's profile, while the tab itself stays as it was (no navigation, reload or
-// unload). Every Google host resolves to the test server, so nothing reaches Google and nothing is signed in to.
+// Hovering a live Calendar row builds the hidden day page the card reads its events from, its own page in the tab's
+// profile, while the tab itself stays as it was (no navigation, reload or unload). Every Google host resolves to the
+// test server, so nothing reaches Google and nothing is signed in to; its day page never draws here, so the card is the
+// plain card, the row's icon and title.
 IN_PROC_BROWSER_TEST_F(CluTabsBrowserTest, CluTabsCalendarRowHasALivePreview) {
-  host_resolver()->AddRule("*.google.com", "127.0.0.1");
+  net::EmbeddedTestServer https(net::EmbeddedTestServer::TYPE_HTTPS);
+  https.SetSSLConfig(HttpsCertFor({"calendar.google.com"}));
+  https.ServeFilesFromSourceDirectory("clu/test/data");
+  ASSERT_TRUE(https.Start());
   base::expected<std::string, std::string> calendar = window().CreateRow(
-      embedded_test_server()->GetURL("calendar.google.com",
-                                     "/tabs/a.html"),
+      https.GetURL("calendar.google.com", "/tabs/a.html"),
       std::nullopt, /*activate=*/true);
   ASSERT_TRUE(calendar.has_value());
   content::WebContents* tab = Contents(calendar.value());
@@ -3043,31 +5977,24 @@ IN_PROC_BROWSER_TEST_F(CluTabsBrowserTest, CluTabsCalendarRowHasALivePreview) {
   ASSERT_TRUE(shell().IsPassiveVisible(2));
   std::optional<base::DictValue> open = card();
   ASSERT_TRUE(open);
-  EXPECT_EQ(*open->FindStringByDottedPath("props.kind"), "preview");
-  EXPECT_EQ(*open->FindStringByDottedPath("props.site"), "Google Calendar");
+  EXPECT_EQ(*open->FindStringByDottedPath("props.kind"), "title");
+  EXPECT_TRUE(open->FindBoolByDottedPath("props.icon").value_or(false));
   EXPECT_FALSE(open->FindStringByDottedPath("props.image"));
-  EXPECT_EQ(open->FindDoubleByDottedPath("rect.width").value_or(0), 239 + 16);
-  EXPECT_EQ(open->FindDoubleByDottedPath("rect.height").value_or(0), 256 + 16);
   content::WebContents* live = shell().live_preview_contents_for_testing();
   ASSERT_TRUE(live);
   EXPECT_NE(live, tab);
   EXPECT_EQ(live->GetBrowserContext(), tab->GetBrowserContext());
-  // The test URL's path is a.html, so the compact page is on the first account.
-  EXPECT_EQ(live->GetVisibleURL(),
-            GURL("https://calendar.google.com/calendar/u/0/r/day"));
+  // The test URL's path is a.html, so the card reads the first account's day view.
+  EXPECT_EQ(live->GetVisibleURL(), GURL(DayPageUrl("0")));
+  EXPECT_EQ(shell().live_preview_viewport_for_testing(), gfx::Size(1024, 768));
   EXPECT_TRUE(live->IsAudioMuted());
-  // The card's page asks for the phone view, so Calendar serves its narrow day, not its cropped desktop page; the tab
-  // keeps its own user agent.
-  EXPECT_NE(live->GetUserAgentOverride().ua_string_override.find("iPhone"),
-            std::string::npos);
-  EXPECT_TRUE(
-      live->GetController().GetPendingEntry()
-          ? live->GetController().GetPendingEntry()->GetIsOverridingUserAgent()
-          : live->GetController().GetVisibleEntry()->GetIsOverridingUserAgent());
+  // The card's page and the tab both keep the default user agent; a phone one gets Google's app pages.
+  EXPECT_TRUE(live->GetUserAgentOverride().ua_string_override.empty());
   EXPECT_TRUE(tab->GetUserAgentOverride().ua_string_override.empty());
-  // A redraw of the same card (a title change) keeps the same live page.
+  // A redraw of the same card (a title change) keeps the same day page, and the card stays plain.
   window().Hover(calendar.value(), gfx::Rect(240, 100, 0, 0));
   EXPECT_EQ(shell().live_preview_contents_for_testing(), live);
+  EXPECT_TRUE(IsPlainCard(card()));
   // The tab itself never moved.
   EXPECT_EQ(tab->GetController().GetEntryCount(), entries);
   EXPECT_EQ(tab->GetController().GetLastCommittedEntry()->GetUniqueID(),
@@ -3077,24 +6004,58 @@ IN_PROC_BROWSER_TEST_F(CluTabsBrowserTest, CluTabsCalendarRowHasALivePreview) {
   window().Hover(std::nullopt, std::nullopt);
   EXPECT_FALSE(shell().IsPassiveVisible(2));
   EXPECT_FALSE(card());
-  EXPECT_FALSE(shell().live_preview_contents_for_testing());
+  // The closed card keeps its day page, never shown; hovering again reuses it.
+  EXPECT_FALSE(shell().live_preview_shown_for_testing());
+  EXPECT_EQ(shell().live_preview_contents_for_testing(), live);
 }
 
-// A live Gmail row's card is the mail card, never a live page; with its feed unavailable (the test server has none) it shows the count in the tab's title. Moving to a
-// Calendar row switches the card and gives that row its own live page at once.
+// A live Gmail row's card is the mail card, never a live page; with its feed unavailable (the fake feed answers 401) it
+// shows the count in the tab's title, read only on the account's inbox view. Moving to a Calendar row switches the
+// card and gives that row its own live page at once.
 IN_PROC_BROWSER_TEST_F(CluTabsBrowserTest, CluTabsGmailCardIsNeverAPageAndFollowsThePointer) {
-  host_resolver()->AddRule("*.google.com", "127.0.0.1");
-  CluGmailFeed::SetFeedOriginForTesting(embedded_test_server()->base_url());
+  net::EmbeddedTestServer gmail(net::EmbeddedTestServer::TYPE_HTTPS);
+  gmail.SetSSLConfig(HttpsCertFor({"mail.google.com"}));
+  gmail.RegisterRequestHandler(base::BindRepeating(
+      [](const net::test_server::HttpRequest& request)
+          -> std::unique_ptr<net::test_server::HttpResponse> {
+        auto response = std::make_unique<net::test_server::BasicHttpResponse>();
+        if (request.relative_url == "/mail/u/0/feed/atom") {
+          response->set_code(net::HTTP_UNAUTHORIZED);
+          return response;
+        }
+        response->set_content_type("text/html");
+        response->set_content("<title>Gmail</title>");
+        return response;
+      }));
+  ASSERT_TRUE(gmail.Start());
+  CluGmailFeed::SetFeedOriginForTesting(gmail.base_url());
   base::expected<std::string, std::string> mail = window().CreateRow(
-      embedded_test_server()->GetURL("mail.google.com", "/tabs/a.html"),
-      std::nullopt, /*activate=*/true);
+      gmail.GetURL("mail.google.com", "/mail/u/0/"), std::nullopt,
+      /*activate=*/true);
   ASSERT_TRUE(mail.has_value());
   ASSERT_TRUE(content::WaitForLoadStop(Contents(mail.value())));
-  ASSERT_TRUE(content::ExecJs(Contents(mail.value()),
-                              "document.title = 'Inbox (12) - Mail'"));
-  ASSERT_TRUE(base::test::RunUntil([&] {
-    return Contents(mail.value())->GetTitle() == u"Inbox (12) - Mail";
-  }));
+  auto show = [&](const std::string& hash, const std::string& title) {
+    ASSERT_TRUE(content::ExecJs(
+        Contents(mail.value()),
+        content::JsReplace("location.hash = $1; document.title = $2", hash,
+                           title)));
+    ASSERT_TRUE(base::test::RunUntil([&] {
+      return Contents(mail.value())->GetTitle() == base::UTF8ToUTF16(title) &&
+             Contents(mail.value())->GetLastCommittedURL().ref() == hash;
+    }));
+  };
+  auto title_unread = [&] {
+    return window()
+        .CurrentState()
+        .FindDict("tabs")
+        ->FindDict(mail.value())
+        ->FindInt("titleUnread");
+  };
+  // The same title on a message view says nothing; on the inbox view it counts.
+  show("inbox/FMfcgzQXJGmv", "Inbox (12) - me@x.com - Gmail");
+  EXPECT_FALSE(title_unread());
+  show("inbox", "Inbox (12) - me@x.com - Gmail");
+  ASSERT_TRUE(base::test::RunUntil([&] { return title_unread() == 12; }));
   base::expected<std::string, std::string> calendar = window().CreateRow(
       embedded_test_server()->GetURL("calendar.google.com", "/tabs/a.html"),
       std::nullopt, /*activate=*/false);
@@ -3120,17 +6081,19 @@ IN_PROC_BROWSER_TEST_F(CluTabsBrowserTest, CluTabsGmailCardIsNeverAPageAndFollow
   window().Hover(calendar.value(), gfx::Rect(240, 140, 0, 0));
   content::WebContents* next = shell().live_preview_contents_for_testing();
   ASSERT_TRUE(next);
-  EXPECT_EQ(next->GetVisibleURL(),
-            GURL("https://calendar.google.com/calendar/u/0/r/day"));
+  EXPECT_EQ(next->GetVisibleURL(), GURL(DayPageUrl("0")));
+  // Back to the Gmail row: the mail card, and Calendar's day page kept, hidden, for its next hover.
+  window().Hover(mail.value(), gfx::Rect(240, 100, 0, 0));
+  EXPECT_FALSE(shell().live_preview_shown_for_testing());
+  EXPECT_EQ(shell().live_preview_contents_for_testing(), next);
   window().Hover(std::nullopt, std::nullopt);
-  EXPECT_FALSE(shell().live_preview_contents_for_testing());
+  EXPECT_FALSE(shell().live_preview_shown_for_testing());
   CluGmailFeed::SetFeedOriginForTesting(GURL());
 }
 
 // A Gmail favorite's card sits on the sidebar just under its own tile for every column, starting where the
 // first tile's card starts (the design's left 65), never hung from a later tile's corner out over the page.
 IN_PROC_BROWSER_TEST_F(CluTabsBrowserTest, CluTabsGmailCardStartsInsideTheSidebarForEveryTile) {
-  host_resolver()->AddRule("*.google.com", "127.0.0.1");
   CluGmailFeed::SetFeedOriginForTesting(embedded_test_server()->base_url());
   CluTabsHandler tabs(window().GetWeakPtr());
   std::vector<std::string> ids;
@@ -3209,11 +6172,95 @@ IN_PROC_BROWSER_TEST_F(CluTabsBrowserTest, CluTabsGmailCardStartsInsideTheSideba
   CluGmailFeed::SetFeedOriginForTesting(GURL());
 }
 
+// There is no card for Google Meet. Hovering a Meet pinned row, asleep or with any account, gives the plain title
+// pill: no preview kind, no site and no live page.
+IN_PROC_BROWSER_TEST_F(CluTabsBrowserTest, CluTabsMeetRowHasNoPreviewCard) {
+  int index = 0;
+  for (const char* url : {"https://meet.google.com/?authuser=1",
+                          "https://meet.google.com/abc-defg-hij"}) {
+    SCOPED_TRACE(url);
+    NewTab init;
+    init.url = url;
+    init.title = "Google Meet";
+    const std::string row =
+        model()
+            .mutable_tree()
+            .InsertTab(init, DropTarget::Pinned(space(), "", index++),
+                       model().NowMs())
+            .value();
+    model().Commit();
+    window().Hover(row, gfx::Rect(240, 100, 0, 0));
+    const base::DictValue state = window().CurrentState();
+    const base::DictValue* card = nullptr;
+    for (const base::Value& s :
+         *state.FindDict("windows")
+              ->FindDict(window().window_id())
+              ->FindListByDottedPath("overlay.surfaces")) {
+      if (*s.GetDict().FindString("surface") == "tab-hover") {
+        card = &s.GetDict();
+      }
+    }
+    ASSERT_TRUE(card);
+    EXPECT_EQ(*card->FindStringByDottedPath("props.kind"), "title");
+    const std::string* site = card->FindStringByDottedPath("props.site");
+    EXPECT_TRUE(!site || site->empty());
+    EXPECT_FALSE(shell().live_preview_contents_for_testing());
+    EXPECT_FALSE(model().FindContents(row));
+    window().Hover(std::nullopt, std::nullopt);
+  }
+}
+
+// Asleep Calendar and Meet pinned rows whose account cannot be read (a Workspace /a/<domain>/ page, a selector that is
+// neither an index nor an address, selectors that disagree) keep the title pill with no live page, never account 0's
+// day. Every Google host resolves to the test server, so nothing reaches Google.
+IN_PROC_BROWSER_TEST_F(CluTabsBrowserTest, CluTabsUnreadableAccountRowsKeepTheTitlePill) {
+  int index = 0;
+  for (const char* url :
+       {"https://calendar.google.com/a/company.com/",
+        "https://calendar.google.com/calendar/u/abc/r",
+        "https://calendar.google.com/calendar/u/1/r?authuser=2",
+        "https://meet.google.com/?authuser=1&account_id=2"}) {
+    SCOPED_TRACE(url);
+    NewTab init;
+    init.url = url;
+    init.title = "Google Calendar";
+    const std::string row =
+        model()
+            .mutable_tree()
+            .InsertTab(init, DropTarget::Pinned(space(), "", index++),
+                       model().NowMs())
+            .value();
+    model().Commit();
+    ASSERT_FALSE(model().FindContents(row));
+    window().Hover(row, gfx::Rect(240, 100, 0, 0));
+    ASSERT_TRUE(shell().IsPassiveVisible(2));
+    EXPECT_FALSE(shell().live_preview_contents_for_testing());
+    const base::DictValue state = window().CurrentState();
+    const base::DictValue* card = nullptr;
+    for (const base::Value& s :
+         *state.FindDict("windows")
+              ->FindDict(window().window_id())
+              ->FindListByDottedPath("overlay.surfaces")) {
+      if (*s.GetDict().FindString("surface") == "tab-hover") {
+        card = &s.GetDict();
+      }
+    }
+    ASSERT_TRUE(card);
+    EXPECT_EQ(*card->FindStringByDottedPath("props.kind"), "title");
+    EXPECT_EQ(card->FindDoubleByDottedPath("rect.height").value_or(0), 28 + 16);
+    EXPECT_FALSE(model().FindContents(row));
+    window().Hover(std::nullopt, std::nullopt);
+  }
+}
+
 // Any other site keeps the title card, with no live page and no snapshot.
 IN_PROC_BROWSER_TEST_F(CluTabsBrowserTest, CluTabsOtherSiteRowHasNoLivePreview) {
-  host_resolver()->AddRule("github.com", "127.0.0.1");
+  net::EmbeddedTestServer https(net::EmbeddedTestServer::TYPE_HTTPS);
+  https.SetSSLConfig(HttpsCertFor({"github.com"}));
+  https.ServeFilesFromSourceDirectory("clu/test/data");
+  ASSERT_TRUE(https.Start());
   base::expected<std::string, std::string> row = window().CreateRow(
-      embedded_test_server()->GetURL("github.com", "/tabs/a.html"),
+      https.GetURL("github.com", "/tabs/a.html"),
       std::nullopt, /*activate=*/true);
   ASSERT_TRUE(row.has_value());
   ASSERT_TRUE(content::WaitForLoadStop(Contents(row.value())));
@@ -3259,6 +6306,12 @@ IN_PROC_BROWSER_TEST_F(CluTabsBrowserTest, CluTabsCalendarRowShowsItsNextEvent) 
               "<div data-eventchip>Standup 12:00am to 12:15am</div>"
               "<div data-eventchip>Lunch Q3 2026</div>"
               "<div data-eventchip>Late call 11:59pm</div>");
+        } else if (request.relative_url == "/meeting") {
+          // A meeting that spans the whole day is in progress.
+          response->set_content(
+              "<title>Google Calendar</title>" + count +
+              "<div data-eventchip>12:00am to 11:59pm, Offsite</div>"
+              "<div data-eventchip>Late call 11:59pm</div>");
         } else {
           response->set_content("<title>Google Calendar</title>" + count +
                                 "<p>No events</p>");
@@ -3266,7 +6319,6 @@ IN_PROC_BROWSER_TEST_F(CluTabsBrowserTest, CluTabsCalendarRowShowsItsNextEvent) 
         return response;
       }));
   ASSERT_TRUE(https.Start());
-  host_resolver()->AddRule("calendar.google.com", "127.0.0.1");
 
   base::expected<std::string, std::string> made = window().CreateRow(
       https.GetURL("calendar.google.com", "/day"), std::nullopt,
@@ -3296,12 +6348,1473 @@ IN_PROC_BROWSER_TEST_F(CluTabsBrowserTest, CluTabsCalendarRowShowsItsNextEvent) 
   // A page with no event clears it.
   ASSERT_TRUE(content::NavigateToURL(
       page, https.GetURL("calendar.google.com", "/empty")));
-  ASSERT_TRUE(base::test::RunUntil([&] { return !subtitle().has_value(); }));
+  ASSERT_TRUE(base::test::RunUntil([&] { return !subtitle().has_value(); }))
+      << subtitle().value_or("(none)");
 
   // Back on a page with an event, it shows again.
   ASSERT_TRUE(content::NavigateToURL(
       page, https.GetURL("calendar.google.com", "/day")));
   ASSERT_TRUE(base::test::RunUntil([&] { return subtitle().has_value(); }));
+
+  // During a meeting the row says how long ago it began ("Event began 73m ago"), before the
+  // next event's time. The page and the test read the clock a moment apart, so one minute either way.
+  ASSERT_TRUE(content::NavigateToURL(
+      page, https.GetURL("calendar.google.com", "/meeting")));
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return subtitle().value_or("").starts_with("Event began ");
+  }));
+  base::Time::Exploded local;
+  base::Time::Now().LocalExplode(&local);
+  const int since_midnight = local.hour * 60 + local.minute;
+  const std::string line = *subtitle();
+  ASSERT_TRUE(line.ends_with("m ago")) << line;
+  int began = -1;
+  ASSERT_TRUE(base::StringToInt(
+      std::string_view(line).substr(12, line.size() - 12 - 5), &began))
+      << line;
+  EXPECT_LE(began, since_midnight + 1) << line;
+  EXPECT_GE(began, since_midnight - 1) << line;
+}
+
+// A pinned Google Calendar row shows the page's live title. Calendar rewrites its URL on every view (/r to
+// /r/week/2026/11/11), and those views of the pinned account are the pinned page: the row is never off its pinned
+// URL there and its title follows the page, while another account's view keeps the pinned title. A row the user
+// renamed keeps its name. A fake calendar page served at calendar.google.com, never a real calendar.
+IN_PROC_BROWSER_TEST_F(CluTabsBrowserTest, CluTabsCalendarRowShowsTheLiveTitle) {
+  net::EmbeddedTestServer https(net::EmbeddedTestServer::TYPE_HTTPS);
+  net::EmbeddedTestServer::ServerCertificateConfig cert;
+  cert.dns_names = {"calendar.google.com"};
+  https.SetSSLConfig(cert);
+  https.RegisterRequestHandler(base::BindRepeating(
+      [](const net::test_server::HttpRequest& request)
+          -> std::unique_ptr<net::test_server::HttpResponse> {
+        auto response =
+            std::make_unique<net::test_server::BasicHttpResponse>();
+        response->set_content_type("text/html");
+        response->set_content("<title>Calendar</title>");
+        return response;
+      }));
+  ASSERT_TRUE(https.Start());
+  base::expected<std::string, std::string> made = window().CreateRow(
+      https.GetURL("calendar.google.com", "/calendar/u/0/r"), std::nullopt,
+      /*activate=*/true);
+  ASSERT_TRUE(made.has_value());
+  const std::string row = made.value();
+  content::WebContents* page = Contents(row);
+  ASSERT_TRUE(content::WaitForLoadStop(page));
+  ASSERT_TRUE(window().TogglePin(row).has_value());
+  auto view = [&](const std::string& path, const std::string& title) {
+    ASSERT_TRUE(content::ExecJs(
+        page, content::JsReplace("history.pushState({}, '', $1); "
+                                 "document.title = $2",
+                                 path, title)));
+    ASSERT_TRUE(base::test::RunUntil([&] {
+      return page->GetTitle() == base::UTF8ToUTF16(title) &&
+             page->GetLastCommittedURL().path() == path;
+    }));
+  };
+  auto row_state = [&] {
+    return window().CurrentState().FindDict("tabs")->FindDict(row)->Clone();
+  };
+  view("/calendar/u/0/r/week/2026/11/11",
+       "Example.com - Calendar - Week of November 9, 2026");
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return tree().Get(row)->title ==
+           "Example.com - Calendar - Week of November 9, 2026";
+  }));
+  EXPECT_FALSE(row_state().FindBool("offPinned").value_or(true));
+  EXPECT_EQ(*row_state().FindString("title"),
+            "Example.com - Calendar - Week of November 9, 2026");
+  view("/calendar/u/0/r/day", "Example.com - Calendar - Wednesday");
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return tree().Get(row)->title == "Example.com - Calendar - Wednesday";
+  }));
+  // Another account's calendar is off the pinned page: the row keeps the pinned page's title.
+  view("/calendar/u/1/r", "Other account - Calendar");
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return row_state().FindBool("offPinned").value_or(false); }));
+  EXPECT_EQ(tree().Get(row)->title, "Example.com - Calendar - Wednesday");
+}
+
+// Google serves Calendar a different icon per day. A Calendar row's stored icon from another day maps to
+// the same icon for today; any other site, icon or junk maps to nothing.
+IN_PROC_BROWSER_TEST_F(CluTabsBrowserTest, CluTabsCalendarIconIsTodays) {
+  const GURL page("https://calendar.google.com/calendar/u/0/r");
+  EXPECT_EQ(DatedIconUrl(page,
+                         GURL("https://calendar.google.com/googlecalendar/"
+                              "images/favicons_2020q4/calendar_9.ico"),
+                         11),
+            GURL("https://calendar.google.com/googlecalendar/images/"
+                 "favicons_2020q4/calendar_11.ico"));
+  EXPECT_EQ(DatedIconUrl(page,
+                         GURL("https://ssl.gstatic.com/calendar/images/"
+                              "dynamiclogo_2020q4/calendar_31_2x.png"),
+                         1),
+            GURL());
+  EXPECT_EQ(DatedIconUrl(page,
+                         GURL("https://ssl.gstatic.com/calendar/images/"
+                              "calendar_09.png?v=2#x"),
+                         3),
+            GURL("https://ssl.gstatic.com/calendar/images/calendar_03.png"));
+  // Today's icon, another site's page or icon host, an icon without a day, and junk days map to nothing.
+  const GURL nine(
+      "https://calendar.google.com/googlecalendar/images/calendar_9.ico");
+  EXPECT_EQ(DatedIconUrl(page, nine, 9), GURL());
+  EXPECT_EQ(DatedIconUrl(GURL("https://example.com/"), nine, 11), GURL());
+  EXPECT_EQ(DatedIconUrl(GURL("http://calendar.google.com/"), nine, 11),
+            GURL());
+  EXPECT_EQ(DatedIconUrl(page, GURL("https://evil.test/calendar_9.ico"), 11),
+            GURL());
+  EXPECT_EQ(DatedIconUrl(page, GURL("https://calendar.google.com/favicon.ico"),
+                         11),
+            GURL());
+  EXPECT_EQ(DatedIconUrl(page,
+                         GURL("https://calendar.google.com/calendar_123.ico"),
+                         11),
+            GURL());
+  EXPECT_EQ(DatedIconUrl(page, GURL("https://calendar.google.com/calendar_.ico"),
+                         11),
+            GURL());
+  EXPECT_EQ(DatedIconUrl(page, GURL("https://calendar.google.com/calendar_ab.ico"),
+                         11),
+            GURL());
+  EXPECT_EQ(DatedIconUrl(page, nine, 0), GURL());
+  EXPECT_EQ(DatedIconUrl(page, nine, 32), GURL());
+  EXPECT_EQ(DatedIconUrl(page, GURL("not a url"), 11), GURL());
+  // Each Calendar account's page gets its own lookup and dated swap (u/1 never keeps yesterday's
+  // icon because u/0 took the origin's one lookup); any other site is looked up once per origin.
+  EXPECT_EQ(IconBackfillKey(GURL("https://calendar.google.com/calendar/u/1/r#x")),
+            "https://calendar.google.com/calendar/u/1/r");
+  EXPECT_NE(IconBackfillKey(page),
+            IconBackfillKey(GURL("https://calendar.google.com/calendar/u/1/r")));
+  EXPECT_EQ(IconBackfillKey(GURL("https://example.com/a")),
+            IconBackfillKey(GURL("https://example.com/b")));
+  CluIconBackfill backfill(browser()->GetProfile(), base::DoNothing());
+  backfill.Version(page);
+  backfill.Version(GURL("https://calendar.google.com/calendar/u/1/r"));
+  backfill.Version(page);
+  EXPECT_EQ(backfill.lookups_for_testing(), 2u);
+  backfill.Version(GURL("https://example.com/a"));
+  backfill.Version(GURL("https://example.com/b"));
+  EXPECT_EQ(backfill.lookups_for_testing(), 3u);
+}
+
+// While a Google Calendar row shows, the window arms a timer for the next local midnight; when the date
+// changes the icons are looked up again (a new backfill, so a Calendar row's icon becomes today's) and the rows
+// republish. No row for Calendar, no timer.
+IN_PROC_BROWSER_TEST_F(CluTabsBrowserTest, CluTabsCalendarRowRefreshesWhenTheDateChanges) {
+  window().CurrentState();
+  EXPECT_FALSE(window().calendar_day_timer_running_for_testing());
+  NewTab init;
+  init.url = "https://calendar.google.com/calendar/u/0/r";
+  init.title = "Calendar";
+  const std::string calendar =
+      model()
+          .mutable_tree()
+          .InsertTab(init, DropTarget::Pinned(space(), "", 0), model().NowMs())
+          .value();
+  model().Commit();
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    window().CurrentState();
+    return window().calendar_day_timer_running_for_testing();
+  }));
+  // The timer runs on wall time (it re-aims after the Mac sleeps) for just past the next local
+  // date, never a midnight already passed (the 25 hour day the clocks go back).
+  const base::Time now = base::Time::Now();
+  EXPECT_EQ(window().CalendarDayRunTimeForTesting(),
+            NextCalendarDay(now) + base::Seconds(1));
+  EXPECT_GT(window().CalendarDayRunTimeForTesting(), now + base::Seconds(59));
+  EXPECT_LE(window().CalendarDayRunTimeForTesting(), now + base::Hours(26));
+  const CluIconBackfill* before = window().icon_backfill_for_testing();
+  EXPECT_TRUE(before);
+  window().FireCalendarDayForTesting();
+  EXPECT_FALSE(window().icon_backfill_for_testing());
+  // The republish arms the next midnight and makes a new backfill for the asleep row.
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    window().CurrentState();
+    return window().calendar_day_timer_running_for_testing() &&
+           window().icon_backfill_for_testing();
+  }));
+  EXPECT_FALSE(model().FindContents(calendar));
+}
+
+// A page that behaves like Google Calendar, served at https://calendar.google.com by an interceptor (never
+// the real Calendar, nothing signed in, nothing reaches Google). Its icon carries today's day (calendar_13.png on the
+// 13th; with a query, another image of the same day). It draws a moment after it loads, as Calendar does: the header (the menu
+// button and the logo, then Today, < > and the month), Create and the mini month at the card's width, and event chips
+// with Calendar's hidden text ("4:30pm to 5pm, Title, November 12, 2026"): yesterday's and today's, so only today's
+// may count. `window.expected` is the row's line the page should give ("" late at night, when it has no chip left).
+std::string SolidPng(SkColor color) {
+  SkBitmap bitmap;
+  bitmap.allocN32Pixels(16, 16);
+  bitmap.eraseColor(color);
+  const std::optional<std::vector<uint8_t>> png =
+      gfx::PNGCodec::EncodeBGRASkBitmap(bitmap, /*discard_transparency=*/false);
+  return png ? std::string(png->begin(), png->end()) : std::string();
+}
+
+constexpr char kCalendarFixture[] = R"HTML(<!doctype html>
+<title>Example.com - Calendar - Thursday</title>
+<style>
+  body { margin: 0; font: 14px sans-serif; }
+  header { display: flex; align-items: center; height: 56px; padding-left: 16px; }
+  #left { display: flex; align-items: center; width: 222px; }
+  #menu { width: 48px; height: 48px; }
+  #logo { width: 160px; }
+  #today { width: 89px; height: 40px; border-radius: 20px; }
+  #create { margin: 12px 16px; width: 136px; height: 56px; }
+  #month { margin-left: 24px; width: 196px; }
+  #month p { margin: 8px 0; height: 20px; }
+  #month div { display: grid; grid-template-columns: repeat(7, 28px); height: 24px; }
+</style>
+<header role="banner"></header>
+<main id="side"></main>
+<script>
+const months = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October',
+  'November', 'December'];
+const long = (d) => months[d.getMonth()] + ' ' + d.getDate() + ', ' + d.getFullYear();
+const twelve = (h) => ((h + 11) % 12) + 1;
+const now = new Date();
+// Today's dated icon, as Calendar serves it.
+document.head.insertAdjacentHTML('beforeend', '<link id="icon" rel="icon" href="/calendar_' + now.getDate() + '.png">');
+const yesterday = new Date(now.getTime() - 24 * 3600 * 1000);
+window.expected = '';
+// The week view stands for a page with no Today button at all; the month view is Calendar in German.
+const german = location.pathname.endsWith('/r/month');
+setTimeout(() => {
+  if (!location.pathname.endsWith('/r/week')) document.querySelector('header').innerHTML =
+    '<div id="left"><button id="menu" aria-label="Main menu"></button><a id="logo">Calendar</a></div>' +
+    (german ? '<div id="center"><button id="today" aria-label="Heute">Heute</button>' +
+      '<button aria-label="Vorherige Woche"><i>chevron_left</i></button>' +
+      '<button aria-label="N\u00e4chste Woche"><i>chevron_right</i></button>'
+    : '<div id="center"><button id="today" aria-label="Today, ' + long(now) + '">Today</button>' +
+      '<button aria-label="Previous week">&lt;</button><button aria-label="Next week">&gt;</button>') +
+    '<span>' + months[now.getMonth()] + ' ' + now.getFullYear() + '</span></div>';
+  // The mini month: November 2026, today the 12th, in its second row.
+  let grid = '<p>November 2026</p><div><b>S</b><b>M</b><b>T</b><b>W</b><b>T</b><b>F</b><b>S</b></div>';
+  for (let row = 0, day = 1; row < 6; row++) {
+    grid += '<div>';
+    for (let col = 0; col < 7; col++, day++) {
+      grid += day === 12 ? '<b id="todaycell">' + day + '</b>' : '<b>' + (day <= 30 ? day : '') + '</b>';
+    }
+    grid += '</div>';
+  }
+  let chips = '';
+  if (now.getHours() < 21) {
+    const h = now.getHours();
+    chips += '<div data-eventchip data-eventid="y">' + twelve(h + 1) + ':00' + (h + 1 < 12 ? 'am' : 'pm') +
+      ' to ' + twelve(h + 2) + (h + 2 < 12 ? 'am' : 'pm') + ', Yesterday, ' + long(yesterday) + '</div>';
+    chips += '<div data-eventchip data-eventid="t">' + twelve(h + 2) + ':30' + (h + 2 < 12 ? 'am' : 'pm') +
+      ' to ' + twelve(h + 3) + (h + 3 < 12 ? 'am' : 'pm') + ', Review, ' + long(now) + '</div>';
+    window.expected = 'Event at ' + twelve(h + 2) + ':30 ' + (h + 2 < 12 ? 'AM' : 'PM');
+  }
+  document.getElementById('side').innerHTML = '<button id="create">Create</button><div id="month">' + grid +
+    '</div>' + chips;
+}, 400);
+</script>)HTML";
+
+// A page that behaves like Google Calendar's companion view (/calendar/u/N/companion, the narrow day view of Google's
+// side panel), laid out at the card's measures: hour rows 42 pt apart with their labels ("11 AM"), the red now line,
+// today's meetings as colored chips with Calendar's hidden text ("12pm to 1pm, Title, November 13, 2026") and a video
+// icon, the gear and + buttons at the bottom right. The day grid draws 400 ms after the page loads, as Calendar does,
+// scrolled to midnight until something scrolls it. The html element's lang picks the hour labels Google draws: "en"
+// 12-hour ("11 AM"), "ko" ("<AM word> 11<hour word>"), "zh" ("<AM word>11<hour word>"), "de" ("11 Uhr"), "ar"
+// (Arabic-Indic digits), "none" (no hour labels: a day view in a shape the card's script does not know). Its
+// data-shift attribute draws the now line and the meetings that many hours from the Mac's clock, as Google does for
+// an account whose own time zone differs from the Mac's. scripts/chromium/calendar-companion.test.ts runs the day
+// grid script on it in headless Chromium. The card does not show Google's companion view (it draws nothing as a
+// top-level page); the day grid script gates the hidden day page (kCalendarDayFixture), and this page stays as its
+// shape test in every language and clock.
+constexpr char kCalendarCompanionFixture[] = R"HTML(<!doctype html>
+<html lang="en">
+<title>Google Calendar</title>
+<style>
+  body { margin: 0; background: #f8f9fa; font: 14px/18px sans-serif; color: #3c4043; }
+  #grid { position: absolute; inset: 0; overflow-y: auto; }
+  #day { position: relative; height: 1008px; }
+  .hour { position: absolute; left: 0; right: 0; height: 42px; border-top: 1px solid #e7e8e9; box-sizing: border-box; }
+  .hour span { position: absolute; left: 5px; top: 5px; font-size: 12px; color: #70757a; }
+  #now { position: absolute; left: 40px; right: 5px; height: 2px; background: #b3261e; }
+  #now::before { content: ''; position: absolute; left: -6px; top: -5px; width: 12px; height: 12px;
+    border-radius: 6px; background: #b3261e; }
+  .chip { position: absolute; border-radius: 4px; background: #f3cfd3; color: #b3261e; padding: 2px 4px;
+    box-sizing: border-box; overflow: hidden; font-size: 13px; }
+  .chip i { position: absolute; right: 6px; top: 6px; width: 10px; height: 7px; border: 1px solid #b3261e; }
+  .a11y { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  #fab { position: fixed; right: 9px; bottom: 9px; display: flex; gap: 8px; }
+  #fab button { width: 32px; height: 32px; border-radius: 16px; border: 0; }
+  #settings { background: #e8e8e8; }
+  #create { background: #fff; box-shadow: 0 1px 3px rgb(0 0 0 / 30%); }
+</style>
+<div id="grid"><div id="day"></div></div>
+<div id="fab"><button id="settings" aria-label="Settings">&#9881;</button><button id="create"
+  aria-label="Create">+</button></div>
+<script>
+const months = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October',
+  'November', 'December'];
+const now = new Date(Date.now() + Number(document.documentElement.dataset.shift || 0) * 3600000);
+const today = months[now.getMonth()] + ' ' + now.getDate() + ', ' + now.getFullYear();
+const lang = document.documentElement.lang;
+const twelve = (h) => ((h + 11) % 12) + 1;
+const label = (h) => lang === 'ko' ? (h < 12 ? '\uc624\uc804 ' : '\uc624\ud6c4 ') + twelve(h) + '\uc2dc'
+  : lang === 'zh' ? (h < 12 ? '\u4e0a\u5348' : '\u4e0b\u5348') + twelve(h) + '\u70b9'
+  : lang === 'de' ? h + ' Uhr'
+  : lang === 'ar' ? String(twelve(h)).replace(/\d/g, (d) => String.fromCharCode(0x660 + Number(d))) +
+    (h < 12 ? ' \u0635' : ' \u0645')
+  : lang === 'none' ? ''
+  : twelve(h) + (h < 12 ? ' AM' : ' PM');
+const half = (h) => (((h + 11) % 12) + 1) + (h < 12 ? 'am' : 'pm');
+window.expected = '';
+// Google draws in animation frames, which a page that is hidden and not captured never gets.
+setTimeout(() => requestAnimationFrame(() => {
+  let html = '';
+  for (let h = 0; h < 24; h++) html += '<div class="hour" style="top:' + h * 42 + 'px">' + (h && label(h) ? '<span>' +
+    label(h) + '</span>' : '') + '</div>';
+  html += '<div id="now" style="top:' + Math.round((now.getHours() * 60 + now.getMinutes()) * 42 / 60) + 'px"></div>';
+  const next = now.getHours() + 1;
+  if (next < 24) {
+    html += '<div class="chip" data-eventchip data-eventid="a" style="top:' + (next * 42 + 1) +
+      'px;left:49px;width:92px;height:40px"><span class="a11y">' + half(next) + ' to ' + half((next + 1) % 24) +
+      ', Executive sync, Accepted, ' + today + '</span>Executive sync<i></i></div>';
+    html += '<div class="chip" data-eventchip data-eventid="b" style="top:' + (next * 42 + 1) +
+      'px;left:143px;width:92px;height:19px"><span class="a11y">' + half(next) + ' to ' + half(next) +
+      ', Review, Accepted, ' + today + '</span>Review<i></i></div>';
+    window.expected = 'Event at ' + (((next + 11) % 12) + 1) + ':00 ' + (next < 12 ? 'AM' : 'PM');
+  }
+  document.getElementById('day').innerHTML = html;
+}), 400);
+</script>)HTML";
+
+// A page that behaves like Google Calendar's day view of today as a top-level page
+// (/calendar/u/N/r/day), the page the Calendar card reads its events from. Its markup follows the structure of
+// Google's day view, sanitized, with made-up events: a grid with the day's column header and its all-day row, then a
+// scroller with the hour labels 48 px apart ("1 AM") and the day's gridcell. Each event chip is a role=button with
+// data-eventchip and data-eventid, Google's hidden description first ("12pm to 1pm, Title, Organizer, Accepted, Room,
+// November 19, 2026"), then its visible part (aria-hidden): the title, and the time for an event long enough for two
+// lines ("12 – 1pm"), or one line "Title, 9:30pm" for a short one. An all-day chip has no time. The grid draws 400 ms
+// after the load, as Calendar does, with its chips, or `data-late` ms after it. The html element's lang picks
+// how Google writes the times: "en" 12-hour, "en-GB" 24-hour ("12:00 to 13:00"), "de" ("12:00 bis 13:00",
+// its word for all day); data-empty draws no chips (a clear day). The events, from the Mac's clock: "Team offsite" all
+// day; "Breakfast, with the team" two hours ago (a title with a comma, ended); "Executive sync" for the next hour from
+// the next whole hour and "Review" in its first half hour (overlapping); "Standup" for 15 minutes at h+3:30. Those past
+// midnight are left out. window.expectedEvents is what the card must list, window.expectedLine the row's next event.
+// scripts/chromium/calendar-day.test.ts runs the card's events script on it in headless Chromium.
+constexpr char kCalendarDayFixture[] = R"HTML(<!doctype html>
+<html lang="en">
+<title>Google Calendar - Day</title>
+<style>
+  body { margin: 0; font: 14px/18px sans-serif; color: #3c4043; background: #fff; }
+  header { height: 64px; }
+  [role="grid"] { position: absolute; top: 64px; left: 256px; right: 0; bottom: 0; display: flex; flex-direction: column; }
+  .head { flex: none; padding-left: 72px; }
+  .allday { min-height: 24px; }
+  .allday [data-eventchip] { height: 22px; margin: 1px 0; border-radius: 4px; background: #039be5; color: #fff; }
+  #grid { position: relative; flex: 1; overflow-y: scroll; }
+  .inner { position: relative; height: 1152px; }
+  [role="rowheader"] { position: absolute; left: 0; top: 0; width: 64px; height: 100%; }
+  .hour { position: absolute; right: 8px; font-size: 10px; color: #70757a; }
+  [role="gridcell"].day { position: absolute; left: 72px; right: 8px; top: 0; height: 100%; border-left: 1px solid #dadce0; }
+  .chip { position: absolute; box-sizing: border-box; border-radius: 4px; background: #039be5; color: #fff; padding: 2px 6px;
+    overflow: hidden; font-size: 12px; }
+  .XuJrye { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+</style>
+<header role="banner"><div>Calendar</div></header>
+<div role="main"><div role="grid" aria-readonly="true">
+  <div class="head" role="presentation">
+    <div role="columnheader"><h2><div>Thu</div><div id="date"></div></h2></div>
+    <div role="row" class="allday"><div role="gridcell" id="allday"><div role="presentation" id="allchips"></div></div></div>
+  </div>
+  <div id="grid" role="presentation"><div class="inner">
+    <div role="rowheader" id="hours"></div>
+    <div role="row"><div role="gridcell" class="day"><div role="presentation" id="chips"></div></div></div>
+  </div></div>
+</div></div>
+<script>
+const months = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October',
+  'November', 'December'];
+const html = document.documentElement;
+const lang = html.lang;
+const now = new Date();
+const today = months[now.getMonth()] + ' ' + now.getDate() + ', ' + now.getFullYear();
+const twelve = (h) => ((h + 11) % 12) + 1;
+const half = (m) => (m % 1440 < 720 ? 'am' : 'pm');
+const short = (m) => twelve(Math.floor(m / 60) % 24) + (m % 60 ? ':' + String(m % 60).padStart(2, '0') : '');
+const clock = (m) => String(Math.floor(m / 60) % 24).padStart(2, '0') + ':' + String(m % 60).padStart(2, '0');
+const word = lang === 'de' ? ' bis ' : ' to ';
+// The hidden description's time and the visible time, as Google writes them in each clock.
+const said = (s, e) => lang === 'en' ? short(s) + half(s) + word + short(e) + half(e) : clock(s) + word + clock(e);
+const shown = (s, e) => lang === 'en' ? (half(s) === half(e) ? short(s) : short(s) + half(s)) + ' – ' + short(e) + half(e)
+  : clock(s) + ' – ' + clock(e);
+const at = (m) => lang === 'en' ? short(m) + half(m) : clock(m);
+const h = now.getHours();
+const events = [{ title: 'Team offsite', allDay: true }];
+if (h >= 2) events.push({ title: 'Breakfast, with the team', start: (h - 2) * 60, end: (h - 1) * 60 });
+if (h + 2 <= 24) events.push({ title: 'Executive sync', start: (h + 1) * 60, end: (h + 2) * 60 });
+if (h + 1 < 24) events.push({ title: 'Review', start: (h + 1) * 60, end: (h + 1) * 60 + 30 });
+if (h + 4 <= 24) events.push({ title: 'Standup', start: (h + 3) * 60 + 30, end: (h + 3) * 60 + 45 });
+const drawn = html.dataset.empty ? [] : events;
+window.expectedEvents = drawn.map((e) => ({ start: e.allDay ? 0 : e.start, end: e.allDay ? 1440 : e.end, title: e.title,
+  allDay: !!e.allDay })).sort((a, b) => (b.allDay - a.allDay) || (a.start - b.start) || (a.end - b.end));
+const next = drawn.filter((e) => !e.allDay && e.start >= h * 60 + now.getMinutes()).sort((a, b) => a.start - b.start)[0];
+window.expectedLine = next ? 'Event at ' + twelve(Math.floor(next.start / 60)) + ':' +
+  String(next.start % 60).padStart(2, '0') + (next.start < 720 ? ' AM' : ' PM') : '';
+const chip = (e, i) => {
+  const desc = (e.allDay ? (lang === 'de' ? 'Ganztägig' : 'All day') : said(e.start, e.end)) + ', ' + e.title +
+    ', Rio Tester, Accepted, No location, ' + today;
+  const long = !e.allDay && e.end - e.start >= 45;
+  const style = e.allDay ? '' : ' style="top:' + e.start * 0.8 + 'px;height:' + Math.max(e.end - e.start, 15) * 0.8 +
+    'px;left:' + (e.title === 'Review' ? '50%' : '0') + ';width:' + (e.title === 'Executive sync' || e.title ===
+    'Review' ? '50%' : '100%') + '"';
+  return '<div role="button" tabindex="0" data-eventchip="" data-eventid="ev' + i + '" data-opens-details="true" class="' +
+    (e.allDay ? '' : 'chip') + '"' + style + '><div class="XuJrye">' + desc + '</div><div aria-hidden="true">' +
+    (e.allDay ? '<span>' + e.title + '</span>'
+      : long ? '<div><span>' + e.title + '</span></div><div><span>' + shown(e.start, e.end) + '</span></div>'
+      : '<div><span>' + e.title + ', ' + at(e.start) + '</span></div>') + '</div></div>';
+};
+setTimeout(() => requestAnimationFrame(() => {
+  document.getElementById('date').textContent = String(now.getDate());
+  let hours = '';
+  for (let i = 1; i < 24; i++) hours += '<div class="hour" style="top:' + (i * 48 - 6) + 'px"><span>' +
+    (lang === 'en' ? twelve(i) + (i < 12 ? ' AM' : ' PM') : clock(i * 60)) + '</span></div>';
+  document.getElementById('hours').innerHTML = hours;
+  const chips = () => {
+    document.getElementById('allchips').innerHTML = drawn.filter((e) => e.allDay).map(chip).join('');
+    document.getElementById('chips').innerHTML = drawn.filter((e) => !e.allDay).map((e, i) => chip(e, i + 1)).join('');
+  };
+  if (html.dataset.late) setTimeout(chips, Number(html.dataset.late));
+  else chips();
+}), 400);
+</script>)HTML";
+
+bool ServeCalendarFixture(content::URLLoaderInterceptor::RequestParams* params) {
+  const GURL& url = params->url_request.url;
+  // other.test: another site with its own icon (the same page), for a navigation from it to Calendar.
+  if (!url.SchemeIs(url::kHttpsScheme) ||
+      (url.host() != "calendar.google.com" && url.host() != "other.test")) {
+    return false;
+  }
+  // Dated icons, /calendar_<day>.png: red, or blue with a query (the same day's icon changing).
+  if (url.path().starts_with("/calendar_") && url.path().ends_with(".png")) {
+    content::URLLoaderInterceptor::WriteResponse(
+        "HTTP/1.1 200 OK\nContent-Type: image/png\n\n",
+        SolidPng(url.has_query() ? SK_ColorBLUE : SK_ColorRED),
+        params->client.get());
+    return true;
+  }
+  // The card's day page (/r/day) is the stand-in day view; the companion fixture stays for the day grid
+  // script's shape tests (scripts/chromium/calendar-companion.test.ts).
+  content::URLLoaderInterceptor::WriteResponse(
+      "HTTP/1.1 200 OK\nContent-Type: text/html\n\n",
+      url.path().ends_with("/r/day")       ? kCalendarDayFixture
+      : url.path().ends_with("/companion") ? kCalendarCompanionFixture
+                                           : kCalendarFixture,
+      params->client.get());
+  return true;
+}
+
+// The card's day page for Calendar account `account`.
+std::string DayPageUrl(std::string_view account) {
+  return base::StrCat(
+      {"https://calendar.google.com/calendar/u/", account, "/r/day"});
+}
+
+// The open tab hover card in `window`'s state, or nullopt.
+std::optional<base::DictValue> OpenHoverCard(CluWindowState& window) {
+  const base::DictValue state = window.CurrentState();
+  for (const base::Value& s : *state.FindDict("windows")
+                                   ->FindDict(window.window_id())
+                                   ->FindListByDottedPath("overlay.surfaces")) {
+    if (*s.GetDict().FindString("surface") == "tab-hover") {
+      return s.GetDict().Clone();
+    }
+  }
+  return std::nullopt;
+}
+
+// Whether `card` is the plain card, the row's icon and title.
+bool IsPlainCard(const std::optional<base::DictValue>& card) {
+  return card && *card->FindStringByDottedPath("props.kind") == "title" &&
+         card->FindBoolByDottedPath("props.icon").value_or(false);
+}
+
+// The events `card` lists when it is the day view, else nullopt.
+std::optional<base::ListValue> DayCardEvents(
+    const std::optional<base::DictValue>& card) {
+  if (!card || *card->FindStringByDottedPath("props.kind") != "preview") {
+    return std::nullopt;
+  }
+  const base::ListValue* events = card->FindListByDottedPath("props.events");
+  return events ? std::optional<base::ListValue>(events->Clone())
+                : std::nullopt;
+}
+
+// The events a stand-in day page drew (kCalendarDayFixture's window.expectedEvents), as the card's props list them.
+base::ListValue ExpectedEvents(content::WebContents* day) {
+  return content::EvalJs(day, "window.expectedEvents").ExtractList().Clone();
+}
+
+// A pinned Calendar row takes the live tab's own icon, as an image the frame shows (data:), and
+// follows it when the page's icon changes, never an older stored one; another day's icon gives today's. Its second line is today's next event, read again until the page has drawn its chips (they arrive after the
+// page loads, with no other change to the window): yesterday's chip never counts.
+IN_PROC_BROWSER_TEST_F(CluTabsBrowserTest, CluTabsCalendarRowTakesTheLiveIconAndTodaysNextEvent) {
+  content::URLLoaderInterceptor interceptor(
+      base::BindRepeating(&ServeCalendarFixture));
+  base::expected<std::string, std::string> made = window().CreateRow(
+      GURL("https://calendar.google.com/calendar/u/0/r"), std::nullopt,
+      /*activate=*/true);
+  ASSERT_TRUE(made.has_value());
+  const std::string row = made.value();
+  content::WebContents* page = Contents(row);
+  ASSERT_TRUE(content::WaitForLoadStop(page));
+  ASSERT_TRUE(window().TogglePin(row).has_value());
+  auto field = [&](const char* name) -> std::optional<std::string> {
+    const base::DictValue state = window().CurrentState();
+    const std::string* value =
+        state.FindDict("tabs")->FindDict(row)->FindString(name);
+    return value ? std::optional<std::string>(*value) : std::nullopt;
+  };
+
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return field("favicon").value_or("").starts_with("data:image/png;base64,");
+  }));
+  const std::string first_icon = *field("favicon");
+  ASSERT_TRUE(content::ExecJs(
+      page,
+      "document.getElementById('icon').href = '/calendar_' + new Date().getDate() + '.png?v=2'"));
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    const std::string icon = field("favicon").value_or("");
+    return icon.starts_with("data:image/png;base64,") && icon != first_icon;
+  }));
+  // A tab whose own icon is another day's (open since then) shows today's
+  // icon, fetched and stored for the page (favicon2, "cluIcon=d<today>"), never the tab's.
+  ASSERT_TRUE(content::ExecJs(
+      page,
+      "document.getElementById('icon').href = '/calendar_' + (new Date().getDate() % 28 + 1) + '.png'"));
+  base::Time::Exploded now;
+  base::Time::Now().LocalExplode(&now);
+  const std::string dated =
+      base::StrCat({"d", base::NumberToString(now.day_of_month)});
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    const std::string icon = field("favicon").value_or("");
+    return icon.starts_with("chrome://favicon2/") &&
+           icon.find(dated) != std::string::npos;
+  }));
+
+  const std::string expected =
+      content::EvalJs(page, "window.expected").ExtractString();
+  if (expected.empty()) {
+    // After 9 pm the page has no chip left today: the row shows no line.
+    EXPECT_EQ(field("subtitle"), std::nullopt);
+  } else {
+    ASSERT_TRUE(
+        base::test::RunUntil([&] { return field("subtitle") == expected; }));
+  }
+}
+
+// Hovering the Calendar row opens the 240 x 257 card as Rio's own day view of
+// today's events for the row's account, whatever view the tab is on. The events are read on the account's hidden
+// day page (/calendar/u/0/r/day, the stand-in kCalendarDayFixture with Google's day view markup), which never shows:
+// the card is the plain card until the first read answers, then lists exactly the events the page drew, all-day first,
+// with the hour rows and the now line drawn by the overlay. Later hovers open on the day view at once with no new
+// load; a day page whose renderer died is built again while the card keeps the day it knows.
+IN_PROC_BROWSER_TEST_F(CluTabsBrowserTest, CluTabsCalendarCardListsTheDaysEvents) {
+  std::atomic<int> day_loads = 0;
+  content::URLLoaderInterceptor interceptor(base::BindLambdaForTesting(
+      [&](content::URLLoaderInterceptor::RequestParams* params) {
+        if (params->url_request.url.host() == "calendar.google.com" &&
+            params->url_request.url.path().ends_with("/r/day")) {
+          ++day_loads;
+        }
+        return ServeCalendarFixture(params);
+      }));
+  base::expected<std::string, std::string> made = window().CreateRow(
+      GURL("https://calendar.google.com/calendar/u/0/r/week"), std::nullopt,
+      /*activate=*/true);
+  ASSERT_TRUE(made.has_value());
+  const std::string row = made.value();
+  content::WebContents* tab = Contents(row);
+  ASSERT_TRUE(content::WaitForLoadStop(tab));
+  ASSERT_TRUE(window().TogglePin(row).has_value());
+  Open("b.html");
+
+  window().Hover(row, gfx::Rect(240, 100, 0, 0));
+  EXPECT_TRUE(IsPlainCard(OpenHoverCard(window())));
+  content::WebContents* day = shell().live_preview_contents_for_testing();
+  ASSERT_TRUE(day);
+  EXPECT_NE(day, tab);
+  EXPECT_EQ(day->GetVisibleURL(), GURL(DayPageUrl("0")));
+  std::optional<base::DictValue> card;
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    card = OpenHoverCard(window());
+    EXPECT_TRUE(IsPlainCard(card) || DayCardEvents(card));
+    EXPECT_FALSE(shell().live_preview_shown_for_testing());
+    return DayCardEvents(card).has_value();
+  }));
+  const base::ListValue expected = ExpectedEvents(day);
+  EXPECT_EQ(*DayCardEvents(card), expected);
+  ASSERT_FALSE(expected.empty());
+  EXPECT_EQ(*expected.front().GetDict().FindString("title"), "Team offsite");
+  EXPECT_TRUE(card->FindBoolByDottedPath("props.grown").value_or(false));
+  EXPECT_FALSE(day->IsLoading());
+  EXPECT_FALSE(shell().live_preview_shown_for_testing());
+  // The overlay draws it: six hour rows from the current hour, the now line, and the all-day event in the band.
+  content::WebContents* overlay = shell().passive_contents(2);
+  ASSERT_TRUE(overlay);
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return content::EvalJs(overlay,
+                           "document.querySelectorAll('.clu-day-card "
+                           ".clu-day-hour').length")
+               .ExtractInt() == 6;
+  }));
+  EXPECT_EQ(content::EvalJs(overlay, "!!document.querySelector('.clu-day-now')"),
+            true);
+  EXPECT_EQ(content::EvalJs(overlay,
+                            "document.querySelector('.clu-day-all-day')"
+                            ".textContent"),
+            "Team offsite");
+
+  // CalendarLineSourceOf(): the row's second line comes from its own tab while that is awake
+  // (kCalendarFixture's "Review" chip at h+2:30), never from the card's day page (its next event at h+1:00).
+  auto subtitle = [&]() -> std::optional<std::string> {
+    const base::DictValue state = window().CurrentState();
+    const std::string* line =
+        state.FindDict("tabs")->FindDict(row)->FindString("subtitle");
+    return line ? std::optional<std::string>(*line) : std::nullopt;
+  };
+  auto shows = [&](const std::string& want) {
+    return want.empty() ? !subtitle() : subtitle() == want;
+  };
+  // The tab is in the background, so its timers may run late: its line is known once it drew its chips.
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return content::EvalJs(tab, "!!document.getElementById('create')")
+        .ExtractBool();
+  }));
+  const std::string from_tab =
+      content::EvalJs(tab, "window.expected").ExtractString();
+  const std::string from_day =
+      content::EvalJs(day, "window.expectedLine").ExtractString();
+  ASSERT_TRUE(base::test::RunUntil([&] { return shows(from_tab); }));
+  // The tab sleeps (Memory Saver discards it): the line comes from the day page, whose day grid drew.
+  ASSERT_TRUE(resource_coordinator::TabLifecycleUnitExternal::FromWebContents(tab)
+                  ->DiscardTab(::mojom::LifecycleUnitDiscardReason::URGENT));
+  ASSERT_TRUE(Contents(row));
+  ASSERT_TRUE(Contents(row)->WasDiscarded());
+  ASSERT_TRUE(base::test::RunUntil([&] { return shows(from_day); }));
+  // Waking, the row keeps the day page's line while its tab loads and until the tab's own first read gives a line.
+  ASSERT_TRUE(window().ActivateRow(row));
+  tab = Contents(row);
+  ASSERT_TRUE(tab);
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    const std::optional<std::string> line = subtitle();
+    if (!from_day.empty() && !from_tab.empty()) {
+      EXPECT_TRUE(line.has_value());
+    }
+    return !tab->IsLoading() && shows(from_tab);
+  }));
+  Open("b.html");
+  // The day page keeps rendering while hidden (a hidden capture), so Google keeps drawing its chips.
+  EXPECT_TRUE(day->IsBeingCaptured());
+  EXPECT_FALSE(day->IsBeingVisiblyCaptured());
+  window().Hover(std::nullopt, std::nullopt);
+  EXPECT_TRUE(day->IsBeingCaptured());
+
+  // Later hovers open on the day view at once, from the same page, with no new load.
+  const int loads = day_loads;
+  for (int hover = 0; hover < 2; ++hover) {
+    SCOPED_TRACE(hover);
+    window().Hover(row, gfx::Rect(240, 100, 0, 0));
+    card = OpenHoverCard(window());
+    ASSERT_TRUE(DayCardEvents(card));
+    EXPECT_EQ(*DayCardEvents(card), expected);
+    EXPECT_FALSE(card->FindBoolByDottedPath("props.grown").value_or(false));
+    EXPECT_EQ(shell().live_preview_contents_for_testing(), day);
+    EXPECT_EQ(shell().live_preview_pages_for_testing(), 1u);
+    window().Hover(std::nullopt, std::nullopt);
+  }
+  EXPECT_EQ(day_loads.load(), loads);
+  // A day page whose renderer died is built again; the card keeps showing the day it knows meanwhile.
+  content::RenderProcessHost* process = day->GetPrimaryMainFrame()->GetProcess();
+  content::RenderProcessHostWatcher crashed(
+      process, content::RenderProcessHostWatcher::WATCH_FOR_PROCESS_EXIT);
+  process->Shutdown(content::RESULT_CODE_KILLED);
+  crashed.Wait();
+  window().Hover(row, gfx::Rect(240, 100, 0, 0));
+  EXPECT_EQ(DayCardEvents(OpenHoverCard(window())), expected);
+  content::WebContents* fresh = shell().live_preview_contents_for_testing();
+  ASSERT_TRUE(fresh);
+  EXPECT_FALSE(fresh->IsCrashed());
+  ASSERT_TRUE(content::WaitForLoadStop(fresh));
+  EXPECT_EQ(fresh->GetLastCommittedURL(), GURL(DayPageUrl("0")));
+  window().Hover(std::nullopt, std::nullopt);
+}
+
+// The hidden day page loads again at the Mac's midnight, but "today" is the account's. A page that drew
+// the account's day before the account's midnight passed answers stale: the card keeps the day it showed, never an
+// empty one, and the page loads again in place, after which the card reads the account's new day from it.
+IN_PROC_BROWSER_TEST_F(CluTabsBrowserTest, CluTabsCalendarCardReloadsADayPageFromBeforeTheAccountsMidnight) {
+  std::atomic<int> day_loads = 0;
+  content::URLLoaderInterceptor interceptor(base::BindLambdaForTesting(
+      [&](content::URLLoaderInterceptor::RequestParams* params) {
+        if (params->url_request.url.host() == "calendar.google.com" &&
+            params->url_request.url.path().ends_with("/r/day")) {
+          ++day_loads;
+        }
+        return ServeCalendarFixture(params);
+      }));
+  base::expected<std::string, std::string> made = window().CreateRow(
+      GURL("https://calendar.google.com/calendar/u/0/r/week"), std::nullopt,
+      /*activate=*/true);
+  ASSERT_TRUE(made.has_value());
+  const std::string row = made.value();
+  ASSERT_TRUE(content::WaitForLoadStop(Contents(row)));
+  ASSERT_TRUE(window().TogglePin(row).has_value());
+  Open("b.html");
+  window().Hover(row, gfx::Rect(240, 100, 0, 0));
+  content::WebContents* day = shell().live_preview_contents_for_testing();
+  ASSERT_TRUE(day);
+  std::optional<base::DictValue> card;
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    card = OpenHoverCard(window());
+    return DayCardEvents(card).has_value();
+  }));
+  const base::ListValue expected = ExpectedEvents(day);
+  ASSERT_FALSE(expected.empty());
+  window().Hover(std::nullopt, std::nullopt);
+  const int loads = day_loads;
+  const int64_t document = day->GetPrimaryMainFrame()->GetNavigationId();
+
+  // Google's now line at the current minute, so the day grid script knows the account's clock (the account in the
+  // Mac's zone), and the day the page drew set to the day before, as a page left from before the account's midnight
+  // has it. The card draws its own day, so the grid script may not run again before the next read: the zone it would
+  // find is set too.
+  ASSERT_TRUE(content::ExecJs(day, R"(
+    const now = new Date();
+    const line = document.createElement('div');
+    line.style.cssText = 'position:absolute;left:72px;right:8px;height:2px;background:#ea4335;top:' +
+        Math.round((now.getHours() * 60 + now.getMinutes()) * 48 / 60) + 'px';
+    document.querySelector('.inner').appendChild(line);
+  )"));
+  ASSERT_TRUE(content::ExecJs(day, R"(
+    const now = new Date();
+    window.__cluZoneOffset = 0;
+    window.__cluPageDay = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1).getTime();
+  )", content::EXECUTE_SCRIPT_DEFAULT_OPTIONS, ISOLATED_WORLD_ID_CHROME_INTERNAL));
+
+  // The next hover reads it: stale, so the page loads again, and the card keeps the day it knew meanwhile.
+  window().Hover(row, gfx::Rect(240, 100, 0, 0));
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    card = OpenHoverCard(window());
+    EXPECT_TRUE(!DayCardEvents(card) || *DayCardEvents(card) == expected);
+    return day_loads > loads;
+  }));
+  EXPECT_EQ(day_loads.load(), loads + 1);
+  EXPECT_EQ(shell().live_preview_contents_for_testing(), day);
+  ASSERT_TRUE(content::WaitForLoadStop(day));
+  EXPECT_NE(day->GetPrimaryMainFrame()->GetNavigationId(), document);
+  // The new document drew today: the card reads the day from it, and it stays.
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return window().calendar_day_known_for_testing(DayPageUrl("0")) &&
+           DayCardEvents(OpenHoverCard(window())) == expected;
+  }));
+  EXPECT_EQ(day_loads.load(), loads + 1);
+  window().Hover(std::nullopt, std::nullopt);
+}
+
+// A pinned Calendar row that is asleep (restored after a relaunch, no page) shows its next event
+// without a hover. The window builds the account's day page in the background, hidden and rendering while hidden (a
+// hidden capture), so the fixture's animation frame draws its grid and chips, and reads the row's line from it once
+// its day grid drew, with no other change to the window. It reads the card's events there too, so the
+// first hover opens on the day view at once, from that same page. The row never wakes.
+IN_PROC_BROWSER_TEST_F(CluTabsBrowserTest, CluTabsAsleepCalendarRowShowsItsNextEventWithoutAHover) {
+  content::URLLoaderInterceptor interceptor(
+      base::BindRepeating(&ServeCalendarFixture));
+  NewTab init;
+  init.url = "https://calendar.google.com/calendar/u/0/r/week";
+  init.title = "Google Calendar";
+  const std::string row =
+      model()
+          .mutable_tree()
+          .InsertTab(init, DropTarget::Pinned(space(), "", 0), model().NowMs())
+          .value();
+  model().Commit();
+  content::WebContents* page = nullptr;
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    page = shell().live_preview_page_for_testing(DayPageUrl("0"));
+    return page && !page->IsLoading();
+  }));
+  EXPECT_EQ(page->GetVisibleURL(), GURL(DayPageUrl("0")));
+  EXPECT_EQ(page->GetBrowserContext(), browser()->GetProfile());
+  EXPECT_TRUE(page->IsBeingCaptured());
+  EXPECT_FALSE(page->IsBeingVisiblyCaptured());
+  EXPECT_FALSE(shell().live_preview_shown_for_testing());
+  EXPECT_EQ(shell().live_preview_pages_for_testing(), 1u);
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return content::EvalJs(page, "document.querySelectorAll('.hour').length")
+               .ExtractInt() == 23;
+  }));
+  const std::string expected =
+      content::EvalJs(page, "window.expectedLine").ExtractString();
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    const base::DictValue state = window().CurrentState();
+    const std::string* line =
+        state.FindDict("tabs")->FindDict(row)->FindString("subtitle");
+    return expected.empty() ? !line : (line && *line == expected);
+  }));
+  EXPECT_FALSE(model().FindContents(row));
+
+  // The window read the card's events there too, with no hover; the first hover opens on them at once.
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return window().calendar_day_known_for_testing(DayPageUrl("0")); }));
+  window().Hover(row, gfx::Rect(240, 100, 0, 0));
+  std::optional<base::DictValue> card = OpenHoverCard(window());
+  ASSERT_TRUE(DayCardEvents(card));
+  EXPECT_EQ(*DayCardEvents(card), ExpectedEvents(page));
+  EXPECT_EQ(shell().live_preview_contents_for_testing(), page);
+  EXPECT_EQ(shell().live_preview_pages_for_testing(), 1u);
+  EXPECT_TRUE(page->IsBeingCaptured());
+  EXPECT_FALSE(page->IsBeingVisiblyCaptured());
+  EXPECT_FALSE(shell().live_preview_shown_for_testing());
+  window().Hover(std::nullopt, std::nullopt);
+  EXPECT_FALSE(model().FindContents(row));
+}
+
+// The card keeps one hidden day page per Calendar account and lists that account's
+// own events. The tab moving to another view keeps the page as it is (it is today's day view whatever the tab shows,
+// so it never loads again); a second account's row gets its own page and its own events, also when the open card moves
+// between the rows; a new day starts over: the page loads again in place, and the card is plain until the new day's
+// events are read; offline, the card keeps the day it knows and the error page is never read, and back online the
+// same page draws again; a fourth account closes the oldest page.
+IN_PROC_BROWSER_TEST_F(CluTabsBrowserTest, CluTabsCalendarCardKeepsAPagePerAccountViewAndDay) {
+  // Calendar answers ERR_INTERNET_DISCONNECTED while `offline` (the Mac waking before Wi-Fi is back). Account 1's
+  // day page names its all-day event "Personal offsite", so the two accounts' days differ.
+  std::atomic<bool> offline = false;
+  std::atomic<int> day_loads = 0;
+  content::URLLoaderInterceptor interceptor(base::BindLambdaForTesting(
+      [&](content::URLLoaderInterceptor::RequestParams* params) {
+        const GURL& url = params->url_request.url;
+        if (url.host() != "calendar.google.com") {
+          return ServeCalendarFixture(params);
+        }
+        if (offline) {
+          params->client->OnComplete(network::URLLoaderCompletionStatus(
+              net::ERR_INTERNET_DISCONNECTED));
+          return true;
+        }
+        if (!url.path().ends_with("/r/day")) {
+          return ServeCalendarFixture(params);
+        }
+        ++day_loads;
+        std::string page = kCalendarDayFixture;
+        if (url.path() == "/calendar/u/1/r/day") {
+          base::ReplaceSubstringsAfterOffset(&page, 0, "Team offsite",
+                                             "Personal offsite");
+        }
+        content::URLLoaderInterceptor::WriteResponse(
+            "HTTP/1.1 200 OK\nContent-Type: text/html\n\n", page,
+            params->client.get());
+        return true;
+      }));
+  auto pinned_row = [&](const char* url) {
+    base::expected<std::string, std::string> made =
+        window().CreateRow(GURL(url), std::nullopt, /*activate=*/true);
+    EXPECT_TRUE(made.has_value());
+    const std::string row = made.value();
+    EXPECT_TRUE(content::WaitForLoadStop(Contents(row)));
+    EXPECT_TRUE(window().TogglePin(row).has_value());
+    return row;
+  };
+  // Hovers `row` until its card is the day view; returns its events.
+  auto hover_day = [&](const std::string& row) -> std::optional<base::ListValue> {
+    window().Hover(row, gfx::Rect(240, 100, 0, 0));
+    std::optional<base::ListValue> events;
+    EXPECT_TRUE(base::test::RunUntil([&] {
+      events = DayCardEvents(OpenHoverCard(window()));
+      return events.has_value();
+    }));
+    return events;
+  };
+  auto first_title = [](const std::optional<base::ListValue>& events) {
+    return events && !events->empty()
+               ? *events->front().GetDict().FindString("title")
+               : std::string();
+  };
+  const std::string work =
+      pinned_row("https://calendar.google.com/calendar/u/0/r");
+  Open("b.html");
+  std::optional<base::ListValue> events = hover_day(work);
+  content::WebContents* drawn = shell().live_preview_contents_for_testing();
+  ASSERT_TRUE(drawn);
+  EXPECT_EQ(drawn->GetLastCommittedURL(), GURL(DayPageUrl("0")));
+  EXPECT_EQ(events, ExpectedEvents(drawn));
+  EXPECT_EQ(first_title(events), "Team offsite");
+  window().Hover(std::nullopt, std::nullopt);
+
+  // (1) The tab goes to next week, then to Month: the card is today's day either way, at once, from the same page,
+  // never loaded again.
+  const int loads = day_loads;
+  for (const char* view :
+       {"https://calendar.google.com/calendar/u/0/r/week/2026/11/20",
+        "https://calendar.google.com/calendar/u/0/r/month"}) {
+    SCOPED_TRACE(view);
+    ASSERT_TRUE(content::NavigateToURL(Contents(work), GURL(view)));
+    window().Hover(work, gfx::Rect(240, 100, 0, 0));
+    EXPECT_EQ(DayCardEvents(OpenHoverCard(window())), events);
+    EXPECT_EQ(shell().live_preview_contents_for_testing(), drawn);
+    EXPECT_FALSE(drawn->IsLoading());
+    EXPECT_EQ(shell().live_preview_pages_for_testing(), 1u);
+    window().Hover(std::nullopt, std::nullopt);
+  }
+  EXPECT_EQ(day_loads.load(), loads);
+
+  // (2) A second account's row gets its own page and its own day; the open card moving between the rows lists each
+  // row's own account's events at once, never the other's.
+  const std::string personal =
+      pinned_row("https://calendar.google.com/calendar/u/1/r");
+  Open("b.html");
+  std::optional<base::ListValue> personal_events = hover_day(personal);
+  content::WebContents* second = shell().live_preview_contents_for_testing();
+  ASSERT_NE(second, drawn);
+  EXPECT_EQ(second->GetLastCommittedURL(), GURL(DayPageUrl("1")));
+  EXPECT_EQ(first_title(personal_events), "Personal offsite");
+  EXPECT_EQ(shell().live_preview_pages_for_testing(), 2u);
+  for (const std::string& row : {work, personal, work}) {
+    SCOPED_TRACE(row);
+    window().Hover(row, gfx::Rect(240, row == personal ? 140 : 100, 0, 0));
+    EXPECT_EQ(DayCardEvents(OpenHoverCard(window())),
+              row == work ? events : personal_events);
+    EXPECT_EQ(shell().live_preview_contents_for_testing(),
+              row == work ? drawn : second);
+  }
+  window().Hover(std::nullopt, std::nullopt);
+
+  // (3) A new day (the window's midnight timer): every account starts over. The kept page that drew yesterday loads
+  // again in place, and the card is plain until the new day's events are read.
+  shell().set_live_preview_day_for_testing(
+      (base::Time::Now().LocalMidnight() - base::Hours(12)).LocalMidnight());
+  window().FireCalendarDayForTesting();
+  EXPECT_TRUE(drawn->IsLoading());
+  EXPECT_FALSE(window().calendar_day_known_for_testing(DayPageUrl("0")));
+  window().Hover(work, gfx::Rect(240, 100, 0, 0));
+  EXPECT_TRUE(IsPlainCard(OpenHoverCard(window())));
+  EXPECT_EQ(hover_day(work), events);
+  EXPECT_EQ(shell().live_preview_contents_for_testing(), drawn);
+  window().Hover(std::nullopt, std::nullopt);
+
+  // (4) Offline after a wake: the page's reload commits Chromium's error page, which is never read; the card keeps the
+  // day it knows. Back online, the next hover loads the same page again and reads it.
+  offline = true;
+  content::TestNavigationObserver reloaded(drawn);
+  drawn->GetController().Reload(content::ReloadType::NORMAL, false);
+  reloaded.Wait();
+  EXPECT_TRUE(drawn->GetPrimaryMainFrame()->IsErrorDocument());
+  window().Hover(work, gfx::Rect(240, 100, 0, 0));
+  EXPECT_EQ(DayCardEvents(OpenHoverCard(window())), events);
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return shell().live_preview_gave_up_for_testing(DayPageUrl("0"));
+  }));
+  EXPECT_EQ(DayCardEvents(OpenHoverCard(window())), events);
+  window().Hover(std::nullopt, std::nullopt);
+  offline = false;
+  window().Hover(work, gfx::Rect(240, 100, 0, 0));
+  EXPECT_EQ(shell().live_preview_contents_for_testing(), drawn);
+  ASSERT_TRUE(content::WaitForLoadStop(drawn));
+  EXPECT_FALSE(drawn->GetPrimaryMainFrame()->IsErrorDocument());
+  EXPECT_EQ(DayCardEvents(OpenHoverCard(window())), events);
+  window().Hover(std::nullopt, std::nullopt);
+
+  // A third and a fourth account: at most 3 kept pages, the one hovered longest ago (account 1) closed.
+  for (const char* url : {"https://calendar.google.com/calendar/u/2/r",
+                          "https://calendar.google.com/calendar/u/3/r"}) {
+    const std::string row = pinned_row(url);
+    Open("b.html");
+    ASSERT_TRUE(hover_day(row));
+    window().Hover(std::nullopt, std::nullopt);
+  }
+  EXPECT_EQ(shell().live_preview_pages_for_testing(), kLivePreviewKeptPages);
+  window().Hover(personal, gfx::Rect(240, 100, 0, 0));
+  EXPECT_NE(shell().live_preview_contents_for_testing(), second);
+  window().Hover(std::nullopt, std::nullopt);
+}
+
+// The card's events are read in any clock Google writes them in: 24-hour times ("12:00 to 13:00") and
+// German ("12:00 bis 13:00"). A day page in a shape the day grid script does not know (no hour labels) is read once it
+// has been drawn for kLivePreviewFallbackChecks checks: its events show, never the bare frame and never a guess.
+IN_PROC_BROWSER_TEST_F(CluTabsBrowserTest, CluTabsCalendarCardShowsInAnyLanguageAndWithoutToday) {
+  static constexpr std::array<const char*, 3> kLangs = {"en-GB", "de", "none"};
+  std::atomic<size_t> lang = 0;
+  content::URLLoaderInterceptor interceptor(base::BindLambdaForTesting(
+      [&](content::URLLoaderInterceptor::RequestParams* params) {
+        const GURL& url = params->url_request.url;
+        if (!url.SchemeIs(url::kHttpsScheme) ||
+            url.host() != "calendar.google.com" ||
+            !url.path().ends_with("/r/day")) {
+          return ServeCalendarFixture(params);
+        }
+        std::string page = kCalendarDayFixture;
+        if (std::string_view(kLangs[lang]) == "none") {
+          base::ReplaceFirstSubstringAfterOffset(
+              &page, 0, "for (let i = 1; i < 24; i++)",
+              "for (let i = 1; i < 1; i++)");
+        } else {
+          base::ReplaceFirstSubstringAfterOffset(
+              &page, 0, "<html lang=\"en\">",
+              base::StrCat({"<html lang=\"", kLangs[lang], "\">"}));
+        }
+        content::URLLoaderInterceptor::WriteResponse(
+            "HTTP/1.1 200 OK\nContent-Type: text/html\n\n", page,
+            params->client.get());
+        return true;
+      }));
+  for (size_t i = 0; i < std::size(kLangs); ++i) {
+    const std::string_view which = kLangs[i];
+    SCOPED_TRACE(which);
+    lang = i;
+    // One account per language, so each loads its own page.
+    const std::string account = base::NumberToString(i);
+    base::expected<std::string, std::string> made = window().CreateRow(
+        GURL(base::StrCat(
+            {"https://calendar.google.com/calendar/u/", account, "/r/week"})),
+        std::nullopt, /*activate=*/true);
+    ASSERT_TRUE(made.has_value());
+    const std::string row = made.value();
+    ASSERT_TRUE(content::WaitForLoadStop(Contents(row)));
+    ASSERT_TRUE(window().TogglePin(row).has_value());
+    Open("b.html");
+
+    const base::ElapsedTimer waited;
+    window().Hover(row, gfx::Rect(240, 100, 0, 0));
+    content::WebContents* day = shell().live_preview_contents_for_testing();
+    ASSERT_TRUE(day);
+    EXPECT_EQ(day->GetVisibleURL(), GURL(DayPageUrl(account)));
+    std::optional<base::ListValue> events;
+    ASSERT_TRUE(base::test::RunUntil([&] {
+      const std::optional<base::DictValue> card = OpenHoverCard(window());
+      EXPECT_TRUE(IsPlainCard(card) || DayCardEvents(card));
+      events = DayCardEvents(card);
+      return events.has_value();
+    }));
+    EXPECT_EQ(*events, ExpectedEvents(day));
+    if (which == "none") {
+      // Never the grid: read after the fallback, counted from the page's load.
+      EXPECT_EQ(content::EvalJs(day, "document.querySelectorAll('.hour').length"),
+                0);
+      EXPECT_GE(waited.Elapsed(),
+                kLivePreviewFallbackChecks * kLivePreviewCheckEvery);
+    } else {
+      EXPECT_EQ(content::EvalJs(day, "document.documentElement.lang"),
+                std::string(which));
+    }
+    window().Hover(std::nullopt, std::nullopt);
+  }
+}
+
+// What Google answers for the card's day page in the tests below.
+enum class DayAnswer {
+  // The stand-in day page (kCalendarDayFixture).
+  kDay,
+  // The day page with no event today at all.
+  kEmptyDay,
+  // The day page drawing its chips 1.5 s after its hour grid, as Google may.
+  kLateChips,
+  // Signed out: Google sends the day page to its sign-in page.
+  kSignedOut,
+  // No network: Chromium's error page.
+  kOffline,
+  // A page that never draws anything, as Google's companion view does as a top-level page.
+  kBlank,
+};
+
+// Answers the card's day page (/r/day) as `answer` says, the stand-in sign-in page for
+// accounts.google.com, and anything else with ServeCalendarFixture().
+bool ServeDayAnswer(content::URLLoaderInterceptor::RequestParams* params,
+                    DayAnswer answer) {
+  const GURL& url = params->url_request.url;
+  if (url.SchemeIs(url::kHttpsScheme) && url.host() == "accounts.google.com") {
+    content::URLLoaderInterceptor::WriteResponse(
+        "HTTP/1.1 200 OK\nContent-Type: text/html\n\n",
+        "<!doctype html><title>Sign in - Google Accounts</title><p>Sign in to "
+        "continue to Google Calendar</p>",
+        params->client.get());
+    return true;
+  }
+  if (!url.SchemeIs(url::kHttpsScheme) || url.host() != "calendar.google.com" ||
+      !url.path().ends_with("/r/day")) {
+    return ServeCalendarFixture(params);
+  }
+  std::string page = kCalendarDayFixture;
+  switch (answer) {
+    case DayAnswer::kDay:
+      break;
+    case DayAnswer::kEmptyDay:
+      base::ReplaceFirstSubstringAfterOffset(
+          &page, 0, "<html lang=\"en\">", "<html lang=\"en\" data-empty=\"1\">");
+      break;
+    case DayAnswer::kLateChips:
+      base::ReplaceFirstSubstringAfterOffset(
+          &page, 0, "<html lang=\"en\">", "<html lang=\"en\" data-late=\"1500\">");
+      break;
+    case DayAnswer::kSignedOut:
+      page =
+          "<!doctype html><script>location.replace('https://"
+          "accounts.google.com/ServiceLogin?service=cl&continue=' + "
+          "encodeURIComponent(location.href))</script>";
+      break;
+    case DayAnswer::kOffline:
+      params->client->OnComplete(
+          network::URLLoaderCompletionStatus(net::ERR_INTERNET_DISCONNECTED));
+      return true;
+    case DayAnswer::kBlank:
+      page = "<!doctype html><title>Google Calendar</title><body></body>";
+      break;
+  }
+  content::URLLoaderInterceptor::WriteResponse(
+      "HTTP/1.1 200 OK\nContent-Type: text/html\n\n", page,
+      params->client.get());
+  return true;
+}
+
+// Late in the evening, or on a day with no meeting at all, the Calendar card is
+// the day view, never an empty box: its hour rows and the now line on the current hour, with "Nothing else today" in
+// its top band. A day whose chips Google draws a while after its hour grid never shows as empty first: an empty answer
+// counts only once the page has had kCalendarDayEmptyWait to draw them.
+IN_PROC_BROWSER_TEST_F(CluTabsBrowserTest, CluTabsCalendarCardShowsTheDayWithNothingLeft) {
+  std::atomic<DayAnswer> answer = DayAnswer::kEmptyDay;
+  content::URLLoaderInterceptor interceptor(base::BindLambdaForTesting(
+      [&](content::URLLoaderInterceptor::RequestParams* params) {
+        return ServeDayAnswer(params, answer);
+      }));
+  for (const DayAnswer day : {DayAnswer::kEmptyDay, DayAnswer::kLateChips}) {
+    answer = day;
+    // One account each, so each loads its own page.
+    const std::string account = base::NumberToString(static_cast<int>(day));
+    SCOPED_TRACE(account);
+    base::expected<std::string, std::string> made = window().CreateRow(
+        GURL(base::StrCat(
+            {"https://calendar.google.com/calendar/u/", account, "/r"})),
+        std::nullopt, /*activate=*/true);
+    ASSERT_TRUE(made.has_value());
+    const std::string row = made.value();
+    ASSERT_TRUE(content::WaitForLoadStop(Contents(row)));
+    ASSERT_TRUE(window().TogglePin(row).has_value());
+    Open("b.html");
+    window().Hover(row, gfx::Rect(240, 100, 0, 0));
+    content::WebContents* page = shell().live_preview_contents_for_testing();
+    ASSERT_TRUE(page);
+    // Plain until an answer counts; the day view lists exactly what the page drew, never an empty day first.
+    std::optional<base::ListValue> events;
+    ASSERT_TRUE(base::test::RunUntil([&] {
+      const std::optional<base::DictValue> card = OpenHoverCard(window());
+      EXPECT_TRUE(IsPlainCard(card) || DayCardEvents(card));
+      events = DayCardEvents(card);
+      if (events && day == DayAnswer::kLateChips) {
+        EXPECT_FALSE(events->empty());
+      }
+      return events.has_value();
+    }));
+    EXPECT_EQ(*events, ExpectedEvents(page));
+    EXPECT_EQ(events->empty(), day == DayAnswer::kEmptyDay);
+    // The overlay draws the hour rows and the now line; the clear day says so in the band. The late day still has its
+    // meeting at h+1 before 11 PM.
+    content::WebContents* overlay = shell().passive_contents(2);
+    ASSERT_TRUE(overlay);
+    ASSERT_TRUE(base::test::RunUntil([&] {
+      return content::EvalJs(overlay,
+                             "document.querySelectorAll('.clu-day-hour')."
+                             "length")
+                 .ExtractInt() == 6;
+    }));
+    EXPECT_EQ(
+        content::EvalJs(overlay, "!!document.querySelector('.clu-day-now')"),
+        true);
+    const int hour = content::EvalJs(page, "new Date().getHours()").ExtractInt();
+    const std::string nothing =
+        content::EvalJs(overlay,
+                        "document.querySelector('.clu-day-nothing')"
+                        "?.textContent ?? ''")
+            .ExtractString();
+    if (day == DayAnswer::kEmptyDay) {
+      EXPECT_EQ(nothing, "Nothing else today");
+    } else if (hour < 23) {
+      EXPECT_EQ(nothing, "");
+    }
+    window().Hover(std::nullopt, std::nullopt);
+  }
+}
+
+// A Calendar card whose day page can never be read (signed out, offline, a page that draws nothing, as
+// Google's companion view does as a top-level page) is never a white box and never shows a page: the card is the
+// plain card, the row's icon and title, from the first hover on, and the next hover opens plain at once while
+// the page tries again behind it. When Google answers again, the plain card becomes the day view in the same hover.
+IN_PROC_BROWSER_TEST_F(CluTabsBrowserTest, CluTabsCalendarCardThatCannotShowIsPlain) {
+  std::atomic<DayAnswer> answer = DayAnswer::kSignedOut;
+  std::atomic<int> day_loads = 0;
+  std::string signed_out;
+  content::URLLoaderInterceptor interceptor(base::BindLambdaForTesting(
+      [&](content::URLLoaderInterceptor::RequestParams* params) {
+        if (params->url_request.url.host() == "calendar.google.com" &&
+            params->url_request.url.path().ends_with("/r/day")) {
+          ++day_loads;
+        }
+        return ServeDayAnswer(params, answer);
+      }));
+  auto plain = [&] { return IsPlainCard(OpenHoverCard(window())); };
+
+  for (const DayAnswer cannot :
+       {DayAnswer::kSignedOut, DayAnswer::kOffline, DayAnswer::kBlank}) {
+    answer = cannot;
+    const std::string account = base::NumberToString(static_cast<int>(cannot));
+    SCOPED_TRACE(account);
+    base::expected<std::string, std::string> made = window().CreateRow(
+        GURL(base::StrCat(
+            {"https://calendar.google.com/calendar/u/", account, "/r"})),
+        std::nullopt, /*activate=*/true);
+    ASSERT_TRUE(made.has_value());
+    const std::string row = made.value();
+    ASSERT_TRUE(content::WaitForLoadStop(Contents(row)));
+    ASSERT_TRUE(window().TogglePin(row).has_value());
+    Open("b.html");
+    if (cannot == DayAnswer::kSignedOut) {
+      signed_out = row;
+    }
+
+    // Plain from the first frame of the first hover while the page gets ready, and still plain once it gave up;
+    // no page ever showed.
+    window().Hover(row, gfx::Rect(240, 100, 0, 0));
+    EXPECT_TRUE(plain());
+    ASSERT_TRUE(base::test::RunUntil([&] {
+      EXPECT_TRUE(plain());
+      EXPECT_FALSE(shell().live_preview_shown_for_testing());
+      return shell().live_preview_gave_up_for_testing(DayPageUrl(account));
+    }));
+    std::optional<base::DictValue> open = OpenHoverCard(window());
+    ASSERT_TRUE(open);
+    EXPECT_EQ(open->FindDoubleByDottedPath("rect.height").value_or(0), 28 + 16);
+    EXPECT_FALSE(open->FindStringByDottedPath("props.title")->empty());
+    EXPECT_EQ(*open->FindStringByDottedPath("props.tabId"), row);
+    EXPECT_FALSE(window().calendar_day_known_for_testing(DayPageUrl(account)));
+    window().Hover(std::nullopt, std::nullopt);
+
+    // The next hover is plain at once, and the page tries again behind it.
+    const int loads = day_loads;
+    window().Hover(row, gfx::Rect(240, 100, 0, 0));
+    EXPECT_TRUE(plain());
+    if (cannot != DayAnswer::kBlank) {
+      // Signed out or offline loads again; a drawn-nothing page is checked again in place.
+      ASSERT_TRUE(base::test::RunUntil([&] { return day_loads > loads; }));
+    }
+    EXPECT_FALSE(shell().live_preview_shown_for_testing());
+    window().Hover(std::nullopt, std::nullopt);
+  }
+
+  // Signed in again: the signed-out account's plain card becomes the day view in the same hover, with its events.
+  answer = DayAnswer::kDay;
+  window().Hover(signed_out, gfx::Rect(240, 100, 0, 0));
+  EXPECT_TRUE(plain());
+  std::optional<base::DictValue> card;
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    card = OpenHoverCard(window());
+    return DayCardEvents(card).has_value();
+  }));
+  content::WebContents* day = shell().live_preview_page_for_testing(
+      DayPageUrl(base::NumberToString(static_cast<int>(DayAnswer::kSignedOut))));
+  ASSERT_TRUE(day);
+  EXPECT_EQ(*DayCardEvents(card), ExpectedEvents(day));
+  EXPECT_TRUE(card->FindBoolByDottedPath("props.grown").value_or(false));
+  EXPECT_FALSE(shell().live_preview_shown_for_testing());
+  window().Hover(std::nullopt, std::nullopt);
+
+  // Signed out again after its events were known: the next hover is plain, never the day it knew.
+  answer = DayAnswer::kSignedOut;
+  day->GetController().Reload(content::ReloadType::NORMAL, false);
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return day->GetLastCommittedURL().host() == "accounts.google.com" &&
+           !day->IsLoading();
+  }));
+  window().Hover(signed_out, gfx::Rect(240, 100, 0, 0));
+  EXPECT_TRUE(plain());
+  EXPECT_FALSE(DayCardEvents(OpenHoverCard(window())).has_value());
+  window().Hover(std::nullopt, std::nullopt);
+}
+
+// The first hover of a Calendar row is never a bare white frame. Sampled every 16 ms for the first second, in the
+// window state and in the overlay's own document: the card is the plain card (the row's icon and title) while its
+// events are read, and the day view only with its hour rows drawn. Signed in (the stand-in day page), the plain card
+// turns into the day view in place (`grown`, no grow) once the events are read; signed out or offline it stays plain,
+// and the page gives up at its first load, not after 5 s.
+IN_PROC_BROWSER_TEST_F(CluTabsBrowserTest, CluTabsCalendarFirstHoverIsNeverABareFrame) {
+  std::atomic<DayAnswer> answer = DayAnswer::kDay;
+  content::URLLoaderInterceptor interceptor(base::BindLambdaForTesting(
+      [&](content::URLLoaderInterceptor::RequestParams* params) {
+        return ServeDayAnswer(params, answer);
+      }));
+  for (const DayAnswer first :
+       {DayAnswer::kDay, DayAnswer::kSignedOut, DayAnswer::kOffline}) {
+    answer = first;
+    const std::string account = base::NumberToString(static_cast<int>(first));
+    SCOPED_TRACE(account);
+    base::expected<std::string, std::string> made = window().CreateRow(
+        GURL(base::StrCat(
+            {"https://calendar.google.com/calendar/u/", account, "/r"})),
+        std::nullopt, /*activate=*/true);
+    ASSERT_TRUE(made.has_value());
+    const std::string row = made.value();
+    ASSERT_TRUE(content::WaitForLoadStop(Contents(row)));
+    ASSERT_TRUE(window().TogglePin(row).has_value());
+    Open("b.html");
+    const std::string live_url = DayPageUrl(account);
+    ASSERT_FALSE(shell().live_preview_page_for_testing(live_url));
+
+    const base::ElapsedTimer hover;
+    window().Hover(row, gfx::Rect(240, 100, 0, 0));
+    content::WebContents* overlay = shell().passive_contents(2);
+    ASSERT_TRUE(overlay);
+    int samples = 0;
+    int plain_samples = 0;
+    std::optional<base::TimeDelta> day_at;
+    std::optional<base::TimeDelta> gave_up_at;
+    // One look at the card: never a day card without its day, in the state or in the overlay's document.
+    auto sample = [&] {
+      const std::optional<base::DictValue> open = OpenHoverCard(window());
+      ASSERT_TRUE(open);
+      ++samples;
+      if (DayCardEvents(open)) {
+        EXPECT_TRUE(open->FindBoolByDottedPath("props.grown").value_or(false));
+        day_at = day_at.value_or(hover.Elapsed());
+      } else {
+        EXPECT_TRUE(IsPlainCard(open))
+            << "not the plain card at " << hover.Elapsed();
+        EXPECT_FALSE(open->FindStringByDottedPath("props.title")->empty());
+        ++plain_samples;
+      }
+      EXPECT_EQ(content::EvalJs(overlay, R"JS((() => {
+        const card = document.querySelector('.clu-live-card');
+        return !card || card.querySelectorAll('.clu-day-hour').length === 6;
+      })())JS"),
+                true)
+          << "bare frame drawn at " << hover.Elapsed();
+      EXPECT_FALSE(shell().live_preview_shown_for_testing());
+      if (!gave_up_at && shell().live_preview_gave_up_for_testing(live_url)) {
+        gave_up_at = hover.Elapsed();
+      }
+    };
+    auto next_sample = [&] {
+      base::RunLoop wait;
+      base::SequencedTaskRunner::GetCurrentDefault()->PostDelayedTask(
+          FROM_HERE, wait.QuitClosure(), base::Milliseconds(16));
+      wait.Run();
+      sample();
+    };
+    // The first frame: plain, before any task ran.
+    sample();
+    EXPECT_EQ(plain_samples, 1);
+    while (hover.Elapsed() < base::Seconds(1)) {
+      next_sample();
+    }
+    EXPECT_GT(samples, 5);
+    if (first == DayAnswer::kDay) {
+      // Read on a fast stand-in within the second, else soon after; the swap kept every sample clean.
+      while (!day_at) {
+        ASSERT_LT(hover.Elapsed(), base::Seconds(20));
+        next_sample();
+      }
+      ASSERT_TRUE(base::test::RunUntil([&] {
+        return content::EvalJs(overlay,
+                               "!!document.querySelector('.clu-live-card"
+                               "[data-grown] .clu-day-hour')")
+            .ExtractBool();
+      }));
+    } else {
+      EXPECT_FALSE(day_at);
+      EXPECT_EQ(plain_samples, samples);
+      while (!gave_up_at) {
+        ASSERT_LT(hover.Elapsed(), base::Seconds(20));
+        next_sample();
+      }
+      // Known at its first load (a check every 100 ms), far before the 5 s 1858 waited.
+      EXPECT_LT(*gave_up_at, base::Seconds(3));
+    }
+    window().Hover(std::nullopt, std::nullopt);
+  }
+}
+
+// While a navigation to Calendar is pending, the row's icon is never the previous site's live icon
+// as a data: URL; it answers by the visible URL, as for any page. Once Calendar commits, the live icon applies.
+IN_PROC_BROWSER_TEST_F(CluTabsBrowserTest, CluTabsPendingCalendarNavigationKeepsTheIconByUrl) {
+  content::URLLoaderInterceptor interceptor(
+      base::BindRepeating(&ServeCalendarFixture));
+  base::expected<std::string, std::string> made = window().CreateRow(
+      GURL("https://other.test/"), std::nullopt, /*activate=*/true);
+  ASSERT_TRUE(made.has_value());
+  const std::string row = made.value();
+  content::WebContents* page = Contents(row);
+  ASSERT_TRUE(content::WaitForLoadStop(page));
+  // The other site's icon has arrived: the entry the row reads has a valid image.
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    content::NavigationEntry* entry =
+        page->GetController().GetLastCommittedEntry();
+    return entry && entry->GetFavicon().valid &&
+           !entry->GetFavicon().image.IsEmpty();
+  }));
+  auto favicon = [&] {
+    const base::DictValue state = window().CurrentState();
+    const std::string* value =
+        state.FindDict("tabs")->FindDict(row)->FindString("favicon");
+    return value ? *value : std::string();
+  };
+  EXPECT_FALSE(favicon().starts_with("data:"));
+
+  // The navigation to Calendar is held at its request: Calendar is the visible URL, other.test the committed page.
+  const GURL calendar("https://calendar.google.com/calendar/u/0/r");
+  content::TestNavigationManager pending(page, calendar);
+  page->GetController().LoadURL(calendar, content::Referrer(),
+                                ui::PAGE_TRANSITION_TYPED, std::string());
+  ASSERT_TRUE(pending.WaitForRequestStart());
+  ASSERT_EQ(page->GetVisibleURL(), calendar);
+  EXPECT_FALSE(favicon().starts_with("data:"));
+  ASSERT_TRUE(pending.WaitForNavigationFinished());
+  ASSERT_TRUE(content::WaitForLoadStop(page));
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return favicon().starts_with("data:image/png;base64,"); }));
+}
+
+// A Calendar row whose page shows no event left today is read again every 5 s only for a while
+// after the page loads, then every 30 s like any Calendar row, so an empty evening never wakes the window every 5 s.
+IN_PROC_BROWSER_TEST_F(CluTabsBrowserTest, CluTabsEmptyCalendarRowBacksOffItsReads) {
+  content::URLLoaderInterceptor interceptor(
+      base::BindRepeating(&ServeCalendarFixture));
+  // The fixture's chips depend on the hour, so the page is emptied before the row is pinned (and read).
+  base::expected<std::string, std::string> made = window().CreateRow(
+      GURL("https://calendar.google.com/calendar/u/0/r/week"), std::nullopt,
+      /*activate=*/true);
+  ASSERT_TRUE(made.has_value());
+  const std::string row = made.value();
+  content::WebContents* page = Contents(row);
+  ASSERT_TRUE(content::WaitForLoadStop(page));
+  ASSERT_TRUE(content::ExecJs(
+      page, "document.body.textContent = '';"));
+  ASSERT_TRUE(window().TogglePin(row).has_value());
+  // Within the page's first minute an empty answer is asked again in 5 s.
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return window().calendar_read_delay_for_testing() == base::Seconds(5);
+  }));
+
+  // Past the retry window (none here), the next read waits the full 30 s from the last read (not from the
+  // snapshot that found it too early).
+  window().set_calendar_retry_window_for_testing(base::TimeDelta());
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    const std::optional<base::TimeDelta> delay =
+        window().calendar_read_delay_for_testing();
+    return delay && *delay > base::Seconds(5);
+  }));
+  EXPECT_LE(*window().calendar_read_delay_for_testing(), base::Seconds(30));
+
+  // One timer serves every Calendar row. A row that needs a read sooner than the armed one (here the
+  // same row, back in its retry window) brings the timer forward instead of waiting out the 30 s.
+  window().set_calendar_retry_window_for_testing(base::Hours(1));
+  window().MarkDirty();
+  window().CurrentState();
+  ASSERT_TRUE(window().calendar_read_delay_for_testing());
+  EXPECT_LE(*window().calendar_read_delay_for_testing(), base::Seconds(5));
 }
 
 }  // namespace

@@ -21,6 +21,7 @@ struct TabsCloseInput {
 
 struct TabsDuplicateInput {
   string? tab_id;  // UUID v4
+  bool? background;
 };
 
 struct TabsSetMutedInput {
@@ -66,6 +67,7 @@ struct TabsBulkInputMove {
   bool? confirmed;
   bool? ask;
   bool? drop;
+  bool? tidy;
 };
 
 union TabsBulkInput {
@@ -75,6 +77,7 @@ union TabsBulkInput {
 
 struct TabsTidyTodayInput {
   string space_id;  // UUID v4
+  bool? preview;
 };
 
 struct TabsTogglePinInput {
@@ -104,6 +107,10 @@ enum TabsOpenMenuInputMenu {
   kNew = 2,  // "new"
   kMore = 3,  // "more"
   kSpace = 4,  // "space"
+  kSplit = 5,  // "split"
+  kGroup = 6,  // "group"
+  kReload = 7,  // "reload"
+  kAddress = 8,  // "address"
 };
 
 struct TabsOpenMenuInput {
@@ -119,6 +126,7 @@ struct TabsHoverInput {
   string? tab_id;  // UUID v4
   Rect? anchor;
   bool? held;
+  bool? growing;
 };
 
 struct TabsOpenMailInput {
@@ -190,6 +198,9 @@ interface TabsHandler {
 
   // tabs.bulk; allow: ui, overlay.
   Bulk(TabsBulkInput input) => (CallResult result);
+
+  // tabs.dragHaptic; allow: ui.
+  DragHaptic() => (CallResult result);
 
   // tabs.tidyToday; allow: ui, overlay.
   TidyToday(TabsTidyTodayInput input) => (CallResult result);

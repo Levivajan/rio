@@ -1,0 +1,97 @@
+# Copyright 2026 The Rio Authors. All rights reserved.
+
+# Reader and page translation. `:rules` is pure logic and what state publishes, `:reading`
+# the browser side: one page's Reader and translation, and the client of rio-translate, a small Swift tool
+# (clu_translator_helper.swift) over Apple's on-device Translation framework in Rio.app/Contents/Helpers.
+
+# What upstream's context menu calls (patch chrome-browser-renderer_context_menu-*), a header with no deps;
+# //clu/browser/ui/webui implements it.
+source_set("hooks") {
+  sources = [ "clu_reading_hooks.h" ]
+}
+
+source_set("rules") {
+  sources = [
+    "clu_reading_rules.cc",
+    "clu_reading_rules.h",
+  ]
+  public_deps = [ "//base" ]
+  deps = [ "//url" ]
+}
+
+source_set("translator") {
+  sources = [
+    "clu_translator.cc",
+    "clu_translator.h",
+  ]
+  public_deps = [
+    ":rules",
+    "//base",
+  ]
+}
+
+source_set("reading") {
+  sources = [
+    "clu_reading_page.cc",
+    "clu_reading_page.h",
+  ]
+  public_deps = [
+    ":rules",
+    ":translator",
+    "//base",
+    "//clu/browser/settings:service",
+    "//components/translate/core/browser",
+    "//content/public/browser",
+    "//ui/gfx/geometry",
+    "//url",
+  ]
+  deps = [
+    "//chrome/browser/profiles:profile",
+    "//chrome/browser/translate",
+    "//clu/browser/settings:registry",
+    "//clu/browser/site",
+    "//clu/resources",
+    "//components/language/core/browser",
+    "//components/prefs",
+    "//components/translate/content/browser",
+    "//components/translate/core/common",
+    "//components/web_distiller/core",
+    "//third_party/blink/public/common",
+    "//ui/base",
+  ]
+}
+
+if (is_mac) {
+  action("translator_helper") {
+    script = "build_translator_helper.py"
+    sources = [ "clu_translator_helper.swift" ]
+    outputs = [ "$root_out_dir/rio-translate" ]
+    args = [
+      rebase_path("clu_translator_helper.swift", root_build_dir),
+      rebase_path("$root_out_dir/rio-translate", root_build_dir),
+    ]
+  }
+
+  # Into Rio.app (chrome_app's bundle_deps, patch chrome-BUILD.gn).
+  bundle_data("translator_helper_bundle_data") {
+    sources = [ "$root_out_dir/rio-translate" ]
+    outputs = [ "{{bundle_contents_dir}}/Helpers/{{source_file_part}}" ]
+    public_deps = [ ":translator_helper" ]
+  }
+}
+
+source_set("unit_tests") {
+  testonly = true
+  sources = [
+    "clu_reading_rules_unittest.cc",
+    "clu_translator_unittest.cc",
+  ]
+  deps = [
+    ":rules",
+    ":translator",
+    "//base",
+    "//base/test:test_support",
+    "//testing/gtest",
+    "//url",
+  ]
+}

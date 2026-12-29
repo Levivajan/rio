@@ -1,7 +1,7 @@
 // Copyright 2026 The Rio Authors. All rights reserved.
 
-// The M6 handlers of clu_window_handlers.h (docs/chromium/m6.md): split.*,
-// media.*, peek.*, mini.*, window.close, window.minimize and window.toggleFullscreen.
+// The multitask handlers of clu_window_handlers.h: split.*, media.*, peek.*, mini.*, window.close, window.minimize
+// and window.toggleFullscreen.
 
 #include <limits>
 #include <optional>
@@ -12,7 +12,10 @@
 #include "base/values.h"
 #include "chrome/browser/ui/browser_commands.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "clu/browser/multitask/clu_peek_rules.h"
+#include "clu/browser/multitask/clu_peek_reader.h"
 #include "clu/browser/multitask/clu_split_rules.h"
+#include "clu/browser/settings/clu_app_settings.h"
 #include "clu/browser/ui/views/frame/clu_shell.h"
 #include "clu/browser/ui/webui/bridge/call_result.h"
 #include "clu/browser/ui/webui/clu_mini_windows.h"
@@ -20,6 +23,9 @@
 #include "clu/browser/ui/webui/clu_window_handlers.h"
 #include "clu/browser/ui/webui/clu_window_multitask.h"
 #include "clu/browser/ui/webui/clu_window_state.h"
+#include "components/tabs/public/tab_interface.h"
+#include "content/public/browser/media_session.h"
+#include "content/public/browser/web_contents.h"
 #include "ui/base/base_window.h"
 #include "url/gurl.h"
 #include "url/url_constants.h"
@@ -305,6 +311,18 @@ void CluMediaHandler::Next(mojom::MediaNextInputPtr input,
           : ErrorResult(mojom::ErrorCode::kNotFound, "the tab plays no media"));
 }
 
+void CluMediaHandler::Dismiss(mojom::MediaDismissInputPtr input,
+                              DismissCallback callback) {
+  if (!window_) {
+    std::move(callback).Run(Gone());
+    return;
+  }
+  std::move(callback).Run(
+      window_->multitask().DismissMedia(input->tab_id)
+          ? NullResult()
+          : ErrorResult(mojom::ErrorCode::kNotFound, "the tab plays no media"));
+}
+
 void CluMediaHandler::Focus(mojom::MediaFocusInputPtr input,
                             FocusCallback callback) {
   if (!window_) {
@@ -317,24 +335,102 @@ void CluMediaHandler::Focus(mojom::MediaFocusInputPtr input,
           : ErrorResult(mojom::ErrorCode::kNotFound, "no such tab"));
 }
 
+void CluMediaHandler::PictureInPicture(
+    mojom::MediaPictureInPictureInputPtr input,
+    PictureInPictureCallback callback) {
+  if (!window_) {
+    std::move(callback).Run(Gone());
+    return;
+  }
+  tabs::TabInterface* tab = window_->FindTab(input->tab_id);
+  content::MediaSession* session =
+      tab ? content::MediaSession::GetIfExists(tab->GetContents()) : nullptr;
+  if (!session) {
+    std::move(callback).Run(
+        ErrorResult(mojom::ErrorCode::kNotFound, "the tab plays no media"));
+    return;
+  }
+  // The page's media session picks its video, as the system's picture in picture control does.
+  session->EnterPictureInPicture();
+  std::move(callback).Run(NullResult());
+}
+
+void CluMediaHandler::Seek(mojom::MediaSeekInputPtr input,
+                           SeekCallback callback) {
+  if (!window_) {
+    std::move(callback).Run(Gone());
+    return;
+  }
+  tabs::TabInterface* tab = window_->FindTab(input->tab_id);
+  content::MediaSession* session =
+      tab ? content::MediaSession::GetIfExists(tab->GetContents()) : nullptr;
+  if (!session) {
+    std::move(callback).Run(
+        ErrorResult(mojom::ErrorCode::kNotFound, "the tab plays no media"));
+    return;
+  }
+  // The notch card's scrubber, as the system's Now Playing scrubber: the session clamps to the media's duration.
+  session->SeekTo(base::Milliseconds(input->position_ms));
+  std::move(callback).Run(NullResult());
+}
+
 // peek.* --------------------------------------------------------------------------------------------------------------
 
 CluPeekHandler::CluPeekHandler(base::WeakPtr<CluWindowState> window)
     : window_(std::move(window)) {}
 CluPeekHandler::~CluPeekHandler() = default;
 
+namespace {
+
+// peek.close (the rail's Close Peek) and peek.scrimClose (a press on the scrim).
+mojom::CallResultPtr ClosePeekFrom(CluWindowState* window, PeekCloseFrom from) {
+  if (!window) {
+    return Gone();
+  }
+  CluWindowMultitask& multitask = window->multitask();
+  content::WebContents* page =
+      multitask.has_peek() ? multitask.peek().page() : nullptr;
+  switch (OverlayPeekCloseAction(from, multitask.has_peek(),
+                                 window->IsCapturingScreenshotOn(page))) {
+    case OverlayPeekClose::kNothing:
+      break;
+    case OverlayPeekClose::kClose:
+      // The page leaves the window, and a Capture selecting on it ends with it.
+      multitask.peek().Close();
+      break;
+    case OverlayPeekClose::kKeepForCapture:
+      // The press gave the under-peek overlay focus; the page takes it back, so a second Esc closes the Peek.
+      page->Focus();
+      break;
+  }
+  return NullResult();
+}
+
+}  // namespace
+
 void CluPeekHandler::Close(CloseCallback callback) {
+  std::move(callback).Run(ClosePeekFrom(window_.get(), PeekCloseFrom::kRail));
+}
+
+void CluPeekHandler::ScrimClose(ScrimCloseCallback callback) {
+  std::move(callback).Run(ClosePeekFrom(window_.get(), PeekCloseFrom::kScrim));
+}
+
+void CluPeekHandler::Swipe(mojom::PeekSwipeInputPtr input,
+                           SwipeCallback callback) {
   if (!window_) {
     std::move(callback).Run(Gone());
     return;
   }
+  // The Peek may have closed since: nothing to move.
   if (window_->multitask().has_peek()) {
-    window_->multitask().peek().Close();
+    window_->multitask().peek().Follow(static_cast<int>(input->x));
   }
   std::move(callback).Run(NullResult());
 }
 
-void CluPeekHandler::Expand(ExpandCallback callback) {
+void CluPeekHandler::Expand(mojom::PeekExpandInputPtr input,
+                            ExpandCallback callback) {
   if (!window_) {
     std::move(callback).Run(Gone());
     return;
@@ -344,7 +440,11 @@ void CluPeekHandler::Expand(ExpandCallback callback) {
         ErrorResult(mojom::ErrorCode::kNotFound, "no Peek is open"));
     return;
   }
-  std::move(callback).Run(window_->multitask().peek().Expand()
+  CluPeek& peek = window_->multitask().peek();
+  const bool done = input->in_source.value_or(false)
+                        ? peek.ExpandInSource()
+                        : peek.Expand().has_value();
+  std::move(callback).Run(done
                               ? NullResult()
                               : ErrorResult(mojom::ErrorCode::kRejected,
                                             "this window keeps no tab rows"));
@@ -395,9 +495,54 @@ void CluPeekHandler::Nav(mojom::PeekNavInputPtr input, NavCallback callback) {
       break;
   }
   window_->multitask().peek().Nav(action);
-  // A rail button took focus from the Peek page; it goes back.
-  if (CluPeek& peek = window_->multitask().peek(); peek.page()) {
+  // A bar button took focus from the Peek page; it goes back, unless Reader holds the keys.
+  if (CluPeek& peek = window_->multitask().peek();
+      peek.page() && !peek.reader_shown()) {
     peek.page()->Focus();
+  }
+  std::move(callback).Run(NullResult());
+}
+
+void CluPeekHandler::CopyUrl(CopyUrlCallback callback) {
+  if (!window_) {
+    std::move(callback).Run(Gone());
+    return;
+  }
+  if (!window_->multitask().has_peek()) {
+    std::move(callback).Run(
+        ErrorResult(mojom::ErrorCode::kNotFound, "no Peek is open"));
+    return;
+  }
+  CluPeek& peek = window_->multitask().peek();
+  peek.CopyUrl(/*markdown=*/false);
+  // The press on the bar took focus from the Peek page; it goes back, unless Reader holds the keys.
+  if (peek.page() && !peek.reader_shown()) {
+    peek.page()->Focus();
+  }
+  std::move(callback).Run(NullResult());
+}
+
+void CluPeekHandler::Reader(mojom::PeekReaderInputPtr input,
+                            ReaderCallback callback) {
+  if (!window_) {
+    std::move(callback).Run(Gone());
+    return;
+  }
+  // Reader in Peek is a beta switch, off by default: with it off the command does nothing.
+  if (!CluAppSettings::Get()->GetBool(kPeekReaderSwitch)) {
+    std::move(callback).Run(RejectedResult("reader-off"));
+    return;
+  }
+  if (!window_->multitask().has_peek() ||
+      !window_->multitask().peek().is_open()) {
+    std::move(callback).Run(
+        ErrorResult(mojom::ErrorCode::kNotFound, "no Peek is open"));
+    return;
+  }
+  if (input->on) {
+    window_->multitask().peek().ShowReader();
+  } else {
+    window_->multitask().peek().HideReader();
   }
   std::move(callback).Run(NullResult());
 }
@@ -444,10 +589,17 @@ void CluMiniHandler::MoveToSpace(mojom::MiniMoveToSpaceInputPtr input,
   }
   base::expected<void, std::string> moved = window_->multitask().MoveToSpace(
       input->space_id, input->confirm_profile_change.value_or(false));
-  std::move(callback).Run(
-      moved.has_value()
-          ? NullResult()
-          : ErrorResult(mojom::ErrorCode::kNotFound, moved.error()));
+  if (moved.has_value()) {
+    std::move(callback).Run(NullResult());
+    return;
+  }
+  // A locked profile's space refuses the page (Chromium's Profile Picker
+  // opens), and so does a Mini window whose last move still waits.
+  std::move(callback).Run(moved.error() == "profile-locked" ||
+                                  moved.error() == "move-pending"
+                              ? RejectedResult(moved.error())
+                              : ErrorResult(mojom::ErrorCode::kNotFound,
+                                            moved.error()));
 }
 
 void CluMiniHandler::PickSpace(PickSpaceCallback callback) {

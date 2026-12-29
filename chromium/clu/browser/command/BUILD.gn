@@ -1,6 +1,6 @@
 # Copyright 2026 The Rio Authors. All rights reserved.
 
-# The command bar's browser side (docs/plan/04-command.md, docs/chromium/m5.md): Copy URL, the history index sync and
+# The command bar's browser side: Copy URL, the history index sync and
 # the suggestion rules, pure, plus the profile's history reader the bar's handler uses.
 source_set("core") {
   sources = [

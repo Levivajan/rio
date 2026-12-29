@@ -6,8 +6,9 @@ import { defineCommand, out } from './define'
 export interface NavHistoryRow { index: number; title: string; url: string; favicon: string | null }
 
 export const engineIpc = {
-  'nav.back': defineCommand({ input: optionalTab() }),
-  'nav.forward': defineCommand({ input: optionalTab() }),
+  /** `newTab`: the page before (or after) opens as a new tab with its history, and this one stays (Cmd+click). */
+  'nav.back': defineCommand({ input: z.object({ tabId: id().optional(), newTab: z.enum(['background', 'foreground']).optional() }).strict() }),
+  'nav.forward': defineCommand({ input: z.object({ tabId: id().optional(), newTab: z.enum(['background', 'foreground']).optional() }).strict() }),
   'nav.stop': defineCommand({ input: optionalTab() }),
   'nav.reload': defineCommand({ input: z.object({ tabId: id().optional(), hard: z.boolean().optional() }).strict() }),
   'nav.getHistory': defineCommand({ input: z.object({ tabId: id().optional(), direction: z.enum(['back', 'forward']) }).strict(), output: out<NavHistoryRow[]>() }),
@@ -21,8 +22,5 @@ export const engineIpc = {
     input: z.object({ promptId: id(), action: str(32), values: z.record(str(64), str(4096)).optional(), remember: z.boolean().optional() }).strict(),
     allow: ['overlay']
   }),
-  'issue.act': defineCommand({ input: z.object({ tabId: id(), action: z.enum(['reload', 'back', 'proceed', 'wait']) }).strict(), allow: ['ui', 'overlay', 'mini-ui'] }),
-  'page.print': defineCommand({ input: optionalTab() }),
-  'page.devtools': defineCommand({ input: optionalTab() }),
-  'page.savePage': defineCommand({ input: optionalTab() })
+  'issue.act': defineCommand({ input: z.object({ tabId: id(), action: z.enum(['reload', 'back', 'proceed', 'wait']) }).strict(), allow: ['ui', 'overlay', 'mini-ui'] })
 } as const

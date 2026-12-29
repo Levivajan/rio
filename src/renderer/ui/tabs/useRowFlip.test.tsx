@@ -56,7 +56,7 @@ function must<T>(v: T | null | undefined): T {
 const rowEl = (c: HTMLElement, id: string) => must(c.querySelector<HTMLElement>(`[data-tab-id="${id}"]`))
 const slides = (el: Element) => (anims.get(el) ?? []).filter((a) => a.id === ROW_FLIP_ID)
 
-describe('useRowFlip (motion.md: pinning, unpinning, Clear, folders, drag and drop)', () => {
+describe('useRowFlip (pinning, unpinning, Clear, folders, drag and drop)', () => {
   it('slides a moved row once per move in 110 ms, and a re-render that moves nothing starts nothing', () => {
     const { container, rerender } = render(<List rows={[{ id: 'a', top: 0 }, { id: 'b', top: 41 }]} />)
     rerender(<List rows={[{ id: 'a', top: 0 }, { id: 'b', top: 41 }]} />)

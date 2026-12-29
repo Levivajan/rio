@@ -1,29 +1,15 @@
 // Site tweaks in the app settings' Advanced tab (tweaks-t4): every site with a tweak in the chosen profile, with
 // what it holds, an on/off switch and Delete behind a confirm.
 import { useCallback, useId, useState } from 'react'
-import type { CluState } from '../../../shared/state'
 import { tweakParts, type SiteTweakRow } from '../../../shared/tweaks'
 import { Dialog } from '../../common/Dialog'
-import { sameItems, useCluState } from '../../common/useCluState'
+import { useSettingsProfile } from '../data/parts/profile'
 import { useSiteTweaks } from './useSiteTweaks'
 import './site-tweaks.css'
 import { Button, Card, Row, Select, Toggle } from '../../common/controls'
 
-interface ProfileOption { id: string; name: string }
-
-/** Saved profiles, the default first; private profiles keep no tweaks worth listing. */
-export function profileOptions(s: CluState): ProfileOption[] {
-  return Object.values(s.profiles)
-    .filter((p) => !p.ephemeral)
-    .sort((a, b) => Number(b.isDefault) - Number(a.isDefault) || a.name.localeCompare(b.name))
-    .map((p) => ({ id: p.id, name: p.name || 'Profile' }))
-}
-const sameOptions = (a: ProfileOption[], b: ProfileOption[]) => sameItems(a.map((p) => `${p.id}\n${p.name}`), b.map((p) => `${p.id}\n${p.name}`))
-
 export function SiteTweaksSection() {
-  const profiles = useCluState(profileOptions, sameOptions)
-  const [picked, setPicked] = useState<string | null>(null)
-  const profileId = profiles.find((p) => p.id === picked)?.id ?? profiles[0]?.id ?? null
+  const { options: profiles, profileId, choose } = useSettingsProfile()
   const pickerId = useId()
   if (!profileId) return null
   return (
@@ -31,7 +17,7 @@ export function SiteTweaksSection() {
       {profiles.length > 1 && (
         <Card>
           <Row label="Profile" htmlFor={pickerId}>
-            <Select id={pickerId} value={profileId} onChange={(e) => setPicked(e.target.value)}>
+            <Select id={pickerId} value={profileId} onChange={(e) => choose(e.target.value)}>
               {profiles.map((p) => (
                 <option key={p.id} value={p.id}>
                   {p.name}

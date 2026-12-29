@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "base/check_op.h"
+#include "base/containers/span.h"
 #include "base/files/file_util.h"
 #include "base/strings/string_number_conversions.h"
 #include "clu/browser/importer/clu_import_detect.h"
@@ -148,6 +149,36 @@ TEST(CluSidebarFileTest, AFileWithoutSpacesIsUnsupported) {
   }
 }
 
+// The spaces container is found by what it holds, not by its place: a small window's container and a stub can sit before
+// it, or it can come first.
+TEST(CluSidebarFileTest, FindsTheSpacesContainerWhereverItIs) {
+  const std::string real =
+      R"({"spaces":["s",{"title":"Real","containerIDs":["pinned","c"]}],"items":["c",{"childrenIds":["t"],"data":{}},)"
+      R"("t",{"childrenIds":[],"data":{"tab":{"savedURL":"https://x.example/","savedTitle":"X"}}}]})";
+  const std::string stub = R"({"spaces":["old",{"title":"","containerIDs":[]}],"items":[]})";
+  for (const std::string& containers :
+       {R"({"littleBrowser":{}},{"global":{}},)" + stub + "," + real, stub + "," + real, real + "," + stub,
+        real + R"(,{"global":{}})", R"({"global":{}},)" + real, real}) {
+    const SidebarPlan plan =
+        ParseSidebarFile(R"({"sidebar":{"containers":[)" + containers + R"(]},"version":1})");
+    ASSERT_FALSE(plan.error) << containers;
+    ASSERT_EQ(plan.spaces.size(), 1u) << containers;
+    EXPECT_EQ(plan.spaces[0].name, "Real") << containers;
+    EXPECT_EQ(plan.spaces[0].pinned.size(), 1u) << containers;
+  }
+}
+
+TEST(CluSidebarFileTest, AnIdListedTwiceIsItsLaterItem) {
+  const SidebarPlan plan = ParseSidebarFile(File(
+      R"({"spaces":["s",{"title":"S","containerIDs":["pinned","c"]}],"items":["c",{"childrenIds":["t"],"data":{}},)"
+      R"("t",{"data":{"tab":{"savedURL":"https://old.example/","savedTitle":"Old"}}},)"
+      R"("t",{"data":{"tab":{"savedURL":"https://new.example/","savedTitle":"New"}}}]})"));
+  ASSERT_FALSE(plan.error);
+  ASSERT_EQ(plan.spaces.size(), 1u);
+  ASSERT_EQ(plan.spaces[0].pinned.size(), 1u);
+  EXPECT_EQ(plan.spaces[0].pinned[0].title, "New");
+}
+
 TEST(CluSidebarFileTest, ReadsPairsIgnoresOddTailsAndCapsAt10000Nodes) {
   std::string ids, items;
   for (size_t i = 0; i < kMaxImportItems + 5; ++i) {
@@ -179,6 +210,11 @@ TEST(CluSidebarFileTest, KeepsOnlyRealEmojiAndThemesWithColors) {
     return plan.spaces[0];
   };
   EXPECT_EQ(space(R"({"emoji_v2":"🧪"})", "null").emoji, "🧪");
+  // The older form: the emoji's code point as a number.
+  EXPECT_EQ(space(R"({"emoji":128188})", "null").emoji, "💼");
+  EXPECT_EQ(space(R"({"emoji_v2":"🧪","emoji":128188})", "null").emoji, "🧪");
+  EXPECT_EQ(space(R"({"emoji":65})", "null").emoji, std::nullopt);
+  EXPECT_EQ(space(R"({"emoji":-1})", "null").emoji, std::nullopt);
   EXPECT_EQ(space(R"({"icon":"star"})", "null").emoji, std::nullopt);
   EXPECT_EQ(space(R"({"icon":"star"})", "null").symbol, "star");
   EXPECT_EQ(space(R"({"icon":"planet"})", "null").symbol, "planet");
@@ -194,6 +230,18 @@ TEST(CluSidebarFileTest, KeepsOnlyRealEmojiAndThemesWithColors) {
   // A transparent color does not count.
   EXPECT_EQ(space("null", R"({"background":[{"red":1,"green":0,"blue":0,"alpha":0}]})").theme,
             std::nullopt);
+}
+
+TEST(CluSidebarFileTest, AFolderKeepsItsEmoji) {
+  const SidebarPlan plan = ParseSidebarFile(File(
+      R"({"spaces":["s",{"title":"S","containerIDs":["pinned","c"]}],"items":[)"
+      R"("c",{"id":"c","childrenIds":["f","g"],"data":{"itemContainer":{}}},)"
+      R"("f",{"id":"f","parentID":"c","title":"Trips","childrenIds":[],"data":{"list":{"customInfo":{"iconType":{"emoji_v2":"✈️"}}}}},)"
+      R"("g",{"id":"g","parentID":"c","title":"Plain","childrenIds":[],"data":{"list":{"customInfo":{"iconType":{"icon":"star"}}}}}]})"));
+  ASSERT_EQ(plan.spaces.size(), 1u);
+  ASSERT_EQ(plan.spaces[0].pinned.size(), 2u);
+  EXPECT_EQ(plan.spaces[0].pinned[0].icon, "✈️");
+  EXPECT_EQ(plan.spaces[0].pinned[1].icon, std::nullopt);
 }
 
 TEST(CluSidebarFileTest, JunkSpacesProfileKeysAndAMissingContainer) {
@@ -289,6 +337,122 @@ TEST(CluSidebarFileTest, ArcCopyBringsTheSpacesProfilesWithThisMachinesFavorites
   EXPECT_GE(plan.skipped.unsupported, 1);
   EXPECT_EQ(plan.skipped.missing, 0);
   EXPECT_EQ(plan.skipped.cycles, 0);
+}
+
+TEST(CluSidebarFileTest, NamesWhatStaysBehind) {
+  const SidebarPlan plan = ParseSidebarFile(FixtureText());
+  // The unknown kinds and the address that isn't a web page, each with its reason; nothing for a missing id.
+  int kinds = 0;
+  int addresses = 0;
+  for (const ImportSkippedItem& item : plan.skipped_items) {
+    EXPECT_FALSE(item.title.empty());
+    kinds += item.reason == ImportSkipReason::kKind;
+    addresses += item.reason == ImportSkipReason::kAddress;
+  }
+  EXPECT_LE(kinds, plan.skipped.unsupported);
+  EXPECT_EQ(addresses, plan.skipped.bad_urls);
+}
+
+TEST(CluSidebarFileTest, KeepsOnlyThePickedSpacesAndTheirProfiles) {
+  SidebarPlan plan = ParseSidebarFile(FixtureText());
+  ASSERT_EQ(plan.spaces.size(), 4u);
+  const std::string key = plan.spaces.back().key;
+  const std::string profile = plan.spaces.back().profile_key;
+  KeepSpaces(plan, {key, "space:no such one"});
+  ASSERT_EQ(plan.spaces.size(), 1u);
+  EXPECT_EQ(plan.spaces[0].key, key);
+  ASSERT_EQ(plan.profiles.size(), 1u);
+  EXPECT_EQ(plan.profiles[0].key, profile);
+}
+
+constexpr int64_t kDayMs = int64_t{24} * 60 * 60 * 1000;
+// 2026-05-09T06:13:20Z, 800,000,000 seconds after the file's epoch.
+constexpr int64_t kArchiveNow = (int64_t{978307200} + 800000000) * 1000;
+
+std::string Archived(const std::string& id, const std::string& url, const std::string& rest) {
+  return R"({"sidebarItem":{"id":")" + id + R"(","title":null,"data":{"tab":{"savedURL":")" + url +
+         R"(","savedTitle":"Page )" + id + R"("}}},)" + rest + "}";
+}
+
+TEST(CluSidebarFileTest, ReadsTheArchiveNewestFirst) {
+  const std::string text =
+      R"({"items":[)" +
+      Archived("old", "https://old.example/", R"("reason":"auto","archivedAt":700000000.0)") + "," +
+      Archived("a", "https://a.example/", R"("reason":"auto","archivedAt":799990000.0,"source":{"space":{"_0":"home"}})") + "," +
+      Archived("b", "https://b.example/", R"("reason":"manual","archivedAt":799999000.5)") + "," +
+      Archived("b", "https://twice.example/", R"("archivedAt":799999000)") + "," +
+      Archived("blank", "about:blank", R"("archivedAt":799999000)") + "," +
+      Archived("js", "javascript:alert(1)", R"("archivedAt":799999000)") + "," +
+      Archived("future", "https://f.example/", R"("archivedAt":1e300)") + "," +
+      R"({"sidebarItem":{"id":"folder","data":{"list":{}}},"archivedAt":799999000},7,null]})";
+  const SidebarArchive archive = ParseSidebarArchive(text, kArchiveNow, 90 * kDayMs, 5000);
+  EXPECT_FALSE(archive.unreadable);
+  EXPECT_EQ(archive.items,
+            (std::vector<SidebarArchiveItem>{
+                {.key = "archive:b", .url = "https://b.example/", .title = "Page b",
+                 .archived_at = kArchiveNow - 999'500},
+                {.key = "archive:a", .space_key = "space:home", .url = "https://a.example/", .title = "Page a",
+                 .archived_at = kArchiveNow - 10'000'000, .automatic = true}}));
+  EXPECT_EQ(archive.skipped, 1);
+  EXPECT_EQ(archive.skipped_items,
+            (std::vector<ImportSkippedItem>{{.title = "Page js", .reason = ImportSkipReason::kAddress}}));
+
+  const SidebarArchive capped = ParseSidebarArchive(text, kArchiveNow, 90 * kDayMs, 1);
+  EXPECT_EQ(capped.items.size(), 1u);
+  EXPECT_EQ(capped.skipped, 2);
+  for (const char* junk : {"", "[]", "{}", R"({"items":7})"}) {
+    EXPECT_TRUE(ParseSidebarArchive(junk, kArchiveNow, 90 * kDayMs, 5000).unreadable) << junk;
+  }
+}
+
+TEST(CluSidebarFileTest, ASplitsPaneSizesAddUpToOne) {
+  const std::vector<std::string> keys = {"a", "b", "c"};
+  EXPECT_EQ(PaneSizes(keys, {{"a", 1}, {"b", 2}, {"c", 1}}), (std::vector<double>{0.25, 0.5, 0.25}));
+  // A real file leaves the last pane out.
+  EXPECT_EQ(PaneSizes({"a", "b"}, {{"a", 0.75}}), (std::vector<double>{0.75, 0.25}));
+  EXPECT_EQ(PaneSizes(keys, {{"a", 0.5}}), (std::vector<double>{0.5, 0.25, 0.25}));
+  EXPECT_TRUE(PaneSizes(keys, {}).empty());
+  EXPECT_TRUE(PaneSizes(keys, {{"a", 1.5}}).empty());
+  EXPECT_TRUE(PaneSizes(keys, {{"gone", 0.5}}).empty());
+}
+
+TEST(CluSidebarFileTest, ASplitKeepsItsSizesAndFocus) {
+  const SidebarPlan plan = ParseSidebarFile(File(R"({
+    "spaces":["s",{"title":"A","containerIDs":["pinned","p"]}],
+    "items":[
+      "p",{"id":"p","childrenIds":["split"]},
+      "split",{"id":"split","childrenIds":["l","r"],"data":{"splitView":{
+        "layoutOrientation":"vertical","itemWidthFactors":["l",0.7,"r","junk","r",0.3],"focusItemID":"r"}}},
+      "l",{"id":"l","childrenIds":[],"data":{"tab":{"savedURL":"https://l.example/"}}},
+      "r",{"id":"r","childrenIds":[],"data":{"tab":{"savedURL":"https://r.example/"}}}],
+    "topAppsContainerIDs":[]})"));
+  ASSERT_FALSE(plan.error);
+  ASSERT_EQ(plan.spaces.size(), 1u);
+  ASSERT_EQ(plan.spaces[0].splits.size(), 1u);
+  const SidebarSplitPlan& split = plan.spaces[0].splits[0];
+  ASSERT_EQ(split.sizes.size(), 2u);
+  EXPECT_NEAR(split.sizes[0], 0.7, 1e-9);
+  EXPECT_NEAR(split.sizes[1], 0.3, 1e-9);
+  EXPECT_TRUE(split.stacked);
+  EXPECT_EQ(split.focused_key, "item:r");
+}
+
+TEST(CluSidebarFileTest, ReadsTheSettingsRioHasToo) {
+  static constexpr char kPlist[] = R"(<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>autoArchiveTimeThreshold</key><string>sevenDays</string>
+  <key>toolbarShowFullURLsEnabledPreference</key><true/>
+</dict></plist>)";
+  EXPECT_EQ(ParseSidebarSettings(base::byte_span_from_cstring(kPlist), R"({"sidebarViewPreferences":{"sidebarWidth":260.6}})"),
+            (SidebarSettings{.archive_after_hours = 168, .sidebar_width = 261, .full_url = true}));
+  // Held to Rio's own range.
+  EXPECT_EQ(ParseSidebarSettings({}, R"({"sidebarViewPreferences":{"sidebarWidth":9000}})").sidebar_width, 500);
+  EXPECT_EQ(ParseSidebarSettings(base::byte_span_from_cstring("junk"), "junk"), SidebarSettings());
+  EXPECT_EQ(ParseSidebarSettings({}, R"({"sidebarViewPreferences":{"sidebarWidth":"wide"}})"), SidebarSettings());
+  EXPECT_EQ(ArchiveHoursFromName("twelveHours"), 12);
+  EXPECT_EQ(ArchiveHoursFromName("ninetyDays"), 720);
+  EXPECT_EQ(ArchiveHoursFromName("never"), std::nullopt);
 }
 
 }  // namespace
